@@ -1,0 +1,48 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+ ░████████░██    ░██ ░███████ ░██    ░██ ░███████
+░██    ░██░██    ░██░██    ░██░██    ░██░██    ░██
+░██    ░██░██    ░██░█████████░██    ░██░█████████
+░██   ░███░██   ░███░██       ░██   ░███░██
+ ░█████░██ ░█████░██ ░███████  ░█████░██ ░███████
+       ░██
+       ░██
+
+░█████████████  ░███████ ░████████  ░███████
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██ ░███████ ░██    ░██ ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+# @leyyo/queue-mono
+
+Job queues of the Leyyo platform for Node.js: the queue base and its drivers. A queue connection
+is named, opens at bootstrap and closes at shutdown. Every job is taken by one worker of all the
+instances of a service; a failed job is tried again with a wait, and after its last try it stays
+`failed` in the queue. Jobs may be delayed and prioritized; adding writes the correlation id and
+the data version as headers, and every job runs in a context of its own. Events go through a
+broker (leyyo/broker-mono), signals every instance must see through pub/sub (leyyo/pubsub-mono).
+All workspaces share one version.
+
+| Workspace | Folder              | Package               | What it is                                                    |
+| --------- | ------------------- | --------------------- | ------------------------------------------------------------- |
+| base      | `workspaces/base`   | `@leyyo/queue`        | the queue base, a memory queue and the shared driver tests    |
+| bullmq    | `workspaces/bullmq` | `@leyyo/queue-bullmq` | BullMQ in Redis, on the ioredis of `@leyyo/cache-ioredis`     |
+| pgboss    | `workspaces/pgboss` | `@leyyo/queue-pgboss` | pg-boss in PostgreSQL, on a database of `@leyyo/sql-postgres` |
+
+## Commands
+
+| Command                    | What it does                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------- |
+| `npm run check`            | typecheck, lint, format check, knip and the tests                               |
+| `npm run build`            | builds every workspace into its `dist/`                                         |
+| `npm test`                 | runs the tests; a driver's suite runs only when its server is given (see below) |
+| `npm run fix`              | formats and fixes lint problems                                                 |
+| `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed          |
+| `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks          |
+
+The BullMQ suite runs when `QUEUE_REDIS_URL` is set, the pg-boss suite when `QUEUE_PG_URL` is.

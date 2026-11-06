@@ -1,0 +1,196 @@
+import {
+  Queue,
+  QueueSetup,
+  type JobInfo,
+  type JobState,
+  type QueueSetupOptions,
+  type WireJob,
+  type WireProcessor,
+  type WireProcessOptions,
+} from '@leyyo/queue';
+
+/** A job `MemoryQueue` keeps, with what happened to it so far. */
+export interface MemoryJob {
+  readonly queue: string;
+  readonly id: string;
+  readonly wire: WireJob;
+  state: JobState;
+  attempts: number;
+  progress?: number;
+}
+
+/** What `MemoryQueue` keeps: every job added, by its id. */
+export type MemoryJobs = Map<string, MemoryJob>;
+
+/** A worker of the memory queue. */
+interface MemoryWorker {
+  readonly options: WireProcessOptions;
+  readonly running: Set<Promise<void>>;
+  isStopped: boolean;
+}
+
+/**
+ * A job queue in the process's memory, for tests of code that adds or runs jobs:
+ * `MemoryQueue.create().attach()`. It behaves as a server would: one worker per job, priorities,
+ * delays, retries with their waits, and `failed` after the last try; `native` keeps every job for
+ * assertions.
+ */
+export class MemoryQueue extends Queue<MemoryJobs> {
+  private readonly _jobs: MemoryJobs = new Map();
+  private readonly _waiting = new Map<string, MemoryJob[]>();
+  private readonly _workers = new Map<string, Set<MemoryWorker>>();
+  private readonly _timers = new Set<NodeJS.Timeout>();
+  private _sequence = 0;
+  private _isConnected = false;
+
+  /** The setup of a memory queue. */
+  static create(name?: string): QueueSetup<MemoryQueue> {
+    return new QueueSetup<MemoryQueue>(name, (o, n) => new MemoryQueue(n, o));
+  }
+
+  protected constructor(name: string | undefined, options: Readonly<QueueSetupOptions> = {}) {
+    super('memory', name, options.queue);
+  }
+
+  /** Every job added, by its id. */
+  get native(): MemoryJobs {
+    return this._jobs;
+  }
+
+  /** Whether the connection is open. */
+  get isConnected(): boolean {
+    return this._isConnected;
+  }
+
+  /** Opens the connection. */
+  connect(): Promise<void> {
+    this._isConnected = true;
+    return Promise.resolve();
+  }
+
+  protected disconnect(): Promise<void> {
+    this._isConnected = false;
+    for (const timer of this._timers) {
+      clearTimeout(timer);
+    }
+    this._timers.clear();
+    this._workers.clear();
+    return Promise.resolve();
+  }
+
+  protected sendPing(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  protected enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
+    const ids = jobs.map((wire) => {
+      this._sequence++;
+      const job: MemoryJob = {
+        queue,
+        id: String(this._sequence),
+        wire,
+        state: 'delayed',
+        attempts: 0,
+      };
+      this._jobs.set(job.id, job);
+      this._later(job, wire.delayMs);
+      return job.id;
+    });
+    return Promise.resolve(ids);
+  }
+
+  protected findJob(queue: string, id: string): Promise<JobInfo | undefined> {
+    const job = this._jobs.get(id);
+    if (job?.queue !== queue) {
+      return Promise.resolve(undefined);
+    }
+    return Promise.resolve({
+      queue,
+      id,
+      state: job.state,
+      attempts: job.attempts,
+      ...(job.progress === undefined ? {} : { progress: job.progress }),
+    });
+  }
+
+  protected work(options: WireProcessOptions): Promise<WireProcessor> {
+    const worker: MemoryWorker = { options, running: new Set(), isStopped: false };
+    const list = this._workers.get(options.queue) ?? new Set();
+    list.add(worker);
+    this._workers.set(options.queue, list);
+    this._pump(options.queue);
+    return Promise.resolve({
+      stop: async () => {
+        worker.isStopped = true;
+        this._workers.get(options.queue)?.delete(worker);
+        await Promise.all(worker.running);
+      },
+    });
+  }
+
+  /** Makes the job waiting after `delayMs`, at once when it is 0. */
+  private _later(job: MemoryJob, delayMs: number): void {
+    if (delayMs === 0) {
+      this._ready(job);
+      return;
+    }
+    job.state = 'delayed';
+    const timer = setTimeout(() => {
+      this._timers.delete(timer);
+      this._ready(job);
+    }, delayMs);
+    this._timers.add(timer);
+  }
+
+  /** Puts the job after the waiting jobs of its priority and above. */
+  private _ready(job: MemoryJob): void {
+    job.state = 'waiting';
+    const list = this._waiting.get(job.queue) ?? [];
+    const index = list.findIndex((j) => j.wire.priority < job.wire.priority);
+    list.splice(index === -1 ? list.length : index, 0, job);
+    this._waiting.set(job.queue, list);
+    this._pump(job.queue);
+  }
+
+  /** Hands waiting jobs to workers with room for them. */
+  private _pump(queue: string): void {
+    const waiting = this._waiting.get(queue) ?? [];
+    for (const worker of this._workers.get(queue) ?? []) {
+      while (!worker.isStopped && worker.running.size < worker.options.concurrency) {
+        const job = waiting.shift();
+        if (job === undefined) {
+          return;
+        }
+        const run = this._run(worker, job).finally(() => {
+          worker.running.delete(run);
+          this._pump(queue);
+        });
+        worker.running.add(run);
+      }
+    }
+  }
+
+  private async _run(worker: MemoryWorker, job: MemoryJob): Promise<void> {
+    job.state = 'active';
+    job.attempts++;
+    const outcome = await worker.options.onJob({
+      id: job.id,
+      value: job.wire.value,
+      headers: job.wire.headers,
+      attempt: job.attempts,
+      setProgress: (percent) => {
+        job.progress = percent;
+        return Promise.resolve();
+      },
+    });
+    if (outcome.isOk) {
+      job.state = 'completed';
+    } else if (!outcome.isFinal && job.attempts <= job.wire.retries && this._isConnected) {
+      const factor = job.wire.isBackoff ? 2 ** (job.attempts - 1) : 1;
+      job.state = 'delayed';
+      this._later(job, job.wire.retryDelayMs * factor);
+    } else {
+      job.state = 'failed';
+    }
+  }
+}

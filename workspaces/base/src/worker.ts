@@ -1,0 +1,194 @@
+import {
+  builtin,
+  compileHandler,
+  defineEndpoint,
+  defineHost,
+  DeveloperError,
+  registry,
+  stereotypes,
+  token,
+  type AnyClass,
+  type CompileOptions,
+  type HandlerPlan,
+} from '@leyyo/core';
+import type { Job, Processor } from './queue.ts';
+import { queues } from './pool.ts';
+
+/** Options of `@Worker`; they hold for every queue of the class. */
+export interface WorkerOptions {
+  /** The queue connection it takes jobs from; `default` when left out. */
+  readonly connection?: string;
+}
+
+/** Options of `@OnJob`. */
+export interface OnJobSpec {
+  readonly queue: string;
+  /** How many jobs of the queue this process runs at once; 1 by default. */
+  readonly concurrency?: number;
+}
+
+/** The job a worker method runs: `ctx.get(QUEUE_JOB)` for its id, attempt, headers and progress. */
+export const QUEUE_JOB = token<Job>('leyyo.queue.QueueJob');
+
+declare module '@leyyo/core' {
+  interface StereotypeMap {
+    worker: true;
+  }
+}
+
+// The registry is global and tests load the package again, so it is defined once.
+if (!stereotypes.has('worker')) {
+  stereotypes.define('worker', {
+    description: 'A class that runs the jobs of queues',
+    suffix: 'worker',
+    overrides: ['service', 'host'],
+  });
+}
+
+const workerDef = builtin('leyyo.queue.Worker', () =>
+  defineHost<WorkerOptions | undefined>({
+    fqn: 'leyyo.queue.Worker',
+    context: 'event',
+    stereotype: 'worker',
+  }),
+);
+
+const onJobDef = builtin('leyyo.queue.OnJob', () =>
+  defineEndpoint<OnJobSpec>({
+    fqn: 'leyyo.queue.OnJob',
+    context: 'event',
+    validate: ({ concurrency }) => {
+      if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
+        throw new DeveloperError(
+          'leyyo.queue.invalid-options',
+          'concurrency is a positive integer',
+          { option: 'concurrency', value: concurrency },
+        );
+      }
+    },
+  }),
+);
+
+/**
+ * A class whose `@OnJob` methods run the jobs of queues, the job side of a controller. Each job is
+ * run by one worker of all the instances of the service; workers are injectable.
+ * ```ts
+ * @Worker()
+ * export class WelcomeMailWorker {
+ *   @OnJob('emails.send-welcome', { concurrency: 5 })
+ *   @Input(SendWelcomeDto)
+ *   async send(data: SendWelcomeDto): Promise<void> { ... }
+ * }
+ * ```
+ */
+export const Worker = workerDef.factory((options?: WorkerOptions) => workerDef.decorate(options));
+
+/**
+ * A method of a `@Worker` that runs the jobs of a queue. The data goes through `@Input` first;
+ * data that does not pass it fails the job at once, without retries.
+ */
+export const OnJob = onJobDef.factory((queue: string, options: { concurrency?: number } = {}) =>
+  onJobDef.decorate({ ...options, queue }),
+);
+
+/** Options of `workers.mount`. */
+export interface WorkerMountOptions extends CompileOptions {
+  /** The worker classes; every `@Worker` class by default. */
+  readonly workers?: readonly AnyClass[];
+}
+
+/** The workers of the process: started once, after the connections are open. */
+export interface WorkerPool {
+  /**
+   * Compiles the worker methods and starts each with its queue. `QueueHost` calls it at bootstrap.
+   * @throws {DeveloperError} `leyyo.queue.duplicate-queue`, `leyyo.queue.not-found`, the checks of
+   * `process` and of `compileHandler`.
+   */
+  mount(options?: WorkerMountOptions): Promise<void>;
+  /** Stops every worker; `QueueHost` calls it at shutdown, before the connections close. */
+  stop(): Promise<void>;
+  /** The running workers, one per `@OnJob` method. */
+  list(): Processor[];
+  /** Only for tests: forgets the workers without stopping them. */
+  $testReset(): void;
+}
+
+class WorkerPoolImpl implements WorkerPool {
+  private readonly _processors: Processor[] = [];
+  // `<connection>/<queue>` → `<class>.<method>`, so a queue has one worker method per process.
+  private readonly _owners = new Map<string, string>();
+
+  async mount(options: WorkerMountOptions = {}): Promise<void> {
+    const { workers = registry.classesBy(workerDef), ...compile } = options;
+    try {
+      for (const cls of workers) {
+        await this._start(cls, compile);
+      }
+    } catch (e) {
+      await this.stop();
+      throw e;
+    }
+  }
+
+  async stop(): Promise<void> {
+    const running = this._processors.splice(0);
+    this._owners.clear();
+    await Promise.allSettled(running.map((p) => p.stop()));
+  }
+
+  list(): Processor[] {
+    return [...this._processors];
+  }
+
+  $testReset(): void {
+    this._processors.length = 0;
+    this._owners.clear();
+  }
+
+  private async _start(cls: AnyClass, compile: CompileOptions): Promise<void> {
+    const [host] = registry.decoratorsOf(cls, { def: workerDef });
+    const options = (host?.options as WorkerOptions | undefined) ?? {};
+    const queue = queues.get(options.connection);
+    const methods: { plan: HandlerPlan; spec: OnJobSpec }[] = [];
+    for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
+      const member = entry.member ?? '';
+      const spec = entry.options as OnJobSpec;
+      const key = `${queue.name}/${spec.queue}`;
+      const target = `${cls.name}.${member}`;
+      const other = this._owners.get(key);
+      if (other !== undefined) {
+        throw new DeveloperError(
+          'leyyo.queue.duplicate-queue',
+          `${spec.queue} is run by both ${other} and ${target}`,
+          { queue: spec.queue, targets: [other, target] },
+        );
+      }
+      this._owners.set(key, target);
+      methods.push({ plan: compileHandler(cls, member, { ...compile, joinScope: true }), spec });
+    }
+    for (const { plan, spec } of methods) {
+      this._processors.push(
+        await queue.process({
+          queue: spec.queue,
+          handler: (job) => this._handle(plan, job),
+          ...(spec.concurrency === undefined ? {} : { concurrency: spec.concurrency }),
+        }),
+      );
+    }
+  }
+
+  /** Runs the method; an error result is thrown, so the connection tries the job again. */
+  private async _handle(plan: HandlerPlan, job: Job): Promise<void> {
+    // The plan joins the event context the connection opened, with its correlation id and
+    // messaging fields; the job itself stays in the handler context (ctx.6.2).
+    const result = await plan.invoke(job.data, (ctx) => {
+      ctx.setLocal(QUEUE_JOB, job);
+    });
+    if (!result.ok) {
+      throw result.error;
+    }
+  }
+}
+
+/** The workers of the process. */
+export const workers: WorkerPool = new WorkerPoolImpl();

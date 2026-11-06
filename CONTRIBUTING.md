@@ -1,0 +1,71 @@
+# Contributing
+
+Leyyo monorepo of job queues (the leyyo `mon` rules). The base package `@leyyo/queue` lives in
+`workspaces/base`; every driver is `@leyyo/queue-{role}` in `workspaces/{role}`. The root
+`workspaces` field lists them in build order. The developer tools (version, commit, publish,
+banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
+`workspaces.md` lists the drivers planned.
+
+## Queue, broker or pub/sub
+
+A job queue gives every job to one worker of all the instances of a service. A failed job is tried
+again, with a wait, until its tries are used up; then it stays `failed` in the queue, where it can
+be read. Jobs may wait for a time (`delayMs`) and go before others (`priority`), and a worker may
+report its progress. It is for work: sending a mail, resizing an image, building a report. An event
+that several services react to goes through a broker of leyyo/broker-mono; a signal every instance
+must see, and that may be lost, goes through leyyo/pubsub-mono.
+
+## Dependencies
+
+- `@leyyo/core` comes from the registry (leyyo/common-mono publishes it). It is a peer dependency
+  of every package, and a dev dependency for its own tests.
+- `@leyyo/queue` is a peer dependency of every driver, linked with `"*"` as a dev dependency.
+- The library of a driver is installed by that driver only and re-exported from it. A driver on a
+  system another Leyyo package already connects to builds on that package instead, as a peer
+  dependency: `queue-bullmq` on `@leyyo/cache-ioredis` (its ioredis, which BullMQ takes as a peer),
+  `queue-pgboss` on `@leyyo/sql-postgres` (a database of its pool, which pg-boss runs its
+  statements through).
+- There is no `queue-contracts` and no `queue-types`.
+- Inside this repository packages resolve to their source through the `@leyyo/queue-mono`
+  condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
+
+## Code
+
+The code rules of leyyo/common-mono's `CONTRIBUTING.md` apply here as they are: English, JSDoc on
+every export, `.ts` extensions in relative imports, `import type`, full strictness, no `any`,
+standard TC39 decorators, `@leyyo/core` imported first.
+
+- Queue connections are not providers (`prv.6.1`): a driver extends `Queue` and its setup
+  `QueueSetup`; `.attach()` adds the connection to the pool (`queues.get(name)`), and `QueueHost`
+  opens and closes them with the lifecycle.
+- Queue names are `<domain>.<command>`, kebab-case segments, imperative like the command topics of
+  `nam.9.5` (`emails.send-welcome`); no version in the name (`dataVersion` travels in a header).
+- Every job runs in an `event` context (`ctx.9.3`): `messaging` holds the driver as `system`, the
+  queue as `destination`, the job id as `messageId` and the try as `attempt`. The correlation id
+  travels in `correlation-id`, the fields marked `propagate` in `baggage`, as in the broker.
+- The base owns the meaning of the options; a driver maps them to its library: tries are
+  `retries + 1`, the wait doubles with `isBackoff`, a higher `priority` (0 to `MAX_PRIORITY`) is
+  taken first, a `ValidationError` or data that is not JSON fails a job at once.
+- A driver says what it cannot do (`hasProgress`), and the base refuses it when it is asked for.
+- Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
+- `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
+  the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per
+  process.
+- When the application has imported `@leyyo/app-infra`, `QueueHost` registers a non-critical
+  health check per connection (`queue-<name>`); the package never loads it itself.
+- Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
+  `index.ts`.
+
+## Tests
+
+- Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
+- Every driver runs the shared suite of `@leyyo/queue/testing` (`queueSuite`) against a real
+  server when its address is set (`QUEUE_REDIS_URL`, `QUEUE_PG_URL`), and is skipped otherwise.
+  A run keeps its keys under a prefix (BullMQ) or its tables in a schema (pg-boss) of its own and
+  removes them at the end, so a shared server is fine.
+
+## Before committing
+
+`npm run check` must pass. Every commit raises the version, the same in every workspace:
+`leyyo commit "<message>"` raises the build number when needed. The pre-commit hook
+(`leyyo guard`) refuses a commit whose version is not greater than the one in `HEAD`.

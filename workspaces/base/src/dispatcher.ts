@@ -1,0 +1,151 @@
+import {
+  builtin,
+  defineEndpoint,
+  defineHost,
+  DeveloperError,
+  parseInput,
+  registry,
+  stereotypes,
+  type AnyClass,
+  type IoOptions,
+  type UniversalDecorator,
+} from '@leyyo/core';
+import type { AddInput } from './queue.ts';
+import { queues } from './pool.ts';
+
+/** Options of `@Dispatcher`. */
+export interface DispatcherOptions {
+  /** The queue connection it adds jobs to; `default` when left out. */
+  readonly connection?: string;
+}
+
+/** Options of `@Enqueue`. */
+export interface EnqueueSpec {
+  readonly queue: string;
+  /** The version of the payload's shape; 1 by default. */
+  readonly dataVersion?: number;
+}
+
+/** What a caller of a dispatcher method may add to a job. */
+export type DispatchOptions = Omit<AddInput, 'data' | 'dataVersion'>;
+
+declare module '@leyyo/core' {
+  interface StereotypeMap {
+    dispatcher: true;
+  }
+}
+
+// The registry is global and tests load the package again, so it is defined once.
+if (!stereotypes.has('dispatcher')) {
+  stereotypes.define('dispatcher', {
+    description: 'A class that adds jobs to queues',
+    suffix: 'dispatcher',
+    overrides: ['service', 'host'],
+  });
+}
+
+const dispatcherDef = builtin('leyyo.queue.Dispatcher', () =>
+  defineHost<DispatcherOptions | undefined>({
+    fqn: 'leyyo.queue.Dispatcher',
+    context: 'event-publisher',
+    stereotype: 'dispatcher',
+  }),
+);
+
+const enqueueDef = builtin('leyyo.queue.Enqueue', () =>
+  defineEndpoint<EnqueueSpec>({
+    fqn: 'leyyo.queue.Enqueue',
+    context: 'event-publisher',
+    validate: ({ dataVersion }) => {
+      if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
+        throw new DeveloperError(
+          'leyyo.queue.invalid-data-version',
+          'A data version is a positive integer',
+          { dataVersion },
+        );
+      }
+    },
+  }),
+);
+
+/**
+ * Makes the `@Enqueue` methods of a class add their data as jobs, the job side of a remote: the
+ * data goes through `@Input`, then to the queue. The class is injectable.
+ * ```ts
+ * @Dispatcher()
+ * export class MailDispatcher {
+ *   @Enqueue('emails.send-welcome')
+ *   @Input(SendWelcomeDto)
+ *   sendWelcome(data: SendWelcomeDto, options?: DispatchOptions): Promise<string> {
+ *     return enqueued(data, options);
+ *   }
+ * }
+ * ```
+ */
+export const Dispatcher = dispatcherDef.factory(
+  (options?: DispatcherOptions): UniversalDecorator =>
+    (value, context) => {
+      dispatcherDef.decorate(options)(value, context);
+      context.addInitializer(function (this: unknown) {
+        install(this as AnyClass, options ?? {});
+      });
+    },
+);
+
+/**
+ * A method of a `@Dispatcher` that adds its first argument as a job of the queue and answers the
+ * job's id; the second argument takes the delay, priority, retries and headers
+ * (`DispatchOptions`). Its body is replaced; write `return enqueued(data, options)`.
+ */
+export const Enqueue = enqueueDef.factory((queue: string, options: { dataVersion?: number } = {}) =>
+  enqueueDef.decorate({ ...options, queue }),
+);
+
+/**
+ * The body of an `@Enqueue` method, replaced by `@Dispatcher`; it takes the method's arguments, so
+ * none of them is unused.
+ * @throws {DeveloperError} `leyyo.queue.not-a-dispatcher` when it runs: the class has no
+ * `@Dispatcher`.
+ */
+export function enqueued(...call: unknown[]): Promise<string> {
+  throw new DeveloperError(
+    'leyyo.queue.not-a-dispatcher',
+    'An @Enqueue method runs only in a @Dispatcher class',
+    { args: call.length },
+  );
+}
+
+/**
+ * Writes the adding method of every `@Enqueue` member.
+ * @throws {DeveloperError} `leyyo.queue.no-enqueue` when the class has none.
+ */
+function install(cls: AnyClass, options: DispatcherOptions): void {
+  const entries = registry.decoratorsOf(cls, { def: enqueueDef });
+  if (entries.length === 0) {
+    throw new DeveloperError(
+      'leyyo.queue.no-enqueue',
+      `@Dispatcher ${cls.name} has no @Enqueue methods`,
+      { target: cls.name },
+    );
+  }
+  const inputDef = registry.find('leyyo.core.Input');
+  const proto = cls.prototype as Record<string, unknown>;
+  for (const entry of entries) {
+    const member = entry.member ?? '';
+    const spec = entry.options as EnqueueSpec;
+    const [input] =
+      inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
+    const type = (input?.options as IoOptions | undefined)?.type;
+    Object.defineProperty(proto, member, {
+      // Async, so a failed check rejects like a failed add instead of throwing.
+      value: async (data: unknown, dispatch: DispatchOptions = {}): Promise<string> =>
+        await queues.get(options.connection).add(spec.queue, {
+          ...dispatch,
+          data: type === undefined ? data : parseInput(data, type),
+          ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
+        }),
+      writable: true,
+      configurable: true,
+    });
+  }
+}

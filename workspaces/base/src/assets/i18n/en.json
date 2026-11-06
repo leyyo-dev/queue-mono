@@ -1,0 +1,12 @@
+{
+  "leyyo.queue.JobState": {
+    "waiting": "Waiting",
+    "delayed": "Delayed",
+    "active": "Active",
+    "completed": "Completed",
+    "failed": "Failed"
+  },
+  "leyyo.queue.error": {
+    "QueueUnavailableError": "Queue connection {{queue}} is unavailable ({{op}})"
+  }
+}
