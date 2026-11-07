@@ -19,6 +19,7 @@ import {
   type JobWithMetadata,
   type QueuePolicy,
   type SendOptions,
+  type WorkOptions,
 } from 'pg-boss';
 
 /**
@@ -187,10 +188,11 @@ export class PgBossQueue extends Queue<PgBoss> {
   protected async work(options: WireProcessOptions): Promise<WireProcessor> {
     const boss = this._ready();
     await this._ensure(options.queue);
-    const id = await boss.work<Envelope>(
+    const id = await boss.work<Envelope, unknown, WorkOptions & { includeMetadata: true }>(
       options.queue,
       {
         batchSize: 1,
+        includeMetadata: true,
         localConcurrency: options.concurrency,
         ...(this._pollingSeconds === undefined
           ? {}
@@ -205,6 +207,7 @@ export class PgBossQueue extends Queue<PgBoss> {
           value: job.data.v,
           headers: job.data.h,
           attempt: job.retryCount + 1,
+          retries: job.retryLimit,
         });
         if (outcome.isOk) {
           return;

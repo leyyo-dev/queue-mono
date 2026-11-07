@@ -12,6 +12,7 @@ export { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 export { QueueHost } from './host.ts';
 export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';
+export { queueMetrics, type JobResult, type MetricFactory, type QueueMetrics } from './metrics.ts';
 export { queues, type QueuePool } from './pool.ts';
 export {
   MAX_KEY_LENGTH,

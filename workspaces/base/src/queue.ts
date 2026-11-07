@@ -10,6 +10,7 @@ import {
 } from '@leyyo/core';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import type { JobState } from './job-state.ts';
+import { queueMetrics, type JobResult } from './metrics.ts';
 
 /** Leyyo options of a queue connection (`.queue(...)`), the same for every driver. */
 export interface QueueOptions {
@@ -121,6 +122,8 @@ export interface WireReceived {
   readonly headers: Readonly<Record<string, string>>;
   /** The try that runs now, 1 for the first. */
   readonly attempt: number;
+  /** How many times the job is tried again after its first try (its `retries`). */
+  readonly retries: number;
   /** Stores the progress; left out by a driver without progress. */
   readonly setProgress?: (percent: number) => Promise<void>;
   /**
@@ -263,7 +266,9 @@ export abstract class Queue<N = unknown> {
       return [];
     }
     const jobs = inputs.map((i) => this._queueWire(i));
-    return this._queueRun('add', () => this.enqueue(queue, jobs));
+    const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
+    queueMetrics.added(this.name, queue, ids.length);
+    return ids;
   }
 
   /**
@@ -383,8 +388,33 @@ export abstract class Queue<N = unknown> {
     };
   }
 
-  /** Runs the handler in an `event` context; a failure is logged and handed back to the driver. */
+  /** Runs a try of a job and measures it. */
   private async _queueHandle<D>(
+    queue: string,
+    wire: WireReceived,
+    handler: (job: Job<D>) => Promise<void>,
+  ): Promise<JobOutcome> {
+    const startedAt = performance.now();
+    const outcome = await this._queueRunJob(queue, wire, handler);
+    queueMetrics.processed(
+      this.name,
+      queue,
+      this._queueResultOf(outcome, wire),
+      (performance.now() - startedAt) / 1000,
+    );
+    return outcome;
+  }
+
+  /** How a try ended for the metrics: a failure with a try left is `retried`. */
+  private _queueResultOf(outcome: JobOutcome, wire: WireReceived): JobResult {
+    if (outcome.isOk) {
+      return 'completed';
+    }
+    return outcome.isFinal || wire.attempt > wire.retries ? 'failed' : 'retried';
+  }
+
+  /** Runs the handler in an `event` context; a failure is logged and handed back to the driver. */
+  private async _queueRunJob<D>(
     queue: string,
     wire: WireReceived,
     handler: (job: Job<D>) => Promise<void>,

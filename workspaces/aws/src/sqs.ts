@@ -277,6 +277,7 @@ export class AwsSqsQueue extends Queue<SQSClient> {
         value: envelope?.v ?? '',
         headers: envelope?.h ?? {},
         attempt,
+        retries: envelope?.r ?? 0,
       });
     } finally {
       clearInterval(heartbeat);

@@ -92,6 +92,23 @@ export class MailDispatcher {
 - Data that does not pass `@Input` is not added by a dispatcher, and fails a job at once in a
   worker. A queue has one worker method per process.
 
+## Health and metrics
+
+When the application has imported `@leyyo/app-infra`, `QueueHost` gives every connection a
+non-critical health check, `queue-<name>` (`Queue.ping`), and `queueMetrics` measures the jobs on
+the metrics endpoint:
+
+| Metric                       | Labels                          |
+| ---------------------------- | ------------------------------- |
+| `queue_jobs_added_total`     | `connection`, `queue`           |
+| `queue_jobs_processed_total` | `connection`, `queue`, `result` |
+| `queue_job_duration_seconds` | `connection`, `queue`           |
+
+Every try of a job is counted once. `result` is `completed`, `retried` (the try failed and the job
+is tried again) or `failed` (the last try failed, or a failure no try fixes, such as a
+`ValidationError`). The duration is that of one try. Without `@leyyo/app-infra` nothing is
+measured.
+
 ## Tests
 
 `MemoryQueue` of `@leyyo/queue/testing` behaves as a server would and keeps every job in `native`.

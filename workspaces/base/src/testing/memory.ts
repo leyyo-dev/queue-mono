@@ -188,6 +188,7 @@ export class MemoryQueue extends Queue<MemoryJobs> {
       value: job.wire.value,
       headers: job.wire.headers,
       attempt: job.attempts,
+      retries: job.wire.retries,
       setProgress: (percent) => {
         job.progress = percent;
         return Promise.resolve();

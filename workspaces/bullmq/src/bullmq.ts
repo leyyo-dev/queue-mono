@@ -175,6 +175,7 @@ export class BullMqQueue extends Queue<Redis> {
           value: job.data.v,
           headers: job.data.h,
           attempt: job.attemptsMade + 1,
+          retries: (job.opts.attempts ?? 1) - 1,
           setProgress: (percent) => job.updateProgress(percent),
         });
         if (outcome.isOk) {
