@@ -40,10 +40,10 @@ interface LeyyoTestFiles {
  */
 export function defineLeyyoConfig(files: LeyyoTestFiles): ReturnType<typeof defineConfig> {
   return defineConfig(({ mode }): ViteUserConfig => {
-    const conditions =
-      mode === 'dist'
-        ? [...defaultServerConditions]
-        : ['@leyyo/queue-mono', ...defaultServerConditions];
+    // Without `module`: packages such as the AWS SDK point it at files Node cannot load
+    // (imports without extensions); Node itself never reads that condition.
+    const server = defaultServerConditions.filter((c) => c !== 'module');
+    const conditions = mode === 'dist' ? server : ['@leyyo/queue-mono', ...server];
     return {
       oxc: false,
       plugins: [tc39Decorators],

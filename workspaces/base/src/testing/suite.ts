@@ -27,7 +27,8 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs: number)
  * The behaviour every queue driver must have:
  * `queueSuite(2, async (prefix) => ({ queue: ..., dispose: ... }), 20_000)`. The suite closes the
  * connection at the end, before `dispose`. Retries wait 10 ms; a driver that counts in seconds
- * waits a second.
+ * waits a second. A driver without job states (`hasJobState`), priorities (`hasPriority`) or
+ * progress (`hasProgress`) is checked on what its handlers see and on the errors it must give.
  */
 export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_000): void {
   const n = String(file);
@@ -36,18 +37,28 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
   let target: QueueSuiteTarget | undefined;
   let queue: Queue;
 
-  /** Waits until the job is in the state and answers what the queue knows about it. */
-  const settled = async (queueName: string, id: string, state: string): Promise<JobInfo> => {
+  /**
+   * Waits until the job is in the state and answers what the queue knows about it; `undefined` on
+   * a driver without job states, where the tests check what the handler saw instead.
+   */
+  const settled = async (
+    queueName: string,
+    id: string,
+    state: string,
+  ): Promise<JobInfo | undefined> => {
+    if (!queue.hasJobState) {
+      return undefined;
+    }
     let info: JobInfo | undefined;
     await until(async () => {
       info = await queue.getJob(queueName, id);
       return info?.state === state;
     }, waitMs);
-    if (info === undefined) {
-      throw new Error('no job');
-    }
     return info;
   };
+
+  /** Waits a little longer, so a job that would run again has the time to. */
+  const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
   beforeAll(async () => {
     target = await create(prefix);
@@ -81,13 +92,15 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           queue.add(queueName, { data: { to: 'a' }, dataVersion: 2, headers: { tenant: 't1' } }),
         { correlationId: 'corr-1' },
       );
+      await until(() => got.length === 1, waitMs);
       const info = await settled(queueName, id, 'completed');
-      expect(got).toHaveLength(1);
       expect(got[0]).toMatchObject({ queue: queueName, id, data: { to: 'a' }, dataVersion: 2 });
       expect(got[0]?.attempt).toBe(1);
       expect(got[0]?.headers).toMatchObject({ tenant: 't1', 'correlation-id': 'corr-1' });
       expect(seen).toEqual(['corr-1', queueName, 1]);
-      expect(info).toMatchObject({ queue: queueName, id, attempts: 1 });
+      if (info !== undefined) {
+        expect(info).toMatchObject({ queue: queueName, id, attempts: 1 });
+      }
       expect(processor.queue).toBe(queueName);
       await processor.stop();
     });
@@ -107,13 +120,19 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       );
       expect(new Set(ids).size).toBe(6);
       await until(() => runs.length >= 6, waitMs);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await pause(200);
       expect([...runs].sort()).toEqual([1, 2, 3, 4, 5, 6]);
       await Promise.all([one.stop(), two.stop()]);
     });
 
-    it(`[${n}.1.3] knows no job it never had`, async () => {
-      expect(await queue.getJob(name('send-mail'), randomUUID())).toBeUndefined();
+    it(`[${n}.1.3] knows no job it never had, or says it cannot tell`, async () => {
+      if (queue.hasJobState) {
+        expect(await queue.getJob(name('send-mail'), randomUUID())).toBeUndefined();
+      } else {
+        await expect(queue.getJob(name('send-mail'), randomUUID())).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-job-state' }),
+        );
+      }
     });
   });
 
@@ -129,9 +148,11 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 3, retryDelayMs: 10 });
+      await until(() => attempts.length === 3, waitMs);
       const info = await settled(queueName, id, 'completed');
+      await pause(500);
       expect(attempts).toEqual([1, 2, 3]);
-      expect(info.attempts).toBe(3);
+      expect(info?.attempts ?? 3).toBe(3);
       await processor.stop();
     });
 
@@ -146,9 +167,11 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 1, retryDelayMs: 10 });
+      await until(() => runs === 2, waitMs);
       const info = await settled(queueName, id, 'failed');
-      expect(info.attempts).toBe(2);
+      await pause(1500);
       expect(runs).toBe(2);
+      expect(info?.attempts ?? 2).toBe(2);
       await processor.stop();
     });
 
@@ -163,9 +186,11 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 3, retryDelayMs: 10 });
+      await until(() => runs === 1, waitMs);
       const info = await settled(queueName, id, 'failed');
+      await pause(1500);
       expect(runs).toBe(1);
-      expect(info.attempts).toBe(1);
+      expect(info?.attempts ?? 1).toBe(1);
       await processor.stop();
     });
   });
@@ -182,21 +207,27 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const addedAt = Date.now();
-      const id = await queue.add(queueName, { data: {}, delayMs: 1500 });
-      expect((await queue.getJob(queueName, id))?.state).toBe('delayed');
-      await settled(queueName, id, 'completed');
-      expect(ranAt - addedAt).toBeGreaterThanOrEqual(1400);
+      const id = await queue.add(queueName, { data: {}, delayMs: 2000 });
+      if (queue.hasJobState) {
+        expect((await queue.getJob(queueName, id))?.state).toBe('delayed');
+      }
+      await until(() => ranAt > 0, waitMs);
+      expect(ranAt - addedAt).toBeGreaterThanOrEqual(1900);
       await processor.stop();
     });
 
-    it(`[${n}.3.2] waiting jobs of a higher priority run first`, async () => {
+    it(`[${n}.3.2] waiting jobs of a higher priority run first, or priorities are refused`, async () => {
       const queueName = name('build-report');
+      if (!queue.hasPriority) {
+        await expect(queue.add(queueName, { data: 'high', priority: 1 })).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-priority' }),
+        );
+        return;
+      }
       const order: string[] = [];
-      const ids = [
-        await queue.add(queueName, { data: 'low', priority: 1 }),
-        await queue.add(queueName, { data: 'high', priority: 900 }),
-        await queue.add(queueName, { data: 'mid', priority: 50 }),
-      ];
+      await queue.add(queueName, { data: 'low', priority: 1 });
+      await queue.add(queueName, { data: 'high', priority: 900 });
+      await queue.add(queueName, { data: 'mid', priority: 50 });
       const processor = await queue.process<string>({
         queue: queueName,
         handler: (job) => {
@@ -204,9 +235,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           return Promise.resolve();
         },
       });
-      for (const id of ids) {
-        await settled(queueName, id, 'completed');
-      }
+      await until(() => order.length === 3, waitMs);
       expect(order).toEqual(['high', 'mid', 'low']);
       await processor.stop();
     });
@@ -219,7 +248,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         queue: queueName,
         handler: async () => {
           isStarted = true;
-          await new Promise((resolve) => setTimeout(resolve, 300));
+          await pause(300);
           isDone = true;
         },
       });
@@ -234,6 +263,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     it(`[${n}.4.1] a job reports its progress, or the driver says it keeps none`, async () => {
       const queueName = name('encode-video');
       const errors: unknown[] = [];
+      let isDone = false;
       const processor = await queue.process({
         queue: queueName,
         handler: async (job) => {
@@ -242,13 +272,17 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           } catch (e) {
             errors.push(e);
           }
+          isDone = true;
         },
       });
       const id = await queue.add(queueName, { data: {} });
+      await until(() => isDone, waitMs);
       const info = await settled(queueName, id, 'completed');
       if (queue.hasProgress) {
-        expect(info.progress).toBe(40);
         expect(errors).toEqual([]);
+        if (info !== undefined) {
+          expect(info.progress).toBe(40);
+        }
       } else {
         expect(errors[0]).toBeInstanceOf(DeveloperError);
         expect((errors[0] as DeveloperError).code).toBe('leyyo.queue.no-progress');

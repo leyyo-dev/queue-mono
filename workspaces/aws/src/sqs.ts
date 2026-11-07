@@ -1,0 +1,389 @@
+import { DeveloperError, logger } from '@leyyo/core';
+import {
+  Queue,
+  QueueSetup,
+  QueueUnavailableError,
+  type JobInfo,
+  type JobOutcome,
+  type QueueSetupOptions,
+  type WireJob,
+  type WireProcessor,
+  type WireProcessOptions,
+} from '@leyyo/queue';
+import {
+  ChangeMessageVisibilityCommand,
+  CreateQueueCommand,
+  DeleteMessageCommand,
+  ListQueuesCommand,
+  ReceiveMessageCommand,
+  SendMessageBatchCommand,
+  SendMessageCommand,
+  SQSClient,
+  type Message,
+  type SQSClientConfig,
+} from '@aws-sdk/client-sqs';
+
+/** Options an SQS queue setup collects, by setup method. */
+export interface AwsSqsSetupOptions extends QueueSetupOptions {
+  readonly sqs?: SQSClientConfig;
+}
+
+/** The setup of `AwsSqsQueue`: `.sqs(...)`, `.queue(...)`, `.attach()`. */
+export class AwsSqsSetup extends QueueSetup<AwsSqsQueue, AwsSqsSetupOptions> {
+  /** The options of the SQS client, passed through: `region`, `credentials`, `endpoint`, ... */
+  sqs(options: SQSClientConfig): this {
+    return this.set('sqs', options);
+  }
+}
+
+/** The body of an SQS message: the job with its tries, since SQS keeps no options per message. */
+interface Envelope {
+  /** Headers. */
+  readonly h: Record<string, string>;
+  /** The payload as JSON. */
+  readonly v: string;
+  /** Retries. */
+  readonly r: number;
+  /** The wait before the first new try, in milliseconds. */
+  readonly d: number;
+  /** Whether the wait doubles. */
+  readonly b: boolean;
+}
+
+/** A copy of a job that failed for good, in the queue's `--failed` queue. */
+interface FailedEnvelope extends Envelope {
+  /** The name of the error. */
+  readonly e: string;
+  /** The tries made. */
+  readonly a: number;
+}
+
+/** The longest delay SQS takes, in seconds. */
+const MAX_DELAY_SECONDS = 900;
+/** The longest a message stays hidden, in seconds. */
+const MAX_VISIBILITY_SECONDS = 43_200;
+/** How long a received job stays hidden; renewed while it runs. */
+const VISIBILITY_SECONDS = 30;
+/** How often the hiding of a running job is renewed. */
+const HEARTBEAT_MS = 10_000;
+/** How long a receive waits for messages (long polling). */
+const WAIT_SECONDS = 20;
+/** The longest queue name SQS takes. */
+const MAX_NAME = 80;
+/** SQS sends at most 10 messages in one call. */
+const BATCH = 10;
+const FAILED = '--failed';
+
+const log = logger.named('leyyo.queue.aws');
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A job queue on Amazon SQS: `AwsSqsQueue.create().sqs({ region }).attach()`. A Leyyo queue is an
+ * SQS standard queue of the same name with `_` for `.` (`emails.send-welcome` →
+ * `emails_send-welcome`), created when it is first used; a job that fails for good is moved to
+ * `<name>--failed`. Retries and their waits are kept in the message and done by hiding it again;
+ * a running job stays hidden while it runs. SQS has no priorities, no progress and no way to read
+ * a job, delays are whole seconds up to 15 minutes, and a job may now and then run twice (standard
+ * queues deliver at least once).
+ */
+export class AwsSqsQueue extends Queue<SQSClient> {
+  private readonly _config: SQSClientConfig;
+  private _client: SQSClient | undefined;
+  private readonly _urls = new Map<string, string>();
+
+  /** The setup of an SQS queue connection. */
+  static create(name?: string): AwsSqsSetup {
+    return new AwsSqsSetup(name, (o, n) => new AwsSqsQueue(n, o));
+  }
+
+  protected constructor(name: string | undefined, options: Readonly<AwsSqsSetupOptions>) {
+    super('sqs', name, options.queue);
+    this._config = options.sqs ?? {};
+  }
+
+  /** SQS keeps no progress. */
+  override readonly hasProgress: boolean = false;
+  /** SQS takes messages in no order of priority. */
+  override readonly hasPriority: boolean = false;
+  /** SQS cannot read a message by its id. */
+  override readonly hasJobState: boolean = false;
+
+  /**
+   * The SQS client.
+   * @throws {DeveloperError} `leyyo.queue.aws.not-connected` before `connect`.
+   */
+  get native(): SQSClient {
+    return this._ready();
+  }
+
+  /** Whether the client is made and answered. */
+  get isConnected(): boolean {
+    return this._client !== undefined;
+  }
+
+  /** Makes the client and asks SQS for an answer, so a wrong address or account fails at start. */
+  async connect(): Promise<void> {
+    if (this._client !== undefined) {
+      return;
+    }
+    const client = new SQSClient(this._config);
+    try {
+      await client.send(new ListQueuesCommand({ MaxResults: 1 }));
+    } catch (e) {
+      client.destroy();
+      throw e;
+    }
+    this._client = client;
+  }
+
+  protected disconnect(): Promise<void> {
+    this._client?.destroy();
+    this._client = undefined;
+    this._urls.clear();
+    return Promise.resolve();
+  }
+
+  protected async sendPing(): Promise<void> {
+    await this._ready().send(new ListQueuesCommand({ MaxResults: 1 }));
+  }
+
+  protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
+    const delays = jobs.map((j) => this._delayOf(j));
+    const client = this._ready();
+    const url = await this._url(this._wireName(queue));
+    const ids: string[] = [];
+    for (let from = 0; from < jobs.length; from += BATCH) {
+      const part = jobs.slice(from, from + BATCH);
+      const result = await client.send(
+        new SendMessageBatchCommand({
+          QueueUrl: url,
+          Entries: part.map((j, index) => ({
+            Id: String(index),
+            MessageBody: JSON.stringify(this._envelope(j)),
+            DelaySeconds: delays[from + index] ?? 0,
+          })),
+        }),
+      );
+      const failed = result.Failed ?? [];
+      if (failed.length > 0) {
+        throw new QueueUnavailableError({
+          queue: this.name,
+          op: 'add',
+          name: queue,
+          reasons: failed.map((f) => f.Code ?? ''),
+        });
+      }
+      const byId = new Map((result.Successful ?? []).map((s) => [s.Id, s.MessageId ?? '']));
+      part.forEach((_job, index) => {
+        ids.push(byId.get(String(index)) ?? '');
+      });
+    }
+    return ids;
+  }
+
+  protected findJob(): Promise<JobInfo | undefined> {
+    // Never called: the base refuses `getJob` when `hasJobState` is false.
+    return Promise.resolve(undefined);
+  }
+
+  protected async work(options: WireProcessOptions): Promise<WireProcessor> {
+    const client = this._ready();
+    const wireName = this._wireName(options.queue);
+    const url = await this._url(wireName);
+    await this._url(wireName + FAILED);
+    const abort = new AbortController();
+    const running = new Set<Promise<void>>();
+    // An object, so the loop reads the value stop() writes.
+    const state = { isStopped: false };
+    const isStopped = (): boolean => state.isStopped;
+    const loop = async (): Promise<void> => {
+      while (!isStopped()) {
+        const free = options.concurrency - running.size;
+        if (free === 0) {
+          await Promise.race(running);
+          continue;
+        }
+        let messages: Message[];
+        try {
+          const result = await client.send(
+            new ReceiveMessageCommand({
+              QueueUrl: url,
+              MaxNumberOfMessages: Math.min(BATCH, free),
+              WaitTimeSeconds: WAIT_SECONDS,
+              VisibilityTimeout: VISIBILITY_SECONDS,
+              MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+            }),
+            { abortSignal: abort.signal },
+          );
+          messages = result.Messages ?? [];
+        } catch (e) {
+          if (isStopped()) {
+            return;
+          }
+          log.warn('receiving from sqs failed', e, { queue: this.name, name: options.queue });
+          await wait(1000);
+          continue;
+        }
+        for (const message of messages) {
+          const run = this._run(client, url, wireName, message, options).finally(() => {
+            running.delete(run);
+          });
+          running.add(run);
+        }
+      }
+    };
+    const looping = loop();
+    return {
+      stop: async () => {
+        state.isStopped = true;
+        abort.abort();
+        await looping;
+        await Promise.all(running);
+      },
+    };
+  }
+
+  /** Runs one message and settles it: deleted, hidden for its next try, or moved to the failed. */
+  private async _run(
+    client: SQSClient,
+    url: string,
+    wireName: string,
+    message: Message,
+    options: WireProcessOptions,
+  ): Promise<void> {
+    const receipt = message.ReceiptHandle ?? '';
+    const envelope = this._open(message.Body ?? '');
+    const attempt = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
+    const heartbeat = setInterval(() => {
+      client
+        .send(
+          new ChangeMessageVisibilityCommand({
+            QueueUrl: url,
+            ReceiptHandle: receipt,
+            VisibilityTimeout: VISIBILITY_SECONDS,
+          }),
+        )
+        .catch((e: unknown) => {
+          log.warn('keeping an sqs job hidden failed', e, { queue: this.name });
+        });
+    }, HEARTBEAT_MS);
+    let outcome: JobOutcome;
+    try {
+      outcome = await options.onJob({
+        id: message.MessageId ?? '',
+        value: envelope?.v ?? '',
+        headers: envelope?.h ?? {},
+        attempt,
+      });
+    } finally {
+      clearInterval(heartbeat);
+    }
+    try {
+      if (outcome.isOk) {
+        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+      } else if (!outcome.isFinal && envelope !== undefined && attempt <= envelope.r) {
+        const factor = envelope.b ? 2 ** (attempt - 1) : 1;
+        await client.send(
+          new ChangeMessageVisibilityCommand({
+            QueueUrl: url,
+            ReceiptHandle: receipt,
+            VisibilityTimeout: Math.min(
+              MAX_VISIBILITY_SECONDS,
+              Math.ceil((envelope.d * factor) / 1000),
+            ),
+          }),
+        );
+      } else {
+        const failed: FailedEnvelope = {
+          ...(envelope ?? { h: {}, v: message.Body ?? '', r: 0, d: 0, b: false }),
+          e: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error,
+          a: attempt,
+        };
+        await client.send(
+          new SendMessageCommand({
+            QueueUrl: await this._url(wireName + FAILED),
+            MessageBody: JSON.stringify(failed),
+          }),
+        );
+        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+      }
+    } catch (e) {
+      // The message comes back when it is no longer hidden, and runs again.
+      log.warn('settling an sqs job failed', e, { queue: this.name, jobId: message.MessageId });
+    }
+  }
+
+  /** The envelope of a body, or `undefined` when it is not one; the base fails such a job. */
+  private _open(body: string): Envelope | undefined {
+    try {
+      const parsed = JSON.parse(body) as Partial<Envelope> | null;
+      return typeof parsed?.v === 'string' && typeof parsed.h === 'object'
+        ? (parsed as Envelope)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private _envelope(job: WireJob): Envelope {
+    return {
+      h: { ...job.headers },
+      v: job.value,
+      r: job.retries,
+      d: job.retryDelayMs,
+      b: job.isBackoff,
+    };
+  }
+
+  /** @throws {DeveloperError} `leyyo.queue.aws.delay-too-long` above 15 minutes. */
+  private _delayOf(job: WireJob): number {
+    const seconds = Math.ceil(job.delayMs / 1000);
+    if (seconds > MAX_DELAY_SECONDS) {
+      throw new DeveloperError(
+        'leyyo.queue.aws.delay-too-long',
+        `SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds`,
+        { queue: this.name, delayMs: job.delayMs },
+      );
+    }
+    return seconds;
+  }
+
+  /**
+   * The SQS name of a queue: dots become `_`, which Leyyo names never have.
+   * @throws {DeveloperError} `leyyo.queue.aws.name-too-long` above 80 characters with `--failed`.
+   */
+  private _wireName(queue: string): string {
+    const wireName = queue.replaceAll('.', '_');
+    if (wireName.length + FAILED.length > MAX_NAME) {
+      throw new DeveloperError(
+        'leyyo.queue.aws.name-too-long',
+        `An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included`,
+        { queue: this.name, name: queue },
+      );
+    }
+    return wireName;
+  }
+
+  /** The URL of an SQS queue, created when missing (creating an existing one answers its URL). */
+  private async _url(wireName: string): Promise<string> {
+    let url = this._urls.get(wireName);
+    if (url === undefined) {
+      const result = await this._ready().send(new CreateQueueCommand({ QueueName: wireName }));
+      url = result.QueueUrl ?? '';
+      this._urls.set(wireName, url);
+    }
+    return url;
+  }
+
+  private _ready(): SQSClient {
+    if (this._client === undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.aws.not-connected',
+        'The SQS queue works once it is connected',
+        { queue: this.name },
+      );
+    }
+    return this._client;
+  }
+}

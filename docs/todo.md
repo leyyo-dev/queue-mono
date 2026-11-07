@@ -12,4 +12,5 @@
   next poll; needs a `listen` of the adapter over a client of `@leyyo/sql-postgres`.
 - **Metrics**: `queue_jobs_total{queue, status}`, `queue_job_duration_seconds{queue}` and the like,
   with the infra / OpenTelemetry phase.
-- **More drivers**: the rest of `workspaces.md` (Bee-Queue, Agenda on MongoDB, SQS).
+- **More drivers**: none planned after SQS. Bee-Queue adds nothing BullMQ lacks; Agenda needs
+  MongoDB, which the platform does not run.

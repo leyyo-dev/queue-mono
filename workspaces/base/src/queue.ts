@@ -173,6 +173,10 @@ export abstract class Queue<N = unknown> {
   readonly tech: string;
   /** Whether a job can report its progress; `job.progress` throws on a driver without it. */
   readonly hasProgress: boolean = true;
+  /** Whether waiting jobs are taken by their `priority`; a priority above 0 is refused without it. */
+  readonly hasPriority: boolean = true;
+  /** Whether the system can tell where a job is; `getJob` throws on a driver without it. */
+  readonly hasJobState: boolean = true;
   private readonly _queueOptions: Required<QueueOptions>;
   private readonly _queueProcessors = new Set<WireProcessor>();
 
@@ -230,7 +234,8 @@ export abstract class Queue<N = unknown> {
   /**
    * Adds a job and answers its id.
    * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.reserved-header`,
-   * `leyyo.queue.invalid-options`.
+   * `leyyo.queue.invalid-options`, `leyyo.queue.no-priority` for a priority on a driver without
+   * priorities.
    * @throws {QueueUnavailableError} When the server does not take it.
    */
   async add<D>(queue: string, input: AddInput<D>): Promise<string> {
@@ -251,9 +256,17 @@ export abstract class Queue<N = unknown> {
   /**
    * What the queue knows about a job, or `undefined` when it has none (never added, or removed
    * after the time the system keeps finished jobs).
+   * @throws {DeveloperError} `leyyo.queue.no-job-state` on a driver that cannot tell.
    */
   async getJob(queue: string, id: string): Promise<JobInfo | undefined> {
     this._queueCheckName(queue);
+    if (!this.hasJobState) {
+      throw new DeveloperError(
+        'leyyo.queue.no-job-state',
+        `The ${this.tech} driver cannot tell where a job is`,
+        { queue: this.name },
+      );
+    }
     return this._queueRun('getJob', () => this.findJob(queue, id));
   }
 
@@ -317,6 +330,13 @@ export abstract class Queue<N = unknown> {
     this._queueCheckCount('retries', input.retries);
     this._queueCheckCount('retryDelayMs', input.retryDelayMs);
     this._queueCheckCount('priority', input.priority, MAX_PRIORITY);
+    if (!this.hasPriority && (input.priority ?? 0) > 0) {
+      throw new DeveloperError(
+        'leyyo.queue.no-priority',
+        `The ${this.tech} driver takes jobs in the order they come`,
+        { queue: this.name, priority: input.priority },
+      );
+    }
     const headers: Record<string, string> = {
       ...own,
       'content-type': 'application/json',

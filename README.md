@@ -33,6 +33,10 @@ All workspaces share one version.
 | base      | `workspaces/base`   | `@leyyo/queue`        | the queue base, a memory queue and the shared driver tests    |
 | bullmq    | `workspaces/bullmq` | `@leyyo/queue-bullmq` | BullMQ in Redis, on the ioredis of `@leyyo/cache-ioredis`     |
 | pgboss    | `workspaces/pgboss` | `@leyyo/queue-pgboss` | pg-boss in PostgreSQL, on a database of `@leyyo/sql-postgres` |
+| aws       | `workspaces/aws`    | `@leyyo/queue-aws`    | Amazon SQS, through the AWS SDK                               |
+
+pg-boss is the default driver. BullMQ needs a Redis that keeps its data (AOF), never the cache
+Redis, which loses everything when it restarts.
 
 ## Commands
 
@@ -45,4 +49,5 @@ All workspaces share one version.
 | `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed          |
 | `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks          |
 
-The BullMQ suite runs when `QUEUE_REDIS_URL` is set, the pg-boss suite when `QUEUE_PG_URL` is.
+The BullMQ suite runs when `QUEUE_REDIS_URL` is set, the pg-boss suite when `QUEUE_PG_URL` is, the
+SQS suite when `QUEUE_SQS_ENDPOINT` is (ElasticMQ or LocalStack).

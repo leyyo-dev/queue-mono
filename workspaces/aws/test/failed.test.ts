@@ -1,0 +1,58 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { queues } from '@leyyo/queue';
+import { AwsSqsQueue, sqs } from '@leyyo/queue-aws';
+
+// Runs against an SQS-compatible server when QUEUE_SQS_ENDPOINT is set; skipped otherwise.
+const endpoint = process.env['QUEUE_SQS_ENDPOINT'];
+const prefix = `f${String(process.pid)}x${String(Date.now())}`;
+
+describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
+  const queue = AwsSqsQueue.create(prefix)
+    .sqs({
+      region: 'us-east-1',
+      endpoint: endpoint ?? 'http://localhost',
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+    })
+    .attach();
+
+  afterAll(async () => {
+    if (!queue.isConnected) {
+      return;
+    }
+    const client = queue.native;
+    const listed = await client.send(new sqs.ListQueuesCommand({ QueueNamePrefix: prefix }));
+    await queue.close();
+    for (const url of listed.QueueUrls ?? []) {
+      await client.send(new sqs.DeleteQueueCommand({ QueueUrl: url }));
+    }
+    queues.$testReset();
+  });
+
+  it('[4.1.1] a job that fails for good is moved to <name>--failed with its error and tries', async () => {
+    await queue.connect();
+    let runs = 0;
+    const processor = await queue.process({
+      queue: `${prefix}.sync-crm`,
+      handler: () => {
+        runs++;
+        return Promise.reject(new TypeError('broken'));
+      },
+    });
+    await queue.add(`${prefix}.sync-crm`, { data: { id: 7 }, retries: 0 });
+    const client = queue.native;
+    const { QueueUrl } = await client.send(
+      new sqs.GetQueueUrlCommand({ QueueName: `${prefix}_sync-crm--failed` }),
+    );
+    let body: string | undefined;
+    const end = Date.now() + 10_000;
+    while (body === undefined && Date.now() < end) {
+      const got = await client.send(
+        new sqs.ReceiveMessageCommand({ QueueUrl, WaitTimeSeconds: 1 }),
+      );
+      body = got.Messages?.[0]?.Body;
+    }
+    await processor.stop();
+    expect(runs).toBe(1);
+    expect(JSON.parse(body ?? '{}')).toMatchObject({ v: '{"id":7}', e: 'TypeError', a: 1 });
+  });
+});

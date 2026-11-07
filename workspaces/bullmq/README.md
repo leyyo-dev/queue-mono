@@ -27,6 +27,10 @@
 The BullMQ driver of the Leyyo job queue: jobs in Redis, on a connection of
 `@leyyo/cache-ioredis`. BullMQ takes ioredis as a peer, so the process keeps one copy of it.
 
+Redis is a cache only: without a disk, a restart loses every job in it. Run BullMQ on a Redis kept
+for it, with persistence (`appendonly yes`), never on the cache Redis; `@leyyo/queue-pgboss` is the
+default driver.
+
 ```bash
 npm install @leyyo/core @leyyo/cache @leyyo/cache-ioredis @leyyo/queue @leyyo/queue-bullmq
 ```

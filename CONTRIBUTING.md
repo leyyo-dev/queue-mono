@@ -15,6 +15,15 @@ report its progress. It is for work: sending a mail, resizing an image, building
 that several services react to goes through a broker of leyyo/broker-mono; a signal every instance
 must see, and that may be lost, goes through leyyo/pubsub-mono.
 
+## Drivers
+
+- pg-boss (`@leyyo/queue-pgboss`) is the default: its jobs are in PostgreSQL, which keeps them.
+- Redis is a cache only (`cas.1.3`): it runs without a disk, and a restart loses everything in it.
+  BullMQ (`@leyyo/queue-bullmq`) keeps its jobs in Redis, so it runs only on a Redis that is run
+  for it on purpose, with persistence (AOF), never on the cache Redis.
+- SQS (`@leyyo/queue-aws`) is the queue of services on AWS. Events on AWS (SNS + SQS) belong to
+  leyyo/broker-mono.
+
 ## Dependencies
 
 - `@leyyo/core` comes from the registry (leyyo/common-mono publishes it). It is a peer dependency
@@ -46,7 +55,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - The base owns the meaning of the options; a driver maps them to its library: tries are
   `retries + 1`, the wait doubles with `isBackoff`, a higher `priority` (0 to `MAX_PRIORITY`) is
   taken first, a `ValidationError` or data that is not JSON fails a job at once.
-- A driver says what it cannot do (`hasProgress`), and the base refuses it when it is asked for.
+- A driver says what it cannot do (`hasProgress`, `hasPriority`, `hasJobState`), and the base
+  refuses it when it is asked for; the shared suite checks such a driver on what its handlers see.
 - Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
   the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per
@@ -60,8 +70,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Every driver runs the shared suite of `@leyyo/queue/testing` (`queueSuite`) against a real
-  server when its address is set (`QUEUE_REDIS_URL`, `QUEUE_PG_URL`), and is skipped otherwise.
-  A run keeps its keys under a prefix (BullMQ) or its tables in a schema (pg-boss) of its own and
+  server when its address is set (`QUEUE_REDIS_URL`, `QUEUE_PG_URL`,
+  `QUEUE_SQS_ENDPOINT`), and is skipped otherwise.
+  A run keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under
+  a prefix (SQS) of its own and
   removes them at the end, so a shared server is fine.
 
 ## Before committing

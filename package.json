@@ -24,7 +24,8 @@
   "workspaces": [
     "workspaces/base",
     "workspaces/bullmq",
-    "workspaces/pgboss"
+    "workspaces/pgboss",
+    "workspaces/aws"
   ],
   "engines": {
     "node": ">=26"
