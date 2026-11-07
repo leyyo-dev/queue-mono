@@ -14,6 +14,7 @@ export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';
 export { queues, type QueuePool } from './pool.ts';
 export {
+  MAX_KEY_LENGTH,
   MAX_PRIORITY,
   Queue,
   RESERVED_HEADERS,

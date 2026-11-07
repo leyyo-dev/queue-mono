@@ -41,7 +41,7 @@ AwsSqsQueue.create().sqs({ region: 'eu-central-1' }).attach(); // credentials fr
   stays hidden while it runs (renewed every 10 seconds).
 - A job that fails for good is moved to `<name>--failed`, with the name of its error (`e`) and its
   tries (`a`).
-- SQS has no priorities (`hasPriority`), no progress (`hasProgress`) and cannot read a job by its
-  id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
+- SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
+  (`hasUniqueKey`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
 - The SQS client is re-exported: `import { sqs } from '@leyyo/queue-aws'`.

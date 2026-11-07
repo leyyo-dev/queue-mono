@@ -46,5 +46,7 @@ BullMqQueue.create().redis('main').bullmq({ prefix: 'orders' }).attach(); // `de
 - `.bullmq({ prefix })` is the first part of every BullMQ key (`bull` by default).
 - Retries, waits, delays and priorities are BullMQ's own. BullMQ runs a lower priority number
   first, so a Leyyo priority `p` is sent as `MAX_PRIORITY + 1 - p`.
+- A unique `key` is BullMQ's simple deduplication (`deduplication: { id: key }`), held until the
+  job completes or fails. Its throttle and debounce modes are not part of `key`; use BullMQ for them.
 - A job that fails for good stays in BullMQ's failed set; progress is kept (`hasProgress`).
 - `bullmq` is re-exported for what Leyyo does not offer: `import { bullmq } from '@leyyo/queue-bullmq'`.

@@ -45,6 +45,7 @@ const id = await queues.get().add('emails.send-welcome', {
   data: { userId },
   delayMs: 60_000, // no sooner than in a minute
   priority: 10, // 0 to MAX_PRIORITY; higher goes first
+  key: `welcome-${userId}`, // added once until that job is finished; its id is answered again
 });
 
 await queues.get().process({
@@ -61,8 +62,8 @@ await queues.get().getJob('emails.send-welcome', id); // { state, attempts, prog
 - Queue names are `<domain>.<command>` in kebab-case.
 - Every job runs in an `event` context with the correlation id of the call that added it;
   `messaging` holds the driver, the queue, the job id and the try.
-- A driver says what its system cannot do: `hasPriority`, `hasProgress`, `hasJobState`; a
-  priority above 0, `job.progress` and `getJob` are refused there.
+- A driver says what its system cannot do: `hasPriority`, `hasProgress`, `hasJobState`,
+  `hasUniqueKey`; a priority above 0, `job.progress`, `getJob` and a `key` are refused there.
 - A rejection is a failed try. A `ValidationError` fails the job at once; after its last try a job
   stays `failed` (`JobState`: `waiting`, `delayed`, `active`, `completed`, `failed`).
 

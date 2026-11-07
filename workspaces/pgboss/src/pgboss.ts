@@ -17,6 +17,7 @@ import {
   type DatabaseOptions,
   type Db,
   type JobWithMetadata,
+  type QueuePolicy,
   type SendOptions,
 } from 'pg-boss';
 
@@ -28,6 +29,12 @@ export type PgBossOptions = Omit<ConstructorOptions, keyof DatabaseOptions> & {
   readonly schema?: string;
   /** Seconds between two looks for new jobs, at least 0.5; 2 by default. */
   readonly pollingIntervalSeconds?: number;
+  /**
+   * The pg-boss policy of a queue, by its Leyyo name; `standard` when left out. Jobs with a unique
+   * `key` go only to an `exclusive` queue, where every job should carry a key: pg-boss lets one
+   * unkeyed job wait or run there at a time.
+   */
+  readonly policies?: Readonly<Record<string, QueuePolicy>>;
 };
 
 /** Options a pg-boss queue setup collects, by setup method. */
@@ -68,8 +75,9 @@ const log = logger.named('leyyo.queue.pgboss');
  */
 export class PgBossQueue extends Queue<PgBoss> {
   private readonly _database: string | PostgresDatabase | undefined;
-  private readonly _bossOptions: Omit<PgBossOptions, 'pollingIntervalSeconds'>;
+  private readonly _bossOptions: Omit<PgBossOptions, 'pollingIntervalSeconds' | 'policies'>;
   private readonly _pollingSeconds: number | undefined;
+  private readonly _policies: Readonly<Record<string, QueuePolicy>>;
   private _resolved: PostgresDatabase | undefined;
   private _boss: PgBoss | undefined;
   private readonly _created = new Set<string>();
@@ -82,9 +90,10 @@ export class PgBossQueue extends Queue<PgBoss> {
   protected constructor(name: string | undefined, options: Readonly<PgBossSetupOptions>) {
     super('pgboss', name, options.queue);
     this._database = options.database;
-    const { pollingIntervalSeconds, ...bossOptions } = options.pgboss ?? {};
+    const { pollingIntervalSeconds, policies = {}, ...bossOptions } = options.pgboss ?? {};
     this._bossOptions = bossOptions;
     this._pollingSeconds = pollingIntervalSeconds;
+    this._policies = policies;
   }
 
   /** pg-boss keeps no progress. */
@@ -149,9 +158,17 @@ export class PgBossQueue extends Queue<PgBoss> {
     const boss = this._ready();
     await this._ensure(queue);
     const ids: string[] = [];
+    if (jobs.some((j) => j.key !== undefined) && this._policyOf(queue) !== 'exclusive') {
+      throw new DeveloperError(
+        'leyyo.queue.pgboss.key-needs-exclusive',
+        'Jobs with a key go to a queue whose policy is exclusive (.pgboss({ policies }))',
+        { queue: this.name, name: queue },
+      );
+    }
     for (const job of jobs) {
       const envelope: Envelope = { h: { ...job.headers }, v: job.value };
-      ids.push((await boss.send(queue, envelope, this._options(job))) ?? '');
+      const id = await boss.send(queue, envelope, this._options(job));
+      ids.push(id ?? (job.key === undefined ? '' : await this._holder(queue, job.key)));
     }
     return ids;
   }
@@ -216,6 +233,7 @@ export class PgBossQueue extends Queue<PgBoss> {
       retryDelay: Math.ceil(job.retryDelayMs / 1000),
       retryBackoff: job.isBackoff,
       priority: job.priority,
+      ...(job.key === undefined ? {} : { singletonKey: job.key }),
       ...(job.delayMs === 0 ? {} : { startAfter: new Date(Date.now() + job.delayMs) }),
     };
   }
@@ -243,16 +261,39 @@ export class PgBossQueue extends Queue<PgBoss> {
       return;
     }
     const boss = this._ready();
-    if ((await boss.getQueue(queue)) === null) {
+    const policy = this._policyOf(queue);
+    let found = await boss.getQueue(queue);
+    if (found === null) {
       try {
-        await boss.createQueue(queue);
+        await boss.createQueue(queue, { policy });
       } catch (e) {
         if ((await boss.getQueue(queue)) === null) {
           throw e;
         }
       }
+      found = await boss.getQueue(queue);
+    }
+    if (found !== null && (found.policy ?? 'standard') !== policy) {
+      throw new DeveloperError(
+        'leyyo.queue.pgboss.policy-mismatch',
+        'The queue exists with another policy; pg-boss cannot change it',
+        { queue: this.name, name: queue, policy, existing: found.policy },
+      );
     }
     this._created.add(queue);
+  }
+
+  private _policyOf(queue: string): QueuePolicy {
+    return this._policies[queue] ?? 'standard';
+  }
+
+  /** The id of the unfinished job that holds a key; pg-boss answers no id for a job it drops. */
+  private async _holder(queue: string, key: string): Promise<string> {
+    const jobs = await this._ready().findJobs<Envelope>(queue, { key });
+    const holder = jobs
+      .filter((j) => j.state === 'created' || j.state === 'retry' || j.state === 'active')
+      .at(-1);
+    return holder?.id ?? '';
   }
 
   private _ready(): PgBoss {

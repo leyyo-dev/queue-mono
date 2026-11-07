@@ -11,7 +11,8 @@ describe('[3.1] setup without a server', () => {
   it('[3.1.1] nothing works before connecting, and SQS says what it lacks', () => {
     const queue = AwsSqsQueue.create('early').sqs({ region: 'us-east-1' }).attach();
     expect(queue.isConnected).toBe(false);
-    expect([queue.hasProgress, queue.hasPriority, queue.hasJobState]).toEqual([
+    expect([queue.hasProgress, queue.hasPriority, queue.hasJobState, queue.hasUniqueKey]).toEqual([
+      false,
       false,
       false,
       false,

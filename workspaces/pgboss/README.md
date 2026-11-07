@@ -40,6 +40,11 @@ PgBossQueue.create().database('main').pgboss({ schema: 'jobs' }).attach(); // `d
 - `connect` opens the database when it is not open and starts pg-boss, which creates or updates
   its tables in its schema (`pgboss` by default). Closing the queue stops pg-boss and leaves the
   database open. A queue is created the first time it is used.
+- `.pgboss({ policies })` gives a queue a pg-boss policy (`standard` by default):
+  `{ 'emails.send-welcome': 'exclusive' }`. Jobs with a unique `key` go only to an `exclusive`
+  queue (the key is pg-boss's `singletonKey`; the id of the job that holds it is looked up and
+  answered). There every job should carry a key: pg-boss lets one unkeyed job wait or run at a
+  time. A queue that exists with another policy is refused; pg-boss cannot change it.
 - Workers look for jobs every `pollingIntervalSeconds` (2 by default, at least 0.5).
 - Retry waits are whole seconds, rounded up; with `isBackoff` pg-boss adds some jitter.
 - A job that fails at once (`ValidationError`) is cancelled; `getJob` reports a cancelled job as

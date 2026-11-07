@@ -29,6 +29,8 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs: number)
  * connection at the end, before `dispose`. Retries wait 10 ms; a driver that counts in seconds
  * waits a second. A driver without job states (`hasJobState`), priorities (`hasPriority`) or
  * progress (`hasProgress`) is checked on what its handlers see and on the errors it must give.
+ * The jobs of `<prefix>.unique-mail` carry unique keys; a driver that keys a queue by its setup
+ * (pg-boss) sets that queue up for them.
  */
 export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_000): void {
   const n = String(file);
@@ -287,6 +289,38 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         expect(errors[0]).toBeInstanceOf(DeveloperError);
         expect((errors[0] as DeveloperError).code).toBe('leyyo.queue.no-progress');
       }
+      await processor.stop();
+    });
+  });
+
+  describe(`[${n}.5] unique keys`, () => {
+    it(`[${n}.5.1] a key adds a job once until it is finished, or the driver refuses keys`, async () => {
+      const queueName = name('unique-mail');
+      if (!queue.hasUniqueKey) {
+        await expect(queue.add(queueName, { data: 1, key: 'user-1' })).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-unique-key' }),
+        );
+        return;
+      }
+      const first = await queue.add(queueName, { data: 1, key: 'user-1' });
+      const again = await queue.add(queueName, { data: 2, key: 'user-1' });
+      const [batched] = await queue.addMany(queueName, [{ data: 3, key: 'user-1' }]);
+      expect([again, batched]).toEqual([first, first]);
+      const runs: number[] = [];
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: (job) => {
+          runs.push(job.data);
+          return Promise.resolve();
+        },
+      });
+      await until(() => runs.length === 1, waitMs);
+      await settled(queueName, first, 'completed');
+      await pause(300);
+      const later = await queue.add(queueName, { data: 4, key: 'user-1' });
+      expect(later).not.toBe(first);
+      await until(() => runs.length === 2, waitMs);
+      expect(runs).toEqual([1, 4]);
       await processor.stop();
     });
   });

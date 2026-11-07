@@ -40,6 +40,8 @@ export class MemoryQueue extends Queue<MemoryJobs> {
   private readonly _waiting = new Map<string, MemoryJob[]>();
   private readonly _workers = new Map<string, Set<MemoryWorker>>();
   private readonly _timers = new Set<NodeJS.Timeout>();
+  // `<queue> <key>` → the id of the unfinished job that holds the key.
+  private readonly _keys = new Map<string, string>();
   private _sequence = 0;
   private _isConnected = false;
 
@@ -75,6 +77,7 @@ export class MemoryQueue extends Queue<MemoryJobs> {
     }
     this._timers.clear();
     this._workers.clear();
+    this._keys.clear();
     return Promise.resolve();
   }
 
@@ -84,6 +87,10 @@ export class MemoryQueue extends Queue<MemoryJobs> {
 
   protected enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
     const ids = jobs.map((wire) => {
+      const held = wire.key === undefined ? undefined : this._keys.get(`${queue} ${wire.key}`);
+      if (held !== undefined) {
+        return held;
+      }
       this._sequence++;
       const job: MemoryJob = {
         queue,
@@ -93,6 +100,9 @@ export class MemoryQueue extends Queue<MemoryJobs> {
         attempts: 0,
       };
       this._jobs.set(job.id, job);
+      if (wire.key !== undefined) {
+        this._keys.set(`${queue} ${wire.key}`, job.id);
+      }
       this._later(job, wire.delayMs);
       return job.id;
     });
@@ -185,12 +195,21 @@ export class MemoryQueue extends Queue<MemoryJobs> {
     });
     if (outcome.isOk) {
       job.state = 'completed';
+      this._release(job);
     } else if (!outcome.isFinal && job.attempts <= job.wire.retries && this._isConnected) {
       const factor = job.wire.isBackoff ? 2 ** (job.attempts - 1) : 1;
       job.state = 'delayed';
       this._later(job, job.wire.retryDelayMs * factor);
     } else {
       job.state = 'failed';
+      this._release(job);
+    }
+  }
+
+  /** Frees the key of a finished job. */
+  private _release(job: MemoryJob): void {
+    if (job.wire.key !== undefined) {
+      this._keys.delete(`${job.queue} ${job.wire.key}`);
     }
   }
 }

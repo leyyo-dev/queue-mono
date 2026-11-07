@@ -55,7 +55,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - The base owns the meaning of the options; a driver maps them to its library: tries are
   `retries + 1`, the wait doubles with `isBackoff`, a higher `priority` (0 to `MAX_PRIORITY`) is
   taken first, a `ValidationError` or data that is not JSON fails a job at once.
-- A driver says what it cannot do (`hasProgress`, `hasPriority`, `hasJobState`), and the base
+- A unique `key` means one meaning everywhere: while a job with the key is not finished, adding
+  another adds nothing and answers the id of that job. A driver maps it to its own feature
+  (BullMQ simple deduplication, a pg-boss `exclusive` queue); the other kinds of deduplication of a
+  library (time windows, debounce) stay its own.
+- A driver says what it cannot do (`hasProgress`, `hasPriority`, `hasJobState`,
+  `hasUniqueKey`), and the base
   refuses it when it is asked for; the shared suite checks such a driver on what its handlers see.
 - Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),

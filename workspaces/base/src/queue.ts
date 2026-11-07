@@ -42,6 +42,12 @@ export interface AddInput<D = unknown> {
   readonly retryDelayMs?: number;
   /** Doubles the wait before each further try; the connection's `isBackoff` by default. */
   readonly isBackoff?: boolean;
+  /**
+   * A unique key within the queue: while a job with the same key is not finished (waiting,
+   * delayed, active or waiting for its next try), nothing is added and the id of that job is
+   * answered. Once it completes or fails, the key can be added again.
+   */
+  readonly key?: string;
 }
 
 /** A job a worker runs. */
@@ -104,6 +110,8 @@ export interface WireJob {
   readonly retries: number;
   readonly retryDelayMs: number;
   readonly isBackoff: boolean;
+  /** The unique key, when one is given. */
+  readonly key?: string;
 }
 
 /** A job as the driver takes it from the queue. */
@@ -147,6 +155,9 @@ export interface WireProcessor {
 /** The highest priority of a job. */
 export const MAX_PRIORITY = 1000;
 
+/** The longest unique key of a job. */
+export const MAX_KEY_LENGTH = 255;
+
 /** Headers the connection writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
@@ -177,6 +188,8 @@ export abstract class Queue<N = unknown> {
   readonly hasPriority: boolean = true;
   /** Whether the system can tell where a job is; `getJob` throws on a driver without it. */
   readonly hasJobState: boolean = true;
+  /** Whether jobs may carry a unique `key`; a key is refused without it. */
+  readonly hasUniqueKey: boolean = true;
   private readonly _queueOptions: Required<QueueOptions>;
   private readonly _queueProcessors = new Set<WireProcessor>();
 
@@ -235,7 +248,7 @@ export abstract class Queue<N = unknown> {
    * Adds a job and answers its id.
    * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.reserved-header`,
    * `leyyo.queue.invalid-options`, `leyyo.queue.no-priority` for a priority on a driver without
-   * priorities.
+   * priorities, `leyyo.queue.no-unique-key` for a key on a driver without unique keys.
    * @throws {QueueUnavailableError} When the server does not take it.
    */
   async add<D>(queue: string, input: AddInput<D>): Promise<string> {
@@ -330,6 +343,20 @@ export abstract class Queue<N = unknown> {
     this._queueCheckCount('retries', input.retries);
     this._queueCheckCount('retryDelayMs', input.retryDelayMs);
     this._queueCheckCount('priority', input.priority, MAX_PRIORITY);
+    if (input.key !== undefined && (input.key.length === 0 || input.key.length > MAX_KEY_LENGTH)) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        `A key is from 1 to ${String(MAX_KEY_LENGTH)} characters`,
+        { option: 'key', length: input.key.length },
+      );
+    }
+    if (!this.hasUniqueKey && input.key !== undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.no-unique-key',
+        `The ${this.tech} driver keeps no unique keys`,
+        { queue: this.name },
+      );
+    }
     if (!this.hasPriority && (input.priority ?? 0) > 0) {
       throw new DeveloperError(
         'leyyo.queue.no-priority',
@@ -352,6 +379,7 @@ export abstract class Queue<N = unknown> {
       retries: input.retries ?? this._queueOptions.retries,
       retryDelayMs: input.retryDelayMs ?? this._queueOptions.retryDelayMs,
       isBackoff: input.isBackoff ?? this._queueOptions.isBackoff,
+      ...(input.key === undefined ? {} : { key: input.key }),
     };
   }
 

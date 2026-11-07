@@ -108,6 +108,8 @@ export class AwsSqsQueue extends Queue<SQSClient> {
   override readonly hasPriority: boolean = false;
   /** SQS cannot read a message by its id. */
   override readonly hasJobState: boolean = false;
+  /** Standard queues keep no unique keys (FIFO queues dedupe for 5 minutes only). */
+  override readonly hasUniqueKey: boolean = false;
 
   /**
    * The SQS client.

@@ -23,7 +23,11 @@ describe.skipIf(url === undefined)('[2] pgboss', () => {
         .attach();
       const queue = PgBossQueue.create(prefix)
         .database(database)
-        .pgboss({ schema: prefix, pollingIntervalSeconds: 0.5 })
+        .pgboss({
+          schema: prefix,
+          pollingIntervalSeconds: 0.5,
+          policies: { [`${prefix}.unique-mail`]: 'exclusive' },
+        })
         .attach();
       await queue.connect();
       return {

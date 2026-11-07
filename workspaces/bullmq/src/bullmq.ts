@@ -214,6 +214,8 @@ export class BullMqQueue extends Queue<Redis> {
       // every job gets one: 1 for the highest Leyyo priority, MAX_PRIORITY + 1 for 0.
       priority: MAX_PRIORITY + 1 - job.priority,
       ...(job.delayMs === 0 ? {} : { delay: job.delayMs }),
+      // Simple deduplication: the key is held until the job completes or fails.
+      ...(job.key === undefined ? {} : { deduplication: { id: job.key } }),
     };
   }
 

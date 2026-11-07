@@ -54,6 +54,8 @@ describe('[5.1] checks', () => {
       'leyyo.queue.invalid-options',
     );
     expect(await codeOf(() => add({ retries: 0.5 }))).toBe('leyyo.queue.invalid-options');
+    expect(await codeOf(() => add({ key: '' }))).toBe('leyyo.queue.invalid-options');
+    expect(await codeOf(() => add({ key: 'k'.repeat(256) }))).toBe('leyyo.queue.invalid-options');
     expect(
       await codeOf(() =>
         queue.process({
@@ -139,6 +141,7 @@ describe('[5.3] progress', () => {
 class PlainQueue extends MemoryQueue {
   override readonly hasPriority: boolean = false;
   override readonly hasJobState: boolean = false;
+  override readonly hasUniqueKey: boolean = false;
 
   static override create(name?: string): QueueSetup<PlainQueue> {
     return new QueueSetup<PlainQueue>(name, (o, n) => new PlainQueue(n, o));
@@ -155,6 +158,9 @@ describe('[5.4] what a driver cannot do', () => {
     const id = await queue.add('emails.send-welcome', { data: {}, priority: 0 });
     expect(await codeOf(() => queue.getJob('emails.send-welcome', id))).toBe(
       'leyyo.queue.no-job-state',
+    );
+    expect(await codeOf(() => queue.add('emails.send-welcome', { data: {}, key: 'k' }))).toBe(
+      'leyyo.queue.no-unique-key',
     );
   });
 });
