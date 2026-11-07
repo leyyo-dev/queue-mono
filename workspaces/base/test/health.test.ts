@@ -7,6 +7,7 @@ import { MemoryQueue } from '@leyyo/queue/testing';
 
 afterEach(() => {
   queues.$testReset();
+  health.$testReset();
   config.$testReset();
 });
 
