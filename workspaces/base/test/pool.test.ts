@@ -72,7 +72,7 @@ describe('[3.3] host', () => {
     expect([one.isConnected, two.isConnected]).toEqual([false, false]);
   });
 
-  it('[3.3.2] a setup never attached stops the bootstrap', async () => {
+  it('[3.3.2] a setup left without attach() and its options stops the bootstrap', async () => {
     QueueMemory.create('lost');
     await expect(new QueueHost().connect()).rejects.toThrow(DeveloperError);
   });

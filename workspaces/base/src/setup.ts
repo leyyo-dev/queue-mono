@@ -64,6 +64,12 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._name = name ?? QUEUE_DEFAULT_NAME;
     this._create = create;
     this._own = own;
+    attachGuard.check({
+      kind: 'queue connection',
+      name: this._name,
+      owner: '@leyyo/queue',
+      skipCreator: true,
+    });
     queuePool.track(this);
   }
 
