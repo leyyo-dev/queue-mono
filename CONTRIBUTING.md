@@ -15,6 +15,10 @@ report its progress. It is for work: sending a mail, resizing an image, building
 that several services react to goes through a broker of leyyo/broker-mono; a signal every instance
 must see, and that may be lost, goes through leyyo/pubsub-mono.
 
+Repeating jobs are not here. Cron and every-n jobs belong to leyyo/scheduler-mono; a job that must
+run in a queue on a schedule is added by a scheduler job (a queue plug of scheduler-mono, when one
+is needed).
+
 ## Drivers
 
 - pg-boss (`@leyyo/queue-pgboss`) is the default: its jobs are in PostgreSQL, which keeps them.
@@ -23,6 +27,8 @@ must see, and that may be lost, goes through leyyo/pubsub-mono.
   for it on purpose, with persistence (AOF), never on the cache Redis.
 - SQS (`@leyyo/queue-aws`) is the queue of services on AWS. Events on AWS (SNS + SQS) belong to
   leyyo/broker-mono.
+- No more drivers are planned after SQS. Bee-Queue adds nothing BullMQ lacks; Agenda needs
+  MongoDB, which the platform does not run.
 
 ## Dependencies
 
