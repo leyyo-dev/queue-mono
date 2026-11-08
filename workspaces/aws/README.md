@@ -28,7 +28,7 @@ npm install @leyyo/core @leyyo/queue @leyyo/queue-aws
 ```
 
 ```ts
-QueueAws.create().configure(QUEUE_AWS_CONFIG).attach(); // QUEUE_AWS_*, or AWS_REGION
+QueueAws.configure(QUEUE_AWS_CONFIG); // QUEUE_AWS_*, or AWS_REGION
 QueueAws.create('local')
   .configure({ region: 'us-east-1', endpoint: 'http://localhost:9324' }) // ElasticMQ
   .native({ credentials })

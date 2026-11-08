@@ -33,7 +33,7 @@ npm install @leyyo/core @leyyo/sql @leyyo/sql-postgres @leyyo/queue @leyyo/queue
 ```
 
 ```ts
-QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach(); // QUEUE_PGBOSS_*, or SQL_POSTGRES_*
+QueuePgboss.configure(QUEUE_PGBOSS_CONFIG); // QUEUE_PGBOSS_*, or SQL_POSTGRES_*
 QueuePgboss.create('jobs')
   .configure({ host, database, user, password, schema: 'jobs', policies })
   .native({ deleteAfterDays: 7 })

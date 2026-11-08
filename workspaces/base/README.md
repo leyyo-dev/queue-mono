@@ -26,7 +26,7 @@ npm install @leyyo/core @leyyo/queue @leyyo/queue-bullmq
 ## Connections
 
 ```ts
-QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach(); // QUEUE_BULLMQ_*, read at bootstrap
+QueueBullmq.configure(QUEUE_BULLMQ_CONFIG); // QUEUE_BULLMQ_*, read at bootstrap
 QueueBullmq.create('mails')
   .configure({ url, retries: 5, retryDelayMs: 2000, isBackoff: true })
   .attach();

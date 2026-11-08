@@ -36,8 +36,8 @@ npm install @leyyo/core @leyyo/cache @leyyo/cache-ioredis @leyyo/queue @leyyo/qu
 ```
 
 ```ts
-QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach(); // QUEUE_BULLMQ_*, or CACHE_IOREDIS_*
-QueueBullmq.create('orders').configure({ url, keyPrefix: 'orders' }).attach();
+QueueBullmq.configure(QUEUE_BULLMQ_CONFIG); // QUEUE_BULLMQ_*, or CACHE_IOREDIS_*
+QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
 ```
 
 - `QUEUE_BULLMQ_*` (`QueueBullmqConfig`) is the config of `@leyyo/cache-ioredis` under its own
