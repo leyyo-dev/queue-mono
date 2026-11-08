@@ -62,10 +62,10 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   }
 
   /**
-   * The settings of the queue: its options (`{ queues, retries }`), or its config, read at
+   * The settings of the connection: its options (`{ url, retries }`), or its config, read at
    * bootstrap from the environment and the config files: the FQN token (`QUEUE_BULLMQ_CONFIG`), the
-   * config class, or an arrow returning it. A queue named other than `main` reads
-   * `<PREFIX>_<NAME>_*` (`QUEUE_KAFKA_EVENTS_QUEUES`).
+   * config class, or an arrow returning it. A connection named other than `main` reads
+   * `<PREFIX>_<NAME>_*` (`QUEUE_BULLMQ_JOBS_URL`).
    * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
    */
   configure(value: O | ConfigRef<C>): this {
