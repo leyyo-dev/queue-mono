@@ -7,11 +7,13 @@ import {
   logger,
   messaging,
   propagation,
+  sourceHookTool,
   sourceSettings,
   ValidationError,
   type SourceSettings,
 } from '@leyyo/core';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
+import { queueHooks } from './hooks.ts';
 import type { JobState } from './job-state.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 
@@ -253,6 +255,8 @@ export abstract class QueueBase<
   private _queueResolved: O | undefined;
   private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
   private readonly _queueProcessors = new Set<WireProcessor>();
+  private _queueOpenedAt: number | undefined;
+  private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -359,15 +363,73 @@ export abstract class QueueBase<
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;
 
-  /** Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. */
-  abstract connect(): Promise<void>;
+  /**
+   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. Once it
+   * is open, the hooks of `queues.hook(...)` are told (`opened`, with the connection it shares),
+   * without waiting for them.
+   * @throws {ConfigLoadError} when the config of the connection is missing or wrong, and what the
+   * driver throws.
+   */
+  async connect(): Promise<void> {
+    await this.open();
+    if (this._queueOpenedAt !== undefined) {
+      return;
+    }
+    this._queueOpenedAt = Date.now();
+    if (!queueHooks.isEmpty) {
+      const sharedWith = this._queueSharedWith;
+      sourceHookTool.opened(queueHooks, {
+        area: 'queue',
+        tech: this.tech,
+        name: this.name,
+        driver: this,
+        settings: this._queueSettings,
+        options: this.resolved(),
+        library: this._queueLibrary,
+        ...(sharedWith === undefined ? {} : { sharedWith }),
+      });
+    }
+  }
 
-  /** Stops the workers, waits for their running jobs, then closes the connection. */
+  /**
+   * Stops the workers, waits for their running jobs, then closes the connection. The hooks of
+   * `queues.hook(...)` are told (`closed`), without waiting for them.
+   */
   async close(): Promise<void> {
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     await Promise.allSettled(running.map((p) => p.stop()));
-    await this.disconnect();
+    try {
+      await this.disconnect();
+    } finally {
+      // The connection counts as closed even when the driver failed to close it.
+      const openedAt = this._queueOpenedAt;
+      this._queueOpenedAt = undefined;
+      this._queueSharedWith = undefined;
+      if (openedAt !== undefined && !queueHooks.isEmpty) {
+        sourceHookTool.closed(queueHooks, {
+          area: 'queue',
+          tech: this.tech,
+          name: this.name,
+          openedAt,
+        });
+      }
+    }
+  }
+
+  /**
+   * Opens the connection of the driver; the base calls it from `connect`. Does nothing when it is
+   * open.
+   */
+  protected abstract open(): Promise<void>;
+
+  /**
+   * Tells the base that the connection uses an attached connection of another area (`dsr.5.5`),
+   * e.g. `markShared('cache', shared.name)`; the `opened` event of the hooks names it. A driver
+   * calls it in `open`, where it decides to share.
+   */
+  protected markShared(area: string, name: string): void {
+    this._queueSharedWith = { area, name };
   }
 
   /**

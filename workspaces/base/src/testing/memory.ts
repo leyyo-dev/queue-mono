@@ -76,7 +76,7 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
   }
 
   /** Opens the connection. */
-  connect(): Promise<void> {
+  protected open(): Promise<void> {
     this._isConnected = true;
     return Promise.resolve();
   }

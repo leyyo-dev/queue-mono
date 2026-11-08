@@ -10,6 +10,8 @@ export {
   type EnqueueSpec,
 } from './dispatcher.ts';
 export { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
+export type { SecretDigest, SourceClosed, SourceOpened } from '@leyyo/core';
+export type { QueueHook } from './hooks.ts';
 export { QueueHost } from './host.ts';
 export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';

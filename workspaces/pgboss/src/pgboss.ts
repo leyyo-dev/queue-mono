@@ -115,7 +115,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
    * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._boss !== undefined) {
       return;
     }
@@ -124,6 +124,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     const attached = sqls.list().filter((d): d is SqlPostgres => d instanceof SqlPostgres);
     const shared = this.shareOf(own, attached);
     const database = shared ?? own;
+    if (shared !== undefined) {
+      this.markShared('sql', shared.name);
+    }
     // A shared connection may not be open yet when this host starts first; opening it again is
     // nothing, and its own host closes it.
     await database.connect();

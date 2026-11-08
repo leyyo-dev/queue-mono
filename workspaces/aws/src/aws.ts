@@ -140,7 +140,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
    * region and the endpoint of the options win over those of `.native(...)`.
    * @throws {ConfigLoadError} when the config of the connection is wrong.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }

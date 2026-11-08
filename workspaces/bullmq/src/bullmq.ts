@@ -107,7 +107,7 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
    * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._connection !== undefined) {
       return;
     }
@@ -117,6 +117,9 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
     const attached = cache.list().filter((c): c is CacheIoredis => c instanceof CacheIoredis);
     const shared = this.shareOf(own, attached);
     const connection = shared ?? own;
+    if (shared !== undefined) {
+      this.markShared('cache', shared.name);
+    }
     // A shared connection may not be open yet when this host starts first; opening it again is
     // nothing, and its own host closes it.
     await connection.connect();

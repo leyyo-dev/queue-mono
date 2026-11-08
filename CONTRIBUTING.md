@@ -73,6 +73,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
   process.
 - When the application has imported `@leyyo/app-infra`, `QueueHost` registers a non-critical
   health check per connection (`queue-<name>`); the package never loads it itself.
+- Hooks (`docs/hooks.md` of leyyo/common-mono): `queues.hook(...)` adds to the `HookSet<QueueHook>`
+  of `src/hooks.ts`. The base's `connect()` calls the driver's `open()` and sends `opened` through
+  `sourceHookTool` the first time it is open; `close()` calls the driver's `disconnect()` and sends
+  `closed`. Drivers implement `open` and `disconnect`, never `connect` or `close`. A driver built on
+  another area's connection calls `markShared(area, name)` in `open` when it shares an attached one
+  (`dsr.5.5`), so `opened` names it in `sharedWith`. `queues.$testReset()` forgets the hooks too.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 
