@@ -1,77 +1,150 @@
-import { attachGuard, DeveloperError } from '@leyyo/core';
-import type { Queue, QueueOptions } from './queue.ts';
+import {
+  attachGuard,
+  DeveloperError,
+  sourceSettings,
+  type ConfigClass,
+  type ConfigRef,
+} from '@leyyo/core';
+import { QUEUE_DEFAULT_NAME, type QueueBase, type QueueSettings } from './base.ts';
 import { queues, type QueuePoolImpl } from './pool.ts';
 
 // The pool with the methods the package uses itself.
 const queuePool = queues as QueuePoolImpl;
 
-/** Options a queue setup collects, by setup method. */
-export interface QueueSetupOptions {
-  readonly queue?: QueueOptions;
-}
-
-/** Creates the connection from the collected options; a driver passes a closure over its constructor. */
-export type QueueFactory<C extends Queue, O extends QueueSetupOptions> = (
-  options: Readonly<Partial<O>>,
-  name: string | undefined,
-) => C;
+/** Creates a queue connection from where its settings come from, its name and `.native(...)`. */
+export type QueueFactory<D extends QueueBase, O extends object, C extends object, L> = (
+  settings: QueueSettings<O, C>,
+  name: string,
+  native: L | undefined,
+) => D;
 
 /**
- * The setup of a queue connection: `.queue(...)`, the driver's own method, `.attach()`. Each
- * method is called at most once; a setup is attached once, and one never attached stops the start.
+ * What only the packages of leyyo use of a setup (`nam.1.6`).
+ * @internal
  */
-export class QueueSetup<C extends Queue, O extends QueueSetupOptions = QueueSetupOptions> {
-  private readonly _name: string | undefined;
-  private readonly _create: QueueFactory<C, O>;
-  private readonly _options: Partial<O> = {};
-  private _isUsed = false;
+export interface QueueSetupLeyyo<D extends QueueBase> {
+  /**
+   * Creates the queue without adding it to the pool, for a package that owns it: no
+   * `attachGuard`, no name in `queues`; the package opens and closes it.
+   * @throws {DeveloperError} `leyyo.queue.missing-options`, `leyyo.queue.no-config`,
+   * `leyyo.queue.attached`.
+   */
+  build(): D;
+}
 
-  /** Takes the name given to `create` and how the connection is made. */
-  constructor(name: string | undefined, create: QueueFactory<C, O>) {
-    this._name = name;
+/**
+ * The setup of a queue connection: `.configure(...)` (required), `.native(...)` (optional), `.attach()`.
+ * Each method is called at most once; a setup is attached once, and one never attached stops the
+ * start. `L` is the type of the library's own options.
+ */
+export class QueueSetup<D extends QueueBase, O extends object, C extends object = O, L = never> {
+  private readonly _name: string;
+  private readonly _create: QueueFactory<D, O, C, L>;
+  private readonly _own: ConfigClass<C> | undefined;
+  private _given: { readonly value: O | ConfigRef<C> } | undefined;
+  private _native: { readonly value: L } | undefined;
+  private _isUsed = false;
+  private _leyyo: QueueSetupLeyyo<D> | undefined;
+
+  /**
+   * Takes the name given to `create`, how the queue is made and the driver's own config class
+   * (none for a driver without one).
+   */
+  constructor(
+    name: string | undefined,
+    create: QueueFactory<D, O, C, L>,
+    own: ConfigClass<C> | undefined,
+  ) {
+    this._name = name ?? QUEUE_DEFAULT_NAME;
     this._create = create;
+    this._own = own;
     queuePool.track(this);
   }
 
-  /** The Leyyo options every queue connection takes. */
-  queue(options: QueueOptions): this {
-    return this.set('queue', options);
-  }
-
   /**
-   * Creates the connection and adds it to the pool; it opens at bootstrap.
-   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
-   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.queue.attached`,
-   * `leyyo.queue.duplicate-name` and the checks of the connection.
-   */
-  attach(): C {
-    this._assertOpen();
-    attachGuard.check({
-      kind: 'queue connection',
-      name: this._name ?? 'default',
-      owner: '@leyyo/queue',
-    });
-    this._isUsed = true;
-    const connection = this._create(this._options, this._name);
-    queuePool.add(this, connection);
-    return connection;
-  }
-
-  /**
-   * Stores the options of one setup method.
+   * The settings of the queue: its options (`{ queues, retries }`), or its config, read at
+   * bootstrap from the environment and the config files: the FQN token (`QUEUE_BULLMQ_CONFIG`), the
+   * config class, or an arrow returning it. A queue named other than `main` reads
+   * `<PREFIX>_<NAME>_*` (`QUEUE_KAFKA_EVENTS_QUEUES`).
    * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
    */
-  protected set<K extends keyof O>(key: K, value: O[K]): this {
+  configure(value: O | ConfigRef<C>): this {
     this._assertOpen();
-    if (Object.hasOwn(this._options, key)) {
+    this._assertOnce(this._given, 'configure');
+    this._given = { value };
+    return this;
+  }
+
+  /**
+   * The library's own options, which no environment variable carries (TLS objects, credentials,
+   * timeouts of the client). Leyyo's own settings win over them; the driver says which.
+   * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
+   */
+  native(options: L): this {
+    this._assertOpen();
+    this._assertOnce(this._native, 'native');
+    this._native = { value: options };
+    return this;
+  }
+
+  /**
+   * Creates the queue and adds it to the pool; it opens at bootstrap.
+   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.queue.missing-options` without
+   * `.configure(...)`, `leyyo.queue.no-config`, `leyyo.queue.attached`,
+   * `leyyo.queue.duplicate-name` and the checks of the queue.
+   */
+  attach(): D {
+    this._assertOpen();
+    attachGuard.check({ kind: 'queue connection', name: this._name, owner: '@leyyo/queue' });
+    const queue = this._build();
+    queuePool.add(this, queue);
+    return queue;
+  }
+
+  /**
+   * The view of the setup for the packages of leyyo.
+   * @internal
+   */
+  get $leyyo(): QueueSetupLeyyo<D> {
+    this._leyyo ??= {
+      build: () => {
+        this._assertOpen();
+        const queue = this._build();
+        queuePool.untrack(this);
+        return queue;
+      },
+    };
+    return this._leyyo;
+  }
+
+  /** Creates the queue from what the setup was given. */
+  private _build(): D {
+    if (this._given === undefined) {
       throw new DeveloperError(
-        'leyyo.queue.repeated-option',
-        `.${String(key)}() can be called once on a queue setup`,
-        { method: String(key) },
+        'leyyo.queue.missing-options',
+        'A queue setup needs .configure(...) before .attach()',
+        { name: this._name, method: 'configure' },
       );
     }
-    this._options[key] = value;
-    return this;
+    this._isUsed = true;
+    const settings = sourceSettings.of(
+      this._given.value,
+      this._own,
+      { area: 'queue', name: this._name },
+      QUEUE_DEFAULT_NAME,
+    );
+    return this._create(settings, this._name, this._native?.value);
+  }
+
+  private _assertOnce(value: unknown, method: string): void {
+    if (value !== undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.repeated-option',
+        `.${method}() can be called once on a queue setup`,
+        { method },
+      );
+    }
   }
 
   private _assertOpen(): void {

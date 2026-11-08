@@ -1,40 +1,75 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError, stereotypes } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DeveloperError } from '@leyyo/core';
+import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
+import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { queues } from '@leyyo/queue';
-import { BullMqQueue } from '@leyyo/queue-bullmq';
-import { MemoryCache } from '@leyyo/cache/testing';
+import { QUEUE_BULLMQ_CONFIG, QueueBullmq } from '@leyyo/queue-bullmq';
+
+// Nothing listens here, so a connection the queue opens itself fails.
+const NOWHERE = 'redis://127.0.0.1:1/0';
 
 afterEach(() => {
   queues.$testReset();
   cache.$testReset();
+  config.$testReset();
+  vi.unstubAllEnvs();
 });
 
 describe('[3.1] setup without a server', () => {
   it('[3.1.1] nothing works before connecting', () => {
-    const bull = BullMqQueue.create('early').attach();
+    const bull = QueueBullmq.create('early').configure({ url: NOWHERE }).attach();
     expect(bull.isConnected).toBe(false);
     expect(bull.hasProgress).toBe(true);
-    expect(() => bull.native).toThrow(DeveloperError);
+    expect(() => bull.native).toThrow(
+      expect.objectContaining({ code: 'leyyo.queue.not-open' }) as DeveloperError,
+    );
     expect(stereotypes.of(bull)?.sub).toBe('bullmq');
   });
 
-  it('[3.1.2] connecting without a cache connection of the name is a developer error', async () => {
-    const error = await BullMqQueue.create('none')
-      .redis('missing')
-      .attach()
-      .connect()
-      .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.cache.not-found');
+  it('[3.1.2] connecting without the URL of the config fails on the config', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const bull = QueueBullmq.create('none').configure(QUEUE_BULLMQ_CONFIG).attach();
+    await expect(bull.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });
 
-  it('[3.1.3] a cache connection that is not ioredis is refused', async () => {
-    MemoryCache.create('mem').attach();
-    const error = await BullMqQueue.create('other')
-      .redis('mem')
-      .attach()
-      .connect()
-      .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.queue.bullmq.not-ioredis');
+  it('[3.1.3] the config falls back to CACHE_IOREDIS_*, except the secret URL', () => {
+    vi.stubEnv('CACHE_IOREDIS_URL', 'redis://cache:6379/0');
+    vi.stubEnv('CACHE_IOREDIS_PREFIX', 'svc');
+    vi.stubEnv('QUEUE_BULLMQ_URL', 'redis://jobs:6379/1');
+    vi.stubEnv('QUEUE_BULLMQ_KEY_PREFIX', 'jobs');
+    const bull = QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(bull.$leyyo.options()).toMatchObject({
+      url: 'redis://jobs:6379/1',
+      prefix: 'svc',
+      keyPrefix: 'jobs',
+    });
+  });
+});
+
+describe('[3.2] sharing (dsr.5.5)', () => {
+  it('[3.2.1] an attached ioredis connection with the same parameters is shared', async () => {
+    const root = CacheIoredis.create('jobs').configure({ url: NOWHERE }).attach();
+    const opened = vi.spyOn(root, 'connect').mockResolvedValue();
+    const bull = QueueBullmq.create().configure({ url: NOWHERE, keyPrefix: 'x' }).attach();
+    // Shared: the queue opens the root (its host may start later) and nothing of its own, so the
+    // address that nothing listens on is never tried.
+    await bull.connect();
+    expect(opened).toHaveBeenCalledOnce();
+    await bull.close();
+  });
+
+  it('[3.2.2] several matching connections stop the start', async () => {
+    CacheIoredis.create('one').configure({ url: NOWHERE }).attach();
+    CacheIoredis.create('two').configure({ url: NOWHERE }).attach();
+    const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
+    await expect(bull.connect()).rejects.toMatchObject({ code: 'leyyo.queue.ambiguous-share' });
+  });
+
+  it('[3.2.3] a connection with other parameters is not shared', async () => {
+    CacheIoredis.create('other').configure({ url: NOWHERE, prefix: 'other' }).attach();
+    const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
+    await expect(bull.connect()).rejects.toBeDefined();
   });
 });

@@ -10,12 +10,12 @@ import {
   type IoOptions,
   type UniversalDecorator,
 } from '@leyyo/core';
-import type { AddInput } from './queue.ts';
+import type { AddInput } from './base.ts';
 import { queues } from './pool.ts';
 
 /** Options of `@Dispatcher`. */
 export interface DispatcherOptions {
-  /** The queue connection it adds jobs to; `default` when left out. */
+  /** The queue connection it adds jobs to; `main` when left out. */
   readonly connection?: string;
 }
 

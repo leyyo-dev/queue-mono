@@ -11,12 +11,12 @@ import {
   type CompileOptions,
   type HandlerPlan,
 } from '@leyyo/core';
-import type { Job, Processor } from './queue.ts';
+import type { Job, Processor } from './base.ts';
 import { queues } from './pool.ts';
 
 /** Options of `@Worker`; they hold for every queue of the class. */
 export interface WorkerOptions {
-  /** The queue connection it takes jobs from; `default` when left out. */
+  /** The queue connection it takes jobs from; `main` when left out. */
   readonly connection?: string;
 }
 

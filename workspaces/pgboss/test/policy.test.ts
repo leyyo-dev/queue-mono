@@ -1,32 +1,28 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { DeveloperError } from '@leyyo/core';
 import { queues } from '@leyyo/queue';
-import { PgBossQueue } from '@leyyo/queue-pgboss';
+import { QueuePgboss } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
-import { PostgresDatabase } from '@leyyo/sql-postgres';
+import { SqlPostgres } from '@leyyo/sql-postgres';
+import { server } from './server.ts';
 
-// Runs against a real server when QUEUE_PG_URL is set; skipped otherwise.
-const url = process.env['QUEUE_PG_URL'];
+// Runs against a real server when QUEUE_PGBOSS_HOST is set; skipped otherwise. The queues share
+// the attached connection of the run, which drops the run's schema at the end.
 const schema = `p${String(process.pid)}x${String(Date.now())}`;
 
-describe.skipIf(url === undefined)('[4.1] policies', () => {
-  const { hostname, port, pathname, username, password } = new URL(url ?? 'postgres://x@y/z');
-  const database = PostgresDatabase.create(`${schema}-db`)
-    .sql({
-      host: hostname,
-      port: Number(port || '5432'),
-      database: pathname.slice(1),
-      user: decodeURIComponent(username),
-      password: decodeURIComponent(password),
-    })
-    .attach();
+describe.skipIf(server === undefined)('[4.1] policies', () => {
+  const options = server ?? { host: '', database: '', user: '' };
+  const database = SqlPostgres.create(`${schema}-db`).configure(options).attach();
 
   /** A connected pg-boss queue in the run's schema, with the policies. */
   async function open(
     name: string,
     policies: Record<string, 'exclusive'> = {},
-  ): Promise<PgBossQueue> {
-    const queue = PgBossQueue.create(name).database(database).pgboss({ schema, policies }).attach();
+  ): Promise<QueuePgboss> {
+    await database.connect();
+    const queue = QueuePgboss.create(name)
+      .configure({ ...options, schema, policies })
+      .attach();
     await queue.connect();
     return queue;
   }

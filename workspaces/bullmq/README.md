@@ -36,17 +36,55 @@ npm install @leyyo/core @leyyo/cache @leyyo/cache-ioredis @leyyo/queue @leyyo/qu
 ```
 
 ```ts
-IoRedisCache.create('main').ioredis({ url }).attach();
-BullMqQueue.create().redis('main').bullmq({ prefix: 'orders' }).attach(); // `default` when left out
+QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach(); // QUEUE_BULLMQ_*, or CACHE_IOREDIS_*
+QueueBullmq.create('orders').configure({ url, keyPrefix: 'orders' }).attach();
 ```
 
-- Adding and reading jobs use the Redis connection itself; every worker gets a copy of it that
-  waits for jobs without a retry limit, and BullMQ copies that once more for its blocking reads.
-  The Redis connection is opened first when it is not; closing the queue leaves it open.
-- `.bullmq({ prefix })` is the first part of every BullMQ key (`bull` by default).
+- `QUEUE_BULLMQ_*` (`QueueBullmqConfig`) is the config of `@leyyo/cache-ioredis` under its own
+  prefix, with `QUEUE_BULLMQ_KEY_PREFIX` and the retries. A key that is not set falls back to
+  `CACHE_IOREDIS_*`, except the URL (a secret).
+- At bootstrap the queue shares an attached `CacheIoredis` with the same `url` and `prefix` (and
+  no `.native(...)`); otherwise it opens a connection of its own with the code of
+  `@leyyo/cache-ioredis`, with the ioredis options of `.native(...)`, and closes it with the queue.
+- Adding and reading jobs use that connection; every worker gets a copy of it that waits for jobs
+  without a retry limit, and BullMQ copies that once more for its blocking reads.
+- `keyPrefix` is the first part of every BullMQ key (`bull` by default).
 - Retries, waits, delays and priorities are BullMQ's own. BullMQ runs a lower priority number
   first, so a Leyyo priority `p` is sent as `MAX_PRIORITY + 1 - p`.
 - A unique `key` is BullMQ's simple deduplication (`deduplication: { id: key }`), held until the
   job completes or fails. Its throttle and debounce modes are not part of `key`; use BullMQ for them.
 - A job that fails for good stays in BullMQ's failed set; progress is kept (`hasProgress`).
 - `bullmq` is re-exported for what Leyyo does not offer: `import { bullmq } from '@leyyo/queue-bullmq'`.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                           | Type                 | Default                                 | Secret | Aliases |
+| ----------------------------- | -------------------- | --------------------------------------- | ------ | ------- |
+| `QUEUE_BULLMQ_URL`            | text                 | (required)                              | secret |         |
+| `QUEUE_BULLMQ_PREFIX`         | text \| undefined    | (optional), else `CACHE_IOREDIS_PREFIX` |        |         |
+| `QUEUE_BULLMQ_KEY_PREFIX`     | text \| undefined    | (optional)                              |        |         |
+| `QUEUE_BULLMQ_RETRIES`        | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_RETRY_DELAY_MS` | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_IS_BACKOFF`     | boolean \| undefined | (optional)                              |        |         |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                   | Message                                     |
+| ---------------------- | ------------------------------------------- |
+| `leyyo.queue.not-open` | The BullMQ queue works once it is connected |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

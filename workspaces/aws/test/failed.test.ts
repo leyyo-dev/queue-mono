@@ -1,18 +1,15 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { queues } from '@leyyo/queue';
-import { AwsSqsQueue, sqs } from '@leyyo/queue-aws';
+import { QueueAws, sqs } from '@leyyo/queue-aws';
 
-// Runs against an SQS-compatible server when QUEUE_SQS_ENDPOINT is set; skipped otherwise.
-const endpoint = process.env['QUEUE_SQS_ENDPOINT'];
+// Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set; skipped otherwise.
+const endpoint = process.env['QUEUE_AWS_ENDPOINT'];
 const prefix = `f${String(process.pid)}x${String(Date.now())}`;
 
 describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
-  const queue = AwsSqsQueue.create(prefix)
-    .sqs({
-      region: 'us-east-1',
-      endpoint: endpoint ?? 'http://localhost',
-      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
-    })
+  const queue = QueueAws.create(prefix)
+    .configure({ region: 'us-east-1', endpoint: endpoint ?? 'http://localhost' })
+    .native({ credentials: { accessKeyId: 'local', secretAccessKey: 'local' } })
     .attach();
 
   afterAll(async () => {

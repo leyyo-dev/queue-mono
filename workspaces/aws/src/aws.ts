@@ -1,11 +1,11 @@
 import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Queue,
+  QueueBase,
   QueueSetup,
   QueueUnavailableError,
   type JobInfo,
   type JobOutcome,
-  type QueueSetupOptions,
+  type QueueSettings,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
@@ -22,19 +22,21 @@ import {
   type Message,
   type SQSClientConfig,
 } from '@aws-sdk/client-sqs';
+import { QueueAwsConfig, type QueueAwsOptions } from './config/aws.config.ts';
 
-/** Options an SQS queue setup collects, by setup method. */
-export interface AwsSqsSetupOptions extends QueueSetupOptions {
-  readonly sqs?: SQSClientConfig;
-}
+/** The library's own options of `.native(...)`: credentials, retries, handlers of the client. */
+export type QueueAwsNative = SQSClientConfig;
 
-/** The setup of `AwsSqsQueue`: `.sqs(...)`, `.queue(...)`, `.attach()`. */
-export class AwsSqsSetup extends QueueSetup<AwsSqsQueue, AwsSqsSetupOptions> {
-  /** The options of the SQS client, passed through: `region`, `credentials`, `endpoint`, ... */
-  sqs(options: SQSClientConfig): this {
-    return this.set('sqs', options);
-  }
-}
+/**
+ * The setup of `QueueAws`: `.configure(...)`, `.native(...)` with the options of the SQS client
+ * (the `region` and `endpoint` of the options win), `.attach()`.
+ */
+export class QueueAwsSetup extends QueueSetup<
+  QueueAws,
+  QueueAwsOptions,
+  QueueAwsOptions,
+  QueueAwsNative
+> {}
 
 /** The body of an SQS message: the job with its tries, since SQS keeps no options per message. */
 interface Envelope {
@@ -79,7 +81,8 @@ const log = logger.named('leyyo.queue.aws');
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * A job queue on Amazon SQS: `AwsSqsQueue.create().sqs({ region }).attach()`. A Leyyo queue is an
+ * A job queue on Amazon SQS: `QueueAws.create().configure(QUEUE_AWS_CONFIG).attach()` reads `QUEUE_AWS_*`,
+ * `.configure({ region })` takes the options. A Leyyo queue is an
  * SQS standard queue of the same name with `_` for `.` (`emails.send-welcome` →
  * `emails_send-welcome`), created when it is first used; a job that fails for good is moved to
  * `<name>--failed`. Retries and their waits are kept in the message and done by hiding it again;
@@ -87,19 +90,27 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
  * a job, delays are whole seconds up to 15 minutes, and a job may now and then run twice (standard
  * queues deliver at least once).
  */
-export class AwsSqsQueue extends Queue<SQSClient> {
-  private readonly _config: SQSClientConfig;
+export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
+  private readonly _library: QueueAwsNative;
   private _client: SQSClient | undefined;
   private readonly _urls = new Map<string, string>();
 
   /** The setup of an SQS queue connection. */
-  static create(name?: string): AwsSqsSetup {
-    return new AwsSqsSetup(name, (o, n) => new AwsSqsQueue(n, o));
+  static create(name?: string): QueueAwsSetup {
+    return new QueueAwsSetup(
+      name,
+      (settings, n, library) => new QueueAws(n, settings, library),
+      QueueAwsConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<AwsSqsSetupOptions>) {
-    super('sqs', name, options.queue);
-    this._config = options.sqs ?? {};
+  protected constructor(
+    name: string,
+    settings: QueueSettings<QueueAwsOptions, QueueAwsOptions>,
+    library: QueueAwsNative | undefined,
+  ) {
+    super('sqs', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** SQS keeps no progress. */
@@ -113,7 +124,7 @@ export class AwsSqsQueue extends Queue<SQSClient> {
 
   /**
    * The SQS client.
-   * @throws {DeveloperError} `leyyo.queue.aws.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before `connect`.
    */
   get native(): SQSClient {
     return this._ready();
@@ -124,12 +135,29 @@ export class AwsSqsQueue extends Queue<SQSClient> {
     return this._client !== undefined;
   }
 
-  /** Makes the client and asks SQS for an answer, so a wrong address or account fails at start. */
+  /**
+   * Makes the client and asks SQS for an answer, so a wrong address or account fails at start. The
+   * region and the endpoint of the options win over those of `.native(...)`.
+   * @throws {ConfigLoadError} when the config of the connection is wrong.
+   */
   async connect(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const client = new SQSClient(this._config);
+    const { region, endpoint } = this.resolved();
+    for (const [key, value] of [
+      ['region', region],
+      ['endpoint', endpoint],
+    ] as const) {
+      if (value !== undefined && this._library[key] !== undefined) {
+        log.warn(`${key} of .native(...) is overridden by the options`, { queue: this.name });
+      }
+    }
+    const client = new SQSClient({
+      ...this._library,
+      ...(region === undefined ? {} : { region }),
+      ...(endpoint === undefined ? {} : { endpoint }),
+    });
     try {
       await client.send(new ListQueuesCommand({ MaxResults: 1 }));
     } catch (e) {
@@ -381,11 +409,9 @@ export class AwsSqsQueue extends Queue<SQSClient> {
 
   private _ready(): SQSClient {
     if (this._client === undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.aws.not-connected',
-        'The SQS queue works once it is connected',
-        { queue: this.name },
-      );
+      throw new DeveloperError('leyyo.queue.not-open', 'The SQS queue works once it is connected', {
+        queue: this.name,
+      });
     }
     return this._client;
   }

@@ -1,15 +1,16 @@
 import {
-  Queue,
+  QueueBase,
   QueueSetup,
   type JobInfo,
   type JobState,
-  type QueueSetupOptions,
+  type QueueOptions,
+  type QueueSettings,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
 
-/** A job `MemoryQueue` keeps, with what happened to it so far. */
+/** A job `QueueMemory` keeps, with what happened to it so far. */
 export interface MemoryJob {
   readonly queue: string;
   readonly id: string;
@@ -19,7 +20,10 @@ export interface MemoryJob {
   progress?: number;
 }
 
-/** What `MemoryQueue` keeps: every job added, by its id. */
+/** The options of a memory queue: only how failed jobs are tried again. */
+export type QueueMemoryOptions = QueueOptions;
+
+/** What `QueueMemory` keeps: every job added, by its id. */
 export type MemoryJobs = Map<string, MemoryJob>;
 
 /** A worker of the memory queue. */
@@ -31,11 +35,11 @@ interface MemoryWorker {
 
 /**
  * A job queue in the process's memory, for tests of code that adds or runs jobs:
- * `MemoryQueue.create().attach()`. It behaves as a server would: one worker per job, priorities,
+ * `QueueMemory.create().configure({}).attach()`. It behaves as a server would: one worker per job, priorities,
  * delays, retries with their waits, and `failed` after the last try; `native` keeps every job for
- * assertions.
+ * assertions. It has no config: `.configure(...)` takes only options.
  */
-export class MemoryQueue extends Queue<MemoryJobs> {
+export class QueueMemory extends QueueBase<MemoryJobs> {
   private readonly _jobs: MemoryJobs = new Map();
   private readonly _waiting = new Map<string, MemoryJob[]>();
   private readonly _workers = new Map<string, Set<MemoryWorker>>();
@@ -46,12 +50,19 @@ export class MemoryQueue extends Queue<MemoryJobs> {
   private _isConnected = false;
 
   /** The setup of a memory queue. */
-  static create(name?: string): QueueSetup<MemoryQueue> {
-    return new QueueSetup<MemoryQueue>(name, (o, n) => new MemoryQueue(n, o));
+  static create(name?: string): QueueSetup<QueueMemory, QueueMemoryOptions> {
+    return new QueueSetup<QueueMemory, QueueMemoryOptions>(
+      name,
+      (settings, n) => new QueueMemory(n, settings),
+      undefined,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<QueueSetupOptions> = {}) {
-    super('memory', name, options.queue);
+  protected constructor(
+    name: string,
+    settings: QueueSettings<QueueMemoryOptions, QueueMemoryOptions>,
+  ) {
+    super('memory', name, settings);
   }
 
   /** Every job added, by its id. */

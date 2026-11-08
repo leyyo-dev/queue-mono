@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { asl, DeveloperError, messaging, ValidationError } from '@leyyo/core';
-import type { Job, JobInfo, Queue } from '@leyyo/queue';
+import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
 
 /** A connected queue for the suite, with how to clean up afterwards. */
 export interface QueueSuiteTarget {
-  readonly queue: Queue;
+  readonly queue: QueueBase;
   readonly dispose?: () => Promise<void>;
 }
 
@@ -37,7 +37,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
   const prefix = `t${String(process.pid)}x${String(Date.now())}`;
   const name = (job: string): string => `${prefix}.${job}`;
   let target: QueueSuiteTarget | undefined;
-  let queue: Queue;
+  let queue: QueueBase;
 
   /**
    * Waits until the job is in the state and answers what the queue knows about it; `undefined` on

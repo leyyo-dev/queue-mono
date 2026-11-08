@@ -1,5 +1,5 @@
 import { DeveloperError, stereotypes } from '@leyyo/core';
-import type { Queue } from './queue.ts';
+import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -17,24 +17,24 @@ if (!stereotypes.has('queue')) {
 /** The queue connections of the process, by name. */
 export interface QueuePool {
   /**
-   * The connection of the name (`default` when none is given).
+   * The connection of the name (`main` when none is given).
    * @throws {DeveloperError} `leyyo.queue.not-found` when there is none.
    */
-  get(name?: string): Queue;
+  get(name?: string): QueueBase;
   /** The connection of the name, or `undefined`. */
-  find(name?: string): Queue | undefined;
+  find(name?: string): QueueBase | undefined;
   /** Every connection, in the order they were attached. */
-  list(): Queue[];
+  list(): QueueBase[];
   /** Only for tests: forgets every connection and setup without closing them. */
   $testReset(): void;
 }
 
 /** The pool with the methods the package uses itself; not exported from the package. */
 export class QueuePoolImpl implements QueuePool {
-  private readonly _connections = new Map<string, Queue>();
+  private readonly _connections = new Map<string, QueueBase>();
   private readonly _pending = new Set<object>();
 
-  get(name = 'default'): Queue {
+  get(name = QUEUE_DEFAULT_NAME): QueueBase {
     const found = this._connections.get(name);
     if (found === undefined) {
       throw new DeveloperError('leyyo.queue.not-found', 'No queue connection of this name', {
@@ -44,11 +44,11 @@ export class QueuePoolImpl implements QueuePool {
     return found;
   }
 
-  find(name = 'default'): Queue | undefined {
+  find(name = QUEUE_DEFAULT_NAME): QueueBase | undefined {
     return this._connections.get(name);
   }
 
-  list(): Queue[] {
+  list(): QueueBase[] {
     return [...this._connections.values()];
   }
 
@@ -62,11 +62,16 @@ export class QueuePoolImpl implements QueuePool {
     this._pending.add(setup);
   }
 
+  /** Forgets a setup that was built outside the pool (`QueueSetup.$leyyo.build()`). */
+  untrack(setup: object): void {
+    this._pending.delete(setup);
+  }
+
   /**
    * Adds an attached connection.
    * @throws {DeveloperError} `leyyo.queue.duplicate-name`.
    */
-  add(setup: object, connection: Queue): void {
+  add(setup: object, connection: QueueBase): void {
     this._pending.delete(setup);
     if (this._connections.has(connection.name)) {
       throw new DeveloperError(

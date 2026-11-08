@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { config } from '@leyyo/core';
 import { MetricsService } from '@leyyo/app-infra';
 import { queueMetrics, queues } from '@leyyo/queue';
-import { MemoryQueue } from '@leyyo/queue/testing';
+import { QueueMemory } from '@leyyo/queue/testing';
 
 afterEach(() => {
   queueMetrics.$testReset();
@@ -16,7 +16,7 @@ describe('[9.1] metrics', () => {
     const service = new MetricsService();
     queueMetrics.attach(service);
     queueMetrics.attach(service);
-    const queue = MemoryQueue.create('main').attach();
+    const queue = QueueMemory.create('main').configure({}).attach();
     await queue.connect();
     let calls = 0;
     await queue.process<string>({

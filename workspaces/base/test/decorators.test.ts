@@ -22,7 +22,7 @@ import {
   type DispatchOptions,
   type Job,
 } from '@leyyo/queue';
-import { MemoryQueue } from '@leyyo/queue/testing';
+import { QueueMemory } from '@leyyo/queue/testing';
 
 class SendWelcome {
   @Field('text')
@@ -74,9 +74,9 @@ class MailDispatcher {
   }
 }
 
-/** A connected memory queue named `default`. */
-async function open(): Promise<MemoryQueue> {
-  const queue = MemoryQueue.create().attach();
+/** A connected memory queue named `main`. */
+async function open(): Promise<QueueMemory> {
+  const queue = QueueMemory.create().configure({}).attach();
   await queue.connect();
   return queue;
 }

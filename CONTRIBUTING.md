@@ -44,9 +44,14 @@ The code rules of leyyo/common-mono's `CONTRIBUTING.md` apply here as they are: 
 every export, `.ts` extensions in relative imports, `import type`, full strictness, no `any`,
 standard TC39 decorators, `@leyyo/core` imported first.
 
-- Queue connections are not providers (`prv.6.1`): a driver extends `Queue` and its setup
-  `QueueSetup`; `.attach()` adds the connection to the pool (`queues.get(name)`), and `QueueHost`
-  opens and closes them with the lifecycle.
+- Queue connections are data sources (the leyyo `dsr` rule), not providers (`prv.6.1`): a driver
+  `Queue{Driver}` extends `QueueBase` and its setup `QueueSetup` (`.configure(...)`,
+  `.native(...)`, `.attach()`); its config `Queue{Driver}Config` (`QUEUE_{DRIVER}_*`) is on
+  demand. `.attach()` adds the connection to the pool (`queues.get(name)`, `main` by default), and
+  `QueueHost` opens and closes them with the lifecycle.
+- BullMQ and pg-boss build on `@leyyo/cache-ioredis` and `@leyyo/sql-postgres` (`dsr.5`): their
+  configs extend the root's under their own prefix with a `fallback`, and `QueueBase.shareOf`
+  finds an attached root connection with the same parameters to share.
 - Queue names are `<domain>.<command>`, kebab-case segments, imperative like the command topics of
   `nam.9.5` (`emails.send-welcome`); no version in the name (`dataVersion` travels in a header).
 - Every job runs in an `event` context (`ctx.9.3`): `messaging` holds the driver as `system`, the
@@ -75,8 +80,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Every driver runs the shared suite of `@leyyo/queue/testing` (`queueSuite`) against a real
-  server when its address is set (`QUEUE_REDIS_URL`, `QUEUE_PG_URL`,
-  `QUEUE_SQS_ENDPOINT`), and is skipped otherwise.
+  server when its own keys are set (`dsr.7.1`): `QUEUE_BULLMQ_URL` (`my-redis`),
+  `QUEUE_PGBOSS_HOST` with `_PORT`, `_DATABASE`, `_USER` (or `SQL_POSTGRES_*`) and
+  `QUEUE_PGBOSS_PASSWORD` (`my-postgres`), and
+  `QUEUE_AWS_ENDPOINT` (`my-elasticmq`); it is skipped otherwise.
   A run keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under
   a prefix (SQS) of its own and
   removes them at the end, so a shared server is fine.

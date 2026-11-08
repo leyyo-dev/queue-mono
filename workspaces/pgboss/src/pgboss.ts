@@ -1,16 +1,16 @@
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import {
-  Queue,
+  QueueBase,
   QueueSetup,
   type JobInfo,
   type JobState,
-  type QueueSetupOptions,
+  type QueueSettings,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
 import { sqls } from '@leyyo/sql';
-import { PostgresDatabase } from '@leyyo/sql-postgres';
+import { SqlPostgres, type SqlPostgresOptions } from '@leyyo/sql-postgres';
 import {
   PgBoss,
   type ConstructorOptions,
@@ -21,41 +21,28 @@ import {
   type SendOptions,
   type WorkOptions,
 } from 'pg-boss';
+import {
+  QueuePgbossConfig,
+  type QueuePgbossConf,
+  type QueuePgbossOptions,
+} from './config/pgboss.config.ts';
 
 /**
- * The options of `.pgboss(...)`: the pg-boss options Leyyo does not own, the `schema` of its
- * tables (`pgboss` by default) and how often a worker looks for jobs.
+ * The library's own options of `.native(...)`: the pg-boss options Leyyo does not own (how long
+ * jobs are kept, maintenance, ...). The database and the schema come from the options.
  */
-export type PgBossOptions = Omit<ConstructorOptions, keyof DatabaseOptions> & {
-  readonly schema?: string;
-  /** Seconds between two looks for new jobs, at least 0.5; 2 by default. */
-  readonly pollingIntervalSeconds?: number;
-  /**
-   * The pg-boss policy of a queue, by its Leyyo name; `standard` when left out. Jobs with a unique
-   * `key` go only to an `exclusive` queue, where every job should carry a key: pg-boss lets one
-   * unkeyed job wait or run there at a time.
-   */
-  readonly policies?: Readonly<Record<string, QueuePolicy>>;
-};
+export type QueuePgbossNative = Omit<ConstructorOptions, keyof DatabaseOptions>;
 
-/** Options a pg-boss queue setup collects, by setup method. */
-export interface PgBossSetupOptions extends QueueSetupOptions {
-  readonly database?: string | PostgresDatabase;
-  readonly pgboss?: PgBossOptions;
-}
-
-/** The setup of `PgBossQueue`: `.database(...)`, `.pgboss(...)`, `.queue(...)`, `.attach()`. */
-export class PgBossSetup extends QueueSetup<PgBossQueue, PgBossSetupOptions> {
-  /** The database of `@leyyo/sql-postgres` it keeps its jobs in, by its name or itself; `default` when left out. */
-  database(database: string | PostgresDatabase): this {
-    return this.set('database', database);
-  }
-
-  /** The options of pg-boss, passed through. */
-  pgboss(options: PgBossOptions): this {
-    return this.set('pgboss', options);
-  }
-}
+/**
+ * The setup of `QueuePgboss`: `.configure(...)`, `.native(...)` with the options of pg-boss,
+ * `.attach()`.
+ */
+export class QueuePgbossSetup extends QueueSetup<
+  QueuePgboss,
+  QueuePgbossOptions,
+  QueuePgbossConf,
+  QueuePgbossNative
+> {}
 
 /** The payload on the wire: pg-boss keeps an object and has no headers. */
 interface Envelope {
@@ -67,34 +54,43 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const log = logger.named('leyyo.queue.pgboss');
 
+/** The polling option of a worker, when one is given. */
+const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: number } =>
+  seconds === undefined ? {} : { pollingIntervalSeconds: seconds };
+
 /**
- * A job queue on pg-boss, in PostgreSQL, over a database of `@leyyo/sql-postgres`:
- * `PgBossQueue.create().database('main').attach()`, for services that have PostgreSQL and no
- * Redis. pg-boss runs its statements through the database's pool and keeps its tables in its own
+ * A job queue on pg-boss, in PostgreSQL, over a connection of `@leyyo/sql-postgres`:
+ * `QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach()` reads `QUEUE_PGBOSS_*`,
+ * `.configure({ host, database, user, password })` takes the options; for services that have
+ * PostgreSQL and no Redis. At bootstrap it shares an attached `SqlPostgres` with the same
+ * connection parameters (and no `.native(...)`), or opens one of its own with the code of
+ * `@leyyo/sql-postgres`. pg-boss runs its statements through that pool and keeps its tables in its own
  * schema; workers look for jobs every `pollingIntervalSeconds`. Retry waits are whole seconds
  * (rounded up), and pg-boss keeps no progress.
  */
-export class PgBossQueue extends Queue<PgBoss> {
-  private readonly _database: string | PostgresDatabase | undefined;
-  private readonly _bossOptions: Omit<PgBossOptions, 'pollingIntervalSeconds' | 'policies'>;
-  private readonly _pollingSeconds: number | undefined;
-  private readonly _policies: Readonly<Record<string, QueuePolicy>>;
-  private _resolved: PostgresDatabase | undefined;
+export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbossConf> {
+  private readonly _library: QueuePgbossNative;
+  private _database: SqlPostgres | undefined;
+  private _isOwned = false;
   private _boss: PgBoss | undefined;
   private readonly _created = new Set<string>();
 
   /** The setup of a pg-boss queue connection. */
-  static create(name?: string): PgBossSetup {
-    return new PgBossSetup(name, (o, n) => new PgBossQueue(n, o));
+  static create(name?: string): QueuePgbossSetup {
+    return new QueuePgbossSetup(
+      name,
+      (settings, n, library) => new QueuePgboss(n, settings, library),
+      QueuePgbossConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<PgBossSetupOptions>) {
-    super('pgboss', name, options.queue);
-    this._database = options.database;
-    const { pollingIntervalSeconds, policies = {}, ...bossOptions } = options.pgboss ?? {};
-    this._bossOptions = bossOptions;
-    this._pollingSeconds = pollingIntervalSeconds;
-    this._policies = policies;
+  protected constructor(
+    name: string,
+    settings: QueueSettings<QueuePgbossOptions, QueuePgbossConf>,
+    library: QueuePgbossNative | undefined,
+  ) {
+    super('pgboss', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** pg-boss keeps no progress. */
@@ -102,7 +98,7 @@ export class PgBossQueue extends Queue<PgBoss> {
 
   /**
    * The pg-boss instance.
-   * @throws {DeveloperError} `leyyo.queue.pgboss.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before `connect`.
    */
   get native(): PgBoss {
     return this._ready();
@@ -110,49 +106,61 @@ export class PgBossQueue extends Queue<PgBoss> {
 
   /** Whether the database is open and pg-boss runs. */
   get isConnected(): boolean {
-    return this._boss !== undefined && this._resolved?.isConnected === true;
+    return this._boss !== undefined && this._database?.isConnected === true;
   }
 
   /**
-   * Opens the database when it is not open, then starts pg-boss, which creates or updates its
-   * tables.
-   * @throws {DeveloperError} `leyyo.sql.not-found` and the other checks of `sqls.get`.
+   * Shares an attached PostgreSQL connection with the same parameters, or opens one of its own,
+   * then starts pg-boss, which creates or updates its tables.
+   * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
+   * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
    */
   async connect(): Promise<void> {
     if (this._boss !== undefined) {
       return;
     }
-    const database =
-      this._database instanceof PostgresDatabase
-        ? this._database
-        : sqls.get(PostgresDatabase, this._database);
+    const { schema } = this.resolved();
+    const own = SqlPostgres.create(this.name).configure(this._serverOf()).$leyyo.build();
+    const attached = sqls.list().filter((d): d is SqlPostgres => d instanceof SqlPostgres);
+    const shared = this.shareOf(own, attached);
+    const database = shared ?? own;
+    // A shared connection may not be open yet when this host starts first; opening it again is
+    // nothing, and its own host closes it.
     await database.connect();
+    this._isOwned = shared === undefined;
     const db: Db = {
       executeSql: async (text, values) => {
         const result = await database.native.query(text, values);
         return { rows: result.rows };
       },
     };
-    const boss = new PgBoss({ ...this._bossOptions, db });
+    const boss = new PgBoss({ ...this._library, ...(schema === undefined ? {} : { schema }), db });
     boss.on('error', (e) => {
       log.warn('pg-boss failed', e, { queue: this.name });
     });
     await boss.start();
-    this._resolved = database;
+    this._database = database;
     this._boss = boss;
   }
 
   protected async disconnect(): Promise<void> {
     const boss = this._boss;
+    const database = this._database;
+    const isOwned = this._isOwned;
     this._boss = undefined;
+    this._database = undefined;
+    this._isOwned = false;
     this._created.clear();
-    // The database belongs to its own host; pg-boss stops without closing its pool.
+    // pg-boss stops without closing the pool; a shared connection belongs to its own host.
     await boss?.stop({ graceful: true, close: false });
+    if (isOwned) {
+      await database?.close();
+    }
   }
 
   protected async sendPing(): Promise<void> {
     this._ready();
-    await this._resolved?.native.query('SELECT 1');
+    await this._database?.native.query('SELECT 1');
   }
 
   protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
@@ -162,7 +170,7 @@ export class PgBossQueue extends Queue<PgBoss> {
     if (jobs.some((j) => j.key !== undefined) && this._policyOf(queue) !== 'exclusive') {
       throw new DeveloperError(
         'leyyo.queue.pgboss.key-needs-exclusive',
-        'Jobs with a key go to a queue whose policy is exclusive (.pgboss({ policies }))',
+        'Jobs with a key go to a queue whose policy is exclusive (.configure({ policies }))',
         { queue: this.name, name: queue },
       );
     }
@@ -194,9 +202,7 @@ export class PgBossQueue extends Queue<PgBoss> {
         batchSize: 1,
         includeMetadata: true,
         localConcurrency: options.concurrency,
-        ...(this._pollingSeconds === undefined
-          ? {}
-          : { pollingIntervalSeconds: this._pollingSeconds }),
+        ...pollingOf(this._pollingSeconds()),
       },
       async ([job]) => {
         if (job === undefined) {
@@ -287,7 +293,7 @@ export class PgBossQueue extends Queue<PgBoss> {
   }
 
   private _policyOf(queue: string): QueuePolicy {
-    return this._policies[queue] ?? 'standard';
+    return this.resolved().policies?.[queue] ?? 'standard';
   }
 
   /** The id of the unfinished job that holds a key; pg-boss answers no id for a job it drops. */
@@ -299,10 +305,31 @@ export class PgBossQueue extends Queue<PgBoss> {
     return holder?.id ?? '';
   }
 
+  /** The connection parameters of the options: those of `@leyyo/sql-postgres` (`dsr.5.5`). */
+  private _serverOf(): SqlPostgresOptions {
+    const o = this.resolved();
+    return {
+      host: o.host,
+      port: o.port,
+      database: o.database,
+      user: o.user,
+      password: o.password,
+      pool: o.pool,
+      connectTimeoutMs: o.connectTimeoutMs,
+      statementTimeoutMs: o.statementTimeoutMs,
+      ssl: o.ssl,
+    };
+  }
+
+  /** Seconds between two looks for new jobs, when the options give them. */
+  private _pollingSeconds(): number | undefined {
+    return this.resolved().pollingIntervalSeconds;
+  }
+
   private _ready(): PgBoss {
     if (this._boss === undefined) {
       throw new DeveloperError(
-        'leyyo.queue.pgboss.not-connected',
+        'leyyo.queue.not-open',
         'The pg-boss queue works once it is connected',
         { queue: this.name },
       );

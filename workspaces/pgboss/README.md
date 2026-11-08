@@ -33,14 +33,23 @@ npm install @leyyo/core @leyyo/sql @leyyo/sql-postgres @leyyo/queue @leyyo/queue
 ```
 
 ```ts
-PostgresDatabase.create('main').sql({ host, database, user, password }).attach();
-PgBossQueue.create().database('main').pgboss({ schema: 'jobs' }).attach(); // `default` when left out
+QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach(); // QUEUE_PGBOSS_*, or SQL_POSTGRES_*
+QueuePgboss.create('jobs')
+  .configure({ host, database, user, password, schema: 'jobs', policies })
+  .native({ deleteAfterDays: 7 })
+  .attach();
 ```
 
-- `connect` opens the database when it is not open and starts pg-boss, which creates or updates
-  its tables in its schema (`pgboss` by default). Closing the queue stops pg-boss and leaves the
-  database open. A queue is created the first time it is used.
-- `.pgboss({ policies })` gives a queue a pg-boss policy (`standard` by default):
+- `QUEUE_PGBOSS_*` (`QueuePgbossConfig`) is the config of `@leyyo/sql-postgres` under its own
+  prefix, with `QUEUE_PGBOSS_SCHEMA`, `_POLLING_INTERVAL_SECONDS` and the retries. A key that is
+  not set falls back to `SQL_POSTGRES_*`, except the password (a secret).
+- At bootstrap the queue shares an attached `SqlPostgres` with the same connection parameters
+  (and no `.native(...)`); otherwise it opens a connection of its own with the code of
+  `@leyyo/sql-postgres` and closes it with the queue. A shared one stays its own host's.
+- `connect` then starts pg-boss, which creates or updates its tables in its schema (`pgboss` by
+  default). A queue is created the first time it is used. `.native(...)` takes the pg-boss options
+  Leyyo does not own.
+- `policies` of the options (an object, so not in the config) gives a queue a pg-boss policy (`standard` by default):
   `{ 'emails.send-welcome': 'exclusive' }`. Jobs with a unique `key` go only to an `exclusive`
   queue (the key is pg-boss's `singletonKey`; the id of the job that holds it is looked up and
   answered). There every job should carry a key: pg-boss lets one unkeyed job wait or run at a
@@ -51,3 +60,48 @@ PgBossQueue.create().database('main').pgboss({ schema: 'jobs' }).attach(); // `d
   `failed`. pg-boss keeps no progress (`hasProgress` is `false`).
 - Job ids are UUIDs.
 - `pg-boss` is re-exported for what Leyyo does not offer: `import { pgboss } from '@leyyo/queue-pgboss'`.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                                     | Type                 | Default                                              | Secret | Aliases      |
+| --------------------------------------- | -------------------- | ---------------------------------------------------- | ------ | ------------ |
+| `QUEUE_PGBOSS_HOST`                     | text                 | (required), else `SQL_POSTGRES_HOST`                 |        | `PGHOST`     |
+| `QUEUE_PGBOSS_PORT`                     | integer \| undefined | (optional), else `SQL_POSTGRES_PORT`                 |        | `PGPORT`     |
+| `QUEUE_PGBOSS_DATABASE`                 | text                 | (required), else `SQL_POSTGRES_DATABASE`             |        | `PGDATABASE` |
+| `QUEUE_PGBOSS_USER`                     | text                 | (required), else `SQL_POSTGRES_USER`                 |        | `PGUSER`     |
+| `QUEUE_PGBOSS_PASSWORD`                 | text \| undefined    | (optional)                                           | secret |              |
+| `QUEUE_PGBOSS_POOL_MIN`                 | integer \| undefined | (optional), else `SQL_POSTGRES_POOL_MIN`             |        |              |
+| `QUEUE_PGBOSS_POOL_MAX`                 | integer \| undefined | (optional), else `SQL_POSTGRES_POOL_MAX`             |        |              |
+| `QUEUE_PGBOSS_POOL_IDLE_TIMEOUT_MS`     | integer \| undefined | (optional), else `SQL_POSTGRES_POOL_IDLE_TIMEOUT_MS` |        |              |
+| `QUEUE_PGBOSS_CONNECT_TIMEOUT_MS`       | integer \| undefined | (optional), else `SQL_POSTGRES_CONNECT_TIMEOUT_MS`   |        |              |
+| `QUEUE_PGBOSS_STATEMENT_TIMEOUT_MS`     | integer \| undefined | (optional), else `SQL_POSTGRES_STATEMENT_TIMEOUT_MS` |        |              |
+| `QUEUE_PGBOSS_SSL`                      | boolean \| undefined | (optional), else `SQL_POSTGRES_SSL`                  |        |              |
+| `QUEUE_PGBOSS_SCHEMA`                   | text \| undefined    | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_POLLING_INTERVAL_SECONDS` | number \| undefined  | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_RETRIES`                  | integer \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_RETRY_DELAY_MS`           | integer \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_IS_BACKOFF`               | boolean \| undefined | (optional)                                           |        |              |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                                     | Message                                                                            |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `leyyo.queue.not-open`                   | The pg-boss queue works once it is connected                                       |
+| `leyyo.queue.pgboss.key-needs-exclusive` | Jobs with a key go to a queue whose policy is exclusive (.configure({ policies })) |
+| `leyyo.queue.pgboss.policy-mismatch`     | The queue exists with another policy; pg-boss cannot change it                     |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

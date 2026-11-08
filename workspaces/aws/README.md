@@ -28,11 +28,17 @@ npm install @leyyo/core @leyyo/queue @leyyo/queue-aws
 ```
 
 ```ts
-AwsSqsQueue.create().sqs({ region: 'eu-central-1' }).attach(); // credentials from the environment
+QueueAws.create().configure(QUEUE_AWS_CONFIG).attach(); // QUEUE_AWS_*, or AWS_REGION
+QueueAws.create('local')
+  .configure({ region: 'us-east-1', endpoint: 'http://localhost:9324' }) // ElasticMQ
+  .native({ credentials })
+  .attach();
 ```
 
-- `.sqs(...)` takes the options of the SQS client as they are (`region`, `credentials`,
-  `endpoint`, ...). `connect` lists one queue, so a wrong address or account fails at start.
+- `QUEUE_AWS_*` (`QueueAwsConfig`) is read at bootstrap when the connection is configured with it;
+  `AWS_REGION`, `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL` are its aliases. Credentials and the
+  other options of the SQS client go to `.native(...)`. `connect` lists one queue, so a wrong
+  address or account fails at start.
 - A Leyyo queue is an SQS standard queue of the same name with `_` for `.`
   (`emails.send-welcome` → `emails_send-welcome`), created the first time it is used. With
   `--failed` it is at most 80 characters.
@@ -45,3 +51,37 @@ AwsSqsQueue.create().sqs({ region: 'eu-central-1' }).attach(); // credentials fr
   (`hasUniqueKey`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
 - The SQS client is re-exported: `import { sqs } from '@leyyo/queue-aws'`.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                        | Type                 | Default    | Secret | Aliases                                    |
+| -------------------------- | -------------------- | ---------- | ------ | ------------------------------------------ |
+| `QUEUE_AWS_REGION`         | text \| undefined    | (optional) |        | `AWS_REGION`                               |
+| `QUEUE_AWS_ENDPOINT`       | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` |
+| `QUEUE_AWS_RETRIES`        | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_RETRY_DELAY_MS` | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_IS_BACKOFF`     | boolean \| undefined | (optional) |        |                                            |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                             | Message                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------- |
+| `leyyo.queue.aws.delay-too-long` | SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds               |
+| `leyyo.queue.aws.name-too-long`  | An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included |
+| `leyyo.queue.not-open`           | The SQS queue works once it is connected                                        |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

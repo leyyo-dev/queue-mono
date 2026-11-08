@@ -1,13 +1,13 @@
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
-import { IoRedisCache, type Redis } from '@leyyo/cache-ioredis';
+import { CacheIoredis, type Redis, type RedisOptions } from '@leyyo/cache-ioredis';
 import {
   MAX_PRIORITY,
-  Queue,
+  QueueBase,
   QueueSetup,
   type JobInfo,
   type JobState,
-  type QueueSetupOptions,
+  type QueueSettings,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
@@ -17,33 +17,22 @@ import {
   UnrecoverableError,
   Worker as BullWorker,
   type JobsOptions,
-  type KeyPrefixOptions,
 } from 'bullmq';
+import { QueueBullmqConfig, type QueueBullmqOptions } from './config/bullmq.config.ts';
 
-/** The options of `.bullmq(...)`: the BullMQ options Leyyo does not own. */
-export type BullMqOptions = KeyPrefixOptions;
+/** The library's own options of `.native(...)`: those of the ioredis connection. */
+export type QueueBullmqNative = RedisOptions;
 
-/** Options a BullMQ queue setup collects, by setup method. */
-export interface BullMqSetupOptions extends QueueSetupOptions {
-  readonly redis?: string | IoRedisCache;
-  readonly bullmq?: BullMqOptions;
-}
-
-/** The setup of `BullMqQueue`: `.redis(...)`, `.bullmq(...)`, `.queue(...)`, `.attach()`. */
-export class BullMqSetup extends QueueSetup<BullMqQueue, BullMqSetupOptions> {
-  /**
-   * The Redis connection of `@leyyo/cache-ioredis` it keeps its jobs in, by its name or itself;
-   * `default` when left out.
-   */
-  redis(connection: string | IoRedisCache): this {
-    return this.set('redis', connection);
-  }
-
-  /** The options of BullMQ, passed through: the key `prefix` (`bull` by default). */
-  bullmq(options: BullMqOptions): this {
-    return this.set('bullmq', options);
-  }
-}
+/**
+ * The setup of `QueueBullmq`: `.configure(...)`, `.native(...)` with the options of ioredis for its
+ * own connection, `.attach()`.
+ */
+export class QueueBullmqSetup extends QueueSetup<
+  QueueBullmq,
+  QueueBullmqOptions,
+  QueueBullmqOptions,
+  QueueBullmqNative
+> {}
 
 /** A running worker with the Redis connection made for it. */
 interface Running {
@@ -67,32 +56,42 @@ const STATES: Readonly<Record<string, JobState>> = {
 
 /**
  * A job queue on BullMQ, in Redis, over a connection of `@leyyo/cache-ioredis`:
- * `BullMqQueue.create().redis('main').attach()`. Adding jobs and reading them use that connection;
+ * `QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach()` reads `QUEUE_BULLMQ_*`,
+ * `.configure({ url })` takes the options. At bootstrap it shares an attached `CacheIoredis` with
+ * the same `url` and `prefix` (and no `.native(...)`), or opens one of its own with the code of
+ * `@leyyo/cache-ioredis`. Adding jobs and reading them use that connection;
  * every worker gets a copy of it of its own, which waits for jobs without a retry limit, and
  * BullMQ copies it once more for its blocking reads. Retries, delays and priorities are BullMQ's;
  * a job that fails for good stays in its failed set.
  */
-export class BullMqQueue extends Queue<Redis> {
-  private readonly _redis: string | IoRedisCache | undefined;
-  private readonly _bullmq: BullMqOptions;
-  private _resolved: IoRedisCache | undefined;
+export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
+  private readonly _library: QueueBullmqNative | undefined;
+  private _connection: CacheIoredis | undefined;
+  private _isOwned = false;
   private readonly _queues = new Map<string, BullQueue>();
   private readonly _running = new Set<Running>();
 
   /** The setup of a BullMQ queue connection. */
-  static create(name?: string): BullMqSetup {
-    return new BullMqSetup(name, (o, n) => new BullMqQueue(n, o));
+  static create(name?: string): QueueBullmqSetup {
+    return new QueueBullmqSetup(
+      name,
+      (settings, n, library) => new QueueBullmq(n, settings, library),
+      QueueBullmqConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<BullMqSetupOptions>) {
-    super('bullmq', name, options.queue);
-    this._redis = options.redis;
-    this._bullmq = options.bullmq ?? {};
+  protected constructor(
+    name: string,
+    settings: QueueSettings<QueueBullmqOptions, QueueBullmqOptions>,
+    library: QueueBullmqNative | undefined,
+  ) {
+    super('bullmq', name, settings, library);
+    this._library = library;
   }
 
   /**
    * The ioredis client of the Redis connection.
-   * @throws {DeveloperError} `leyyo.queue.bullmq.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before `connect`.
    */
   get native(): Redis {
     return this._ready().native;
@@ -100,36 +99,43 @@ export class BullMqQueue extends Queue<Redis> {
 
   /** Whether the Redis connection is open. */
   get isConnected(): boolean {
-    return this._resolved?.isConnected === true;
+    return this._connection?.isConnected === true;
   }
 
   /**
-   * Opens the Redis connection when it is not open.
-   * @throws {DeveloperError} `leyyo.cache.not-found` when there is no connection of the name,
-   * `leyyo.queue.bullmq.not-ioredis` when it is not one of `@leyyo/cache-ioredis`.
+   * Shares an attached ioredis connection with the same parameters, or opens one of its own.
+   * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
+   * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
    */
   async connect(): Promise<void> {
-    if (this._resolved !== undefined) {
+    if (this._connection !== undefined) {
       return;
     }
-    const connection = this._redis instanceof IoRedisCache ? this._redis : cache.get(this._redis);
-    if (!(connection instanceof IoRedisCache)) {
-      throw new DeveloperError(
-        'leyyo.queue.bullmq.not-ioredis',
-        'BullMQ runs on a connection of @leyyo/cache-ioredis',
-        { queue: this.name, cache: connection.name, tech: connection.tech },
-      );
-    }
+    const { url, prefix } = this.resolved();
+    const setup = CacheIoredis.create(this.name).configure({ url, prefix });
+    const own = (this._library === undefined ? setup : setup.native(this._library)).$leyyo.build();
+    const attached = cache.list().filter((c): c is CacheIoredis => c instanceof CacheIoredis);
+    const shared = this.shareOf(own, attached);
+    const connection = shared ?? own;
+    // A shared connection may not be open yet when this host starts first; opening it again is
+    // nothing, and its own host closes it.
     await connection.connect();
-    this._resolved = connection;
+    this._connection = connection;
+    this._isOwned = shared === undefined;
   }
 
   protected async disconnect(): Promise<void> {
     const queues = [...this._queues.values()];
     this._queues.clear();
-    this._resolved = undefined;
-    // The Redis connection belongs to its own host; only the BullMQ queues are closed.
+    const connection = this._connection;
+    const isOwned = this._isOwned;
+    this._connection = undefined;
+    this._isOwned = false;
     await Promise.allSettled(queues.map((q) => q.close()));
+    // A shared connection belongs to its own host; only the one the queue opened is closed.
+    if (isOwned) {
+      await connection?.close();
+    }
   }
 
   protected async sendPing(): Promise<void> {
@@ -157,7 +163,8 @@ export class BullMqQueue extends Queue<Redis> {
       queue,
       id,
       state,
-      attempts: job.attemptsMade + (state === 'active' ? 1 : 0),
+      // Tries started, the running one included; BullMQ counts `attemptsMade` only after a failure.
+      attempts: job.attemptsStarted,
       ...(progress === undefined ? {} : { progress }),
     };
   }
@@ -186,7 +193,7 @@ export class BullMqQueue extends Queue<Redis> {
         }
         throw outcome.error instanceof Error ? outcome.error : BaseError.from(outcome.error);
       },
-      { ...this._bullmq, connection: client, concurrency: options.concurrency },
+      { ...this._prefix(), connection: client, concurrency: options.concurrency },
     );
     worker.on('error', (e) => {
       log.warn('a bullmq worker failed', e, { queue: this.name, name: options.queue });
@@ -224,7 +231,7 @@ export class BullMqQueue extends Queue<Redis> {
   private _queue(name: string): BullQueue {
     let found = this._queues.get(name);
     if (found === undefined) {
-      found = new BullQueue(name, { ...this._bullmq, connection: this._ready().native });
+      found = new BullQueue(name, { ...this._prefix(), connection: this._ready().native });
       found.on('error', (e) => {
         log.warn('a bullmq queue failed', e, { queue: this.name, name });
       });
@@ -233,18 +240,24 @@ export class BullMqQueue extends Queue<Redis> {
     return found;
   }
 
+  /** BullMQ's key prefix, when the options give one. */
+  private _prefix(): { prefix?: string } {
+    const { keyPrefix } = this.resolved();
+    return keyPrefix === undefined ? {} : { prefix: keyPrefix };
+  }
+
   private _nameOf(error: unknown): string {
     return error instanceof Error ? error.name : typeof error;
   }
 
-  private _ready(): IoRedisCache {
-    if (this._resolved === undefined) {
+  private _ready(): CacheIoredis {
+    if (this._connection === undefined) {
       throw new DeveloperError(
-        'leyyo.queue.bullmq.not-connected',
+        'leyyo.queue.not-open',
         'The BullMQ queue works once it is connected',
         { queue: this.name },
       );
     }
-    return this._resolved;
+    return this._connection;
   }
 }

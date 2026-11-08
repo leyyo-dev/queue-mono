@@ -49,5 +49,6 @@ Redis, which loses everything when it restarts.
 | `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed          |
 | `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks          |
 
-The BullMQ suite runs when `QUEUE_REDIS_URL` is set, the pg-boss suite when `QUEUE_PG_URL` is, the
-SQS suite when `QUEUE_SQS_ENDPOINT` is (ElasticMQ or LocalStack).
+The BullMQ suite runs when `QUEUE_BULLMQ_URL` is set, the pg-boss suite when `QUEUE_PGBOSS_HOST`
+is (with `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`), the SQS suite when `QUEUE_AWS_ENDPOINT` is
+(ElasticMQ).

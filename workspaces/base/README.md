@@ -26,15 +26,22 @@ npm install @leyyo/core @leyyo/queue @leyyo/queue-bullmq
 ## Connections
 
 ```ts
-BullMqQueue.create()
-  .redis('main')
-  .queue({ retries: 5, retryDelayMs: 2000, isBackoff: true })
+QueueBullmq.create().configure(QUEUE_BULLMQ_CONFIG).attach(); // QUEUE_BULLMQ_*, read at bootstrap
+QueueBullmq.create('mails')
+  .configure({ url, retries: 5, retryDelayMs: 2000, isBackoff: true })
   .attach();
-queues.get(); // the `default` connection
+queues.get(); // the `main` connection
 ```
 
-- `.queue(...)` takes the Leyyo options every driver understands: `retries` (3), `retryDelayMs`
-  (1000) and `isBackoff` (the wait doubles before each further try). A job may give its own.
+- Every driver is `Queue{Driver}` (`QueueBullmq`, `QueuePgboss`, `QueueAws`) and extends
+  `QueueBase`; its setup takes one `.configure(...)` (the options, or the config's token, class or
+  an arrow returning it), an optional `.native(...)` with the library's own options, and
+  `.attach()`. The name is `main` without one; another name reads `QUEUE_{DRIVER}_{NAME}_*`.
+- `retries` (3), `retryDelayMs` (1000) and `isBackoff` (the wait doubles before each further try)
+  are options of every driver (`QUEUE_{DRIVER}_RETRIES`, ...). A job may give its own.
+- BullMQ and pg-boss run on a connection of `@leyyo/cache-ioredis` and `@leyyo/sql-postgres`
+  (`dsr.5`): their configs fall back to `CACHE_IOREDIS_*` and `SQL_POSTGRES_*` (secrets excepted),
+  and an attached connection with the same parameters is shared instead of opening another.
 - `QueueHost` opens every connection at bootstrap, starts the workers, and stops them before it
   closes the connections at shutdown. A setup that is never attached stops the start.
 
@@ -111,5 +118,54 @@ measured.
 
 ## Tests
 
-`MemoryQueue` of `@leyyo/queue/testing` behaves as a server would and keeps every job in `native`.
+`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`.
 Drivers run `queueSuite` against their server.
+
+<!-- lists:start -->
+
+## Environment variables
+
+None: the package reads no environment variable.
+
+## Errors
+
+The error classes the package defines.
+
+| Error                   | Extends                   | Message                                            |
+| ----------------------- | ------------------------- | -------------------------------------------------- |
+| `QueueUnavailableError` | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}}) |
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                               | Message                                                          |
+| ---------------------------------- | ---------------------------------------------------------------- |
+| `leyyo.queue.ambiguous-share`      | Several connections have the parameters of this queue connection |
+| `leyyo.queue.attached`             | This queue setup is already attached; create a new one           |
+| `leyyo.queue.duplicate-name`       | A queue connection of this name is already attached              |
+| `leyyo.queue.duplicate-queue`      | ${spec.queue} is run by both ${other} and ${target}              |
+| `leyyo.queue.invalid-data-version` | A data version is a positive integer                             |
+| `leyyo.queue.invalid-name`         | A queue connection name is kebab-case                            |
+| `leyyo.queue.invalid-options`      | concurrency is a positive integer                                |
+| `leyyo.queue.invalid-progress`     | A progress is from 0 to 100                                      |
+| `leyyo.queue.invalid-queue`        | A queue is <domain>.<command> in kebab-case                      |
+| `leyyo.queue.missing-options`      | A queue setup needs .configure(...) before .attach()             |
+| `leyyo.queue.no-enqueue`           | @Dispatcher ${cls.name} has no @Enqueue methods                  |
+| `leyyo.queue.no-job-state`         | The ${this.tech} driver cannot tell where a job is               |
+| `leyyo.queue.no-priority`          | The ${this.tech} driver takes jobs in the order they come        |
+| `leyyo.queue.no-progress`          | The ${this.tech} driver keeps no progress                        |
+| `leyyo.queue.no-unique-key`        | The ${this.tech} driver keeps no unique keys                     |
+| `leyyo.queue.not-a-dispatcher`     | An @Enqueue method runs only in a @Dispatcher class              |
+| `leyyo.queue.not-attached`         | A queue setup was created but never attached                     |
+| `leyyo.queue.not-found`            | No queue connection of this name                                 |
+| `leyyo.queue.repeated-option`      | .${method}() can be called once on a queue setup                 |
+| `leyyo.queue.reserved-header`      | The connection writes this header                                |
+
+## Literals
+
+| Type       | List            | Values                                                |
+| ---------- | --------------- | ----------------------------------------------------- |
+| `JobState` | `JobStateItems` | `waiting`, `delayed`, `active`, `completed`, `failed` |
+
+<!-- lists:end -->

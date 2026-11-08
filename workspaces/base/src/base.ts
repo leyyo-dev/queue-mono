@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   asl,
   BaseError,
@@ -6,20 +7,48 @@ import {
   logger,
   messaging,
   propagation,
+  sourceSettings,
   ValidationError,
+  type SourceSettings,
 } from '@leyyo/core';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import type { JobState } from './job-state.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 
-/** Leyyo options of a queue connection (`.queue(...)`), the same for every driver. */
+/** The options every queue driver's options extend: how failed jobs are tried again. */
 export interface QueueOptions {
   /** How many times a failed job is tried again before it fails for good; 3 by default. */
-  readonly retries?: number;
+  readonly retries?: number | undefined;
   /** The wait before the first new try, in milliseconds; 1000 by default. */
-  readonly retryDelayMs?: number;
+  readonly retryDelayMs?: number | undefined;
   /** Doubles the wait before each further try; off by default (the wait stays the same). */
-  readonly isBackoff?: boolean;
+  readonly isBackoff?: boolean | undefined;
+}
+
+/** A connection of another repo's driver that a queue driver builds on (`dsr.5`). */
+export interface QueueRoot {
+  readonly name: string;
+  readonly $leyyo: { options(): object; readonly library: unknown };
+}
+
+/** The name of a queue connection created without one. */
+export const QUEUE_DEFAULT_NAME = 'main';
+
+/**
+ * Where a connection takes its settings from, given by its setup: the options themselves, or the
+ * config section to read them from at bootstrap (`SourceSettings` of `@leyyo/core`).
+ */
+export type QueueSettings<O extends object, C extends object> = SourceSettings<O, C>;
+
+/**
+ * What only the packages of leyyo use of a connection (`nam.1.6`).
+ * @internal
+ */
+export interface QueueBaseLeyyo<O> {
+  /** The options of the connection, read from its config on the first call (after the load). */
+  options(): O;
+  /** What `.native(...)` gave the driver; `undefined` without it. */
+  readonly library: unknown;
 }
 
 /** A job to add. */
@@ -175,12 +204,38 @@ const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const log = logger.named('leyyo.queue');
 
 /**
+ * The values of options as plain data, to compare them: no class, no `undefined` field and no
+ * empty object, so options given in code and a config with the same values are equal.
+ */
+const plain = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(plain);
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value)) {
+    const inner = plain(field);
+    const isEmpty = typeof inner === 'object' && inner !== null && Object.keys(inner).length === 0;
+    if (inner !== undefined && !isEmpty) {
+      out[key] = inner;
+    }
+  }
+  return out;
+};
+
+/**
  * A named connection to a job queue system: every job added is taken by one worker, tried again
  * when it fails and kept as `failed` after its last try. Drivers extend it and implement the
  * protected methods; the base checks names and options, writes the headers and runs every job in
  * a context of its own.
  */
-export abstract class Queue<N = unknown> {
+export abstract class QueueBase<
+  N = unknown,
+  O extends QueueOptions = QueueOptions,
+  C extends object = O,
+> {
   /** The name of the connection, unique among the queue connections of the process. */
   readonly name: string;
   /** The driver, e.g. `bullmq`. */
@@ -193,15 +248,24 @@ export abstract class Queue<N = unknown> {
   readonly hasJobState: boolean = true;
   /** Whether jobs may carry a unique `key`; a key is refused without it. */
   readonly hasUniqueKey: boolean = true;
-  private readonly _queueOptions: Required<QueueOptions>;
+  private readonly _queueSettings: QueueSettings<O, C>;
+  private readonly _queueLibrary: unknown;
+  private _queueResolved: O | undefined;
+  private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
   private readonly _queueProcessors = new Set<WireProcessor>();
 
   /**
-   * Takes the driver, the name and the Leyyo options.
+   * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
+   * given in code are checked here; a config when it is read.
    * @throws {DeveloperError} `leyyo.queue.invalid-name`, `leyyo.queue.invalid-options`.
    */
-  protected constructor(tech: string, name: string | undefined, options: QueueOptions = {}) {
-    const given = name ?? 'default';
+  protected constructor(
+    tech: string,
+    name: string | undefined,
+    settings: QueueSettings<O, C>,
+    library?: unknown,
+  ) {
+    const given = name ?? QUEUE_DEFAULT_NAME;
     if (!NAME.test(given)) {
       throw new DeveloperError(
         'leyyo.queue.invalid-name',
@@ -211,24 +275,91 @@ export abstract class Queue<N = unknown> {
         },
       );
     }
-    this._queueCheckCount('retries', options.retries);
-    this._queueCheckCount('retryDelayMs', options.retryDelayMs);
     this.tech = tech;
     this.name = given;
-    this._queueOptions = {
-      retries: options.retries ?? 3,
-      retryDelayMs: options.retryDelayMs ?? 1000,
-      isBackoff: options.isBackoff ?? false,
-    };
+    this._queueSettings = settings;
+    this._queueLibrary = library;
+    if ('options' in settings) {
+      this._queueCheckOptions(settings.options);
+    }
   }
 
-  /** The client of the driver's library, for what Leyyo does not offer. */
+  /**
+   * The view of the connection for the packages of leyyo.
+   * @internal
+   */
+  get $leyyo(): QueueBaseLeyyo<O> {
+    this._queueLeyyo ??= { options: () => this.resolved(), library: this._queueLibrary };
+    return this._queueLeyyo;
+  }
+
+  /**
+   * The options, resolved once: those given in code, or the values of the config, read after the
+   * config is loaded. Drivers read them when they connect.
+   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.queue.wrong-config`,
+   * `leyyo.queue.invalid-options`.
+   */
+  protected resolved(): O {
+    if (this._queueResolved === undefined) {
+      const read = sourceSettings.read(this._queueSettings, { area: 'queue', name: this.name });
+      const options = 'options' in read ? read.options : this.toOptions(read.config);
+      this._queueCheckOptions(options);
+      this._queueResolved = options;
+    }
+    return this._queueResolved;
+  }
+
+  /**
+   * The options of a config: the config itself by default, since the config class implements the
+   * options interface (`C` = `O`). A driver whose config differs (`dsr.3.5`) turns it here.
+   */
+  protected toOptions(values: C): O {
+    return values as unknown as O;
+  }
+
+  /**
+   * The attached connection of the root driver a driver built on it shares (`dsr.5.5`): of the same
+   * class as `own` (the connection the driver would open), without `.native(...)`, and with the
+   * same connection parameters, compared after the config is resolved. `undefined` when none
+   * matches; the driver then opens `own`.
+   * @throws {DeveloperError} `leyyo.queue.ambiguous-share` when several match.
+   */
+  protected shareOf<R extends QueueRoot>(own: R, attached: readonly R[]): R | undefined {
+    const wanted = plain(own.$leyyo.options());
+    const matches = attached.filter(
+      (r) =>
+        r.constructor === own.constructor &&
+        r.$leyyo.library === undefined &&
+        own.$leyyo.library === undefined &&
+        isDeepStrictEqual(plain(r.$leyyo.options()), wanted),
+    );
+    if (matches.length > 1) {
+      throw new DeveloperError(
+        'leyyo.queue.ambiguous-share',
+        'Several connections have the parameters of this queue connection',
+        { queue: this.name, connections: matches.map((r) => r.name) },
+      );
+    }
+    const shared = matches[0];
+    if (shared !== undefined) {
+      log.info('a queue connection shares a connection', {
+        queue: this.name,
+        connection: shared.name,
+      });
+    }
+    return shared;
+  }
+
+  /**
+   * The client of the driver's library, for what Leyyo does not offer.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before the connection is open.
+   */
   abstract get native(): N;
 
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;
 
-  /** Opens the connection; the lifecycle calls it at bootstrap. */
+  /** Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. */
   abstract connect(): Promise<void>;
 
   /** Stops the workers, waits for their running jobs, then closes the connection. */
@@ -344,6 +475,7 @@ export abstract class Queue<N = unknown> {
         );
       }
     }
+    const defaults = this.resolved();
     this._queueCheckCount('delayMs', input.delayMs);
     this._queueCheckCount('retries', input.retries);
     this._queueCheckCount('retryDelayMs', input.retryDelayMs);
@@ -381,9 +513,9 @@ export abstract class Queue<N = unknown> {
       headers,
       delayMs: input.delayMs ?? 0,
       priority: input.priority ?? 0,
-      retries: input.retries ?? this._queueOptions.retries,
-      retryDelayMs: input.retryDelayMs ?? this._queueOptions.retryDelayMs,
-      isBackoff: input.isBackoff ?? this._queueOptions.isBackoff,
+      retries: input.retries ?? defaults.retries ?? 3,
+      retryDelayMs: input.retryDelayMs ?? defaults.retryDelayMs ?? 1000,
+      isBackoff: input.isBackoff ?? defaults.isBackoff ?? false,
       ...(input.key === undefined ? {} : { key: input.key }),
     };
   }
@@ -475,6 +607,12 @@ export abstract class Queue<N = unknown> {
       });
     }
     await this._queueRun('progress', () => wire.setProgress?.(percent) ?? Promise.resolve());
+  }
+
+  /** @throws {DeveloperError} `leyyo.queue.invalid-options` for wrong retry options. */
+  private _queueCheckOptions(options: O): void {
+    this._queueCheckCount('retries', options.retries);
+    this._queueCheckCount('retryDelayMs', options.retryDelayMs);
   }
 
   /** @throws {DeveloperError} `leyyo.queue.invalid-options` for a value that is not a count. */

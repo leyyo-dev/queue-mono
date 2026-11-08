@@ -1,7 +1,7 @@
-import { queueSuite, MemoryQueue } from '@leyyo/queue/testing';
+import { queueSuite, QueueMemory } from '@leyyo/queue/testing';
 
 queueSuite(2, async (prefix) => {
-  const queue = MemoryQueue.create(prefix).attach();
+  const queue = QueueMemory.create(prefix).configure({}).attach();
   await queue.connect();
   return { queue };
 });

@@ -1,22 +1,19 @@
 import { describe } from 'vitest';
 import { queueSuite } from '@leyyo/queue/testing';
-import { AwsSqsQueue, sqs } from '@leyyo/queue-aws';
+import { QueueAws, sqs } from '@leyyo/queue-aws';
 
-// Runs against an SQS-compatible server when QUEUE_SQS_ENDPOINT is set (ElasticMQ or LocalStack,
+// Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set (ElasticMQ or LocalStack,
 // `http://localhost:9324`); skipped otherwise. The queues of a run start with a prefix of their
 // own and are deleted at the end.
-const endpoint = process.env['QUEUE_SQS_ENDPOINT'];
+const endpoint = process.env['QUEUE_AWS_ENDPOINT'];
 
 describe.skipIf(endpoint === undefined)('[2] sqs', () => {
   queueSuite(
     2,
     async (prefix) => {
-      const queue = AwsSqsQueue.create(prefix)
-        .sqs({
-          region: 'us-east-1',
-          endpoint: endpoint ?? '',
-          credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
-        })
+      const queue = QueueAws.create(prefix)
+        .configure({ region: 'us-east-1', endpoint: endpoint ?? '' })
+        .native({ credentials: { accessKeyId: 'local', secretAccessKey: 'local' } })
         .attach();
       await queue.connect();
       const client = queue.native;

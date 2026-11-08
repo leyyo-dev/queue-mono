@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DeveloperError } from '@leyyo/core';
 import { MAX_PRIORITY, queues, QueueSetup, QueueUnavailableError } from '@leyyo/queue';
-import { MemoryQueue } from '@leyyo/queue/testing';
+import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
 /** A connected memory queue. */
-async function open(name = 'main', retries?: number): Promise<MemoryQueue> {
-  const setup = MemoryQueue.create(name);
-  const queue = (retries === undefined ? setup : setup.queue({ retries })).attach();
+async function open(name = 'main', retries?: number): Promise<QueueMemory> {
+  const setup = QueueMemory.create(name);
+  const queue = setup.configure(retries === undefined ? {} : { retries }).attach();
   await queue.connect();
   return queue;
 }
@@ -138,19 +138,23 @@ describe('[5.3] progress', () => {
 });
 
 /** A memory queue without priorities and job states, as some systems are. */
-class PlainQueue extends MemoryQueue {
+class PlainQueue extends QueueMemory {
   override readonly hasPriority: boolean = false;
   override readonly hasJobState: boolean = false;
   override readonly hasUniqueKey: boolean = false;
 
-  static override create(name?: string): QueueSetup<PlainQueue> {
-    return new QueueSetup<PlainQueue>(name, (o, n) => new PlainQueue(n, o));
+  static override create(name?: string): QueueSetup<PlainQueue, QueueMemoryOptions> {
+    return new QueueSetup<PlainQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new PlainQueue(n, settings),
+      undefined,
+    );
   }
 }
 
 describe('[5.4] what a driver cannot do', () => {
   it('[5.4.1] a priority and a job state are refused', async () => {
-    const queue = PlainQueue.create('plain').attach();
+    const queue = PlainQueue.create('plain').configure({}).attach();
     await queue.connect();
     expect(await codeOf(() => queue.add('emails.send-welcome', { data: {}, priority: 1 }))).toBe(
       'leyyo.queue.no-priority',

@@ -1,0 +1,49 @@
+import { Config, Field } from '@leyyo/core';
+import { SqlPostgresConfig, type SqlPostgresOptions } from '@leyyo/sql-postgres';
+import type { QueueOptions } from '@leyyo/queue';
+import type { QueuePolicy } from 'pg-boss';
+
+/** The FQN of `QueuePgbossConfig`, its token in `.configure(...)`. */
+export const QUEUE_PGBOSS_CONFIG = 'leyyo.queue.pgboss.QueuePgbossConfig';
+
+/**
+ * The options of a pg-boss queue connection as its config carries them: those of the PostgreSQL
+ * connection of `@leyyo/sql-postgres` it runs on, and pg-boss's own.
+ */
+export interface QueuePgbossConf extends SqlPostgresOptions, QueueOptions {
+  /** The schema of pg-boss's tables; `pgboss` when missing. */
+  readonly schema?: string | undefined;
+  /** Seconds between two looks for new jobs, at least 0.5; 2 when missing. */
+  readonly pollingIntervalSeconds?: number | undefined;
+}
+
+/** The options of a pg-boss queue connection: those of the config and the queue policies. */
+export interface QueuePgbossOptions extends QueuePgbossConf {
+  /**
+   * The pg-boss policy of a queue, by its Leyyo name; `standard` when left out. Jobs with a unique
+   * `key` go only to an `exclusive` queue, where every job should carry a key: pg-boss lets one
+   * unkeyed job wait or run there at a time.
+   */
+  readonly policies?: Readonly<Record<string, QueuePolicy>> | undefined;
+}
+
+/**
+ * The config of a pg-boss queue connection, `QUEUE_PGBOSS_*`, read only when a connection uses it
+ * (`.configure(QUEUE_PGBOSS_CONFIG)`). It is `SqlPostgresConfig` under its own prefix: a key that
+ * is not set falls back to `SQL_POSTGRES_*` (after pg's own aliases), except the password, which is
+ * a secret (`QUEUE_PGBOSS_PASSWORD` is set on its own). The policies are an object, so only the
+ * options give them (`QueuePgbossConf`).
+ */
+@Config(QUEUE_PGBOSS_CONFIG, { prefix: 'QUEUE_PGBOSS', onDemand: true, fallback: 'SQL_POSTGRES' })
+export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossConf {
+  /** `QUEUE_PGBOSS_SCHEMA`: the schema of pg-boss's tables; `pgboss` when missing. */
+  @Field('text | undefined') schema: string | undefined;
+  /** `QUEUE_PGBOSS_POLLING_INTERVAL_SECONDS`: seconds between two looks for jobs; 2 when missing. */
+  @Field('number | undefined') pollingIntervalSeconds: number | undefined;
+  /** `QUEUE_PGBOSS_RETRIES`: tries of a failed job after the first; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `QUEUE_PGBOSS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `QUEUE_PGBOSS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
+  @Field('boolean | undefined') isBackoff: boolean | undefined;
+}

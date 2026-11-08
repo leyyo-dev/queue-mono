@@ -18,7 +18,8 @@ export { queues, type QueuePool } from './pool.ts';
 export {
   MAX_KEY_LENGTH,
   MAX_PRIORITY,
-  Queue,
+  QUEUE_DEFAULT_NAME,
+  QueueBase,
   RESERVED_HEADERS,
   type AddInput,
   type Job,
@@ -26,13 +27,16 @@ export {
   type JobOutcome,
   type ProcessOptions,
   type Processor,
+  type QueueBaseLeyyo,
   type QueueOptions,
+  type QueueRoot,
+  type QueueSettings,
   type WireJob,
   type WireProcessOptions,
   type WireProcessor,
   type WireReceived,
-} from './queue.ts';
-export { QueueSetup, type QueueFactory, type QueueSetupOptions } from './setup.ts';
+} from './base.ts';
+export { QueueSetup, type QueueFactory, type QueueSetupLeyyo } from './setup.ts';
 export {
   OnJob,
   QUEUE_JOB,
