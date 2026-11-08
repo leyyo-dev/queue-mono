@@ -79,6 +79,13 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `closed`. Drivers implement `open` and `disconnect`, never `connect` or `close`. A driver built on
   another area's connection calls `markShared(area, name)` in `open` when it shares an attached one
   (`dsr.5.5`), so `opened` names it in `sharedWith`. `queues.$testReset()` forgets the hooks too.
+- A connection's own hooks (`.hook(...)` of `QueueSetup`, the one setup method that may repeat) go
+  into a `HookSet` of that setup; it hands the set to the connection with `$leyyo.setHooks(...)` right
+  after the factory, so drivers need no code for it, and the base passes it as `own` to
+  `sourceHookTool`. The base never checks the area's `isEmpty` itself: the hooks of every data
+  source (`sourceHooks` of core) or the connection's own may be there without the area's;
+  `sourceHookTool` builds nothing when no hook would take the event. Tests that use `sourceHooks`
+  reset it with `sourceHooks.$testReset()`.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

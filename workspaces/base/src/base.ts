@@ -9,11 +9,12 @@ import {
   propagation,
   sourceHookTool,
   sourceSettings,
+  type HookSet,
   ValidationError,
   type SourceSettings,
 } from '@leyyo/core';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
-import { queueHooks } from './hooks.ts';
+import { queueHooks, type QueueHook } from './hooks.ts';
 import type { JobState } from './job-state.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 
@@ -51,6 +52,11 @@ export interface QueueBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * Gives the connection the hooks of its own (`.hook(...)` of its setup); its setup calls it
+   * before it opens.
+   */
+  setHooks(own: HookSet<QueueHook>): void;
 }
 
 /** A job to add. */
@@ -257,6 +263,7 @@ export abstract class QueueBase<
   private readonly _queueProcessors = new Set<WireProcessor>();
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
+  private _queueOwnHooks: HookSet<QueueHook> | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -293,7 +300,13 @@ export abstract class QueueBase<
    * @internal
    */
   get $leyyo(): QueueBaseLeyyo<O> {
-    this._queueLeyyo ??= { options: () => this.resolved(), library: this._queueLibrary };
+    this._queueLeyyo ??= {
+      options: () => this.resolved(),
+      library: this._queueLibrary,
+      setHooks: (own) => {
+        this._queueOwnHooks = own;
+      },
+    };
     return this._queueLeyyo;
   }
 
@@ -365,8 +378,9 @@ export abstract class QueueBase<
 
   /**
    * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. Once it
-   * is open, the hooks of `queues.hook(...)` are told (`opened`, with the connection it shares),
-   * without waiting for them.
+   * is open, the hooks are told (`opened`, with the connection it shares), without waiting for
+   * them: the connection's own (`.hook(...)` of its setup) when it has any, else those of
+   * `queues.hook(...)` and of every data source.
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong, and what the
    * driver throws.
    */
@@ -376,24 +390,23 @@ export abstract class QueueBase<
       return;
     }
     this._queueOpenedAt = Date.now();
-    if (!queueHooks.isEmpty) {
-      const sharedWith = this._queueSharedWith;
-      sourceHookTool.opened(queueHooks, {
-        area: 'queue',
-        tech: this.tech,
-        name: this.name,
-        driver: this,
-        settings: this._queueSettings,
-        options: this.resolved(),
-        library: this._queueLibrary,
-        ...(sharedWith === undefined ? {} : { sharedWith }),
-      });
-    }
+    const sharedWith = this._queueSharedWith;
+    sourceHookTool.opened(queueHooks, {
+      area: 'queue',
+      tech: this.tech,
+      name: this.name,
+      driver: this,
+      settings: this._queueSettings,
+      options: this.resolved(),
+      library: this._queueLibrary,
+      ...(sharedWith === undefined ? {} : { sharedWith }),
+      own: this._queueOwnHooks,
+    });
   }
 
   /**
-   * Stops the workers, waits for their running jobs, then closes the connection. The hooks of
-   * `queues.hook(...)` are told (`closed`), without waiting for them.
+   * Stops the workers, waits for their running jobs, then closes the connection. The same hooks as
+   * at `connect` are told (`closed`), without waiting for them.
    */
   async close(): Promise<void> {
     const running = [...this._queueProcessors];
@@ -406,12 +419,13 @@ export abstract class QueueBase<
       const openedAt = this._queueOpenedAt;
       this._queueOpenedAt = undefined;
       this._queueSharedWith = undefined;
-      if (openedAt !== undefined && !queueHooks.isEmpty) {
+      if (openedAt !== undefined) {
         sourceHookTool.closed(queueHooks, {
           area: 'queue',
           tech: this.tech,
           name: this.name,
           openedAt,
+          own: this._queueOwnHooks,
         });
       }
     }

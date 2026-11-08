@@ -2,7 +2,8 @@ import {
   DeveloperError,
   stereotypes,
   type HookTransport,
-  type TransportHookOptions,
+  type HookAddOptions,
+  testResets,
 } from '@leyyo/core';
 import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
@@ -35,11 +36,12 @@ export interface QueuePool {
    * Attaches a hook, told when a connection opens and closes: an object of `QueueHook`, or a
    * transport whose `send` takes the events on `queue.opened` and `queue.closed`. With a
    * `digestKey`, secrets of the config (`@Secret()`) go out as digests; without it they are left
-   * out. Only the application attaches.
+   * out. A connection with hooks of its own (`.hook(...)` of its setup) skips this one,
+   * unless it was attached with `override`, which replaces them. Only the application attaches.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package`.
    */
-  hook(hook: QueueHook | HookTransport, options?: TransportHookOptions): void;
+  hook(hook: QueueHook | HookTransport, options?: HookAddOptions): void;
   /** Only for tests: forgets every connection, setup and hook without closing them. */
   $testReset(): void;
 }
@@ -67,7 +69,7 @@ export class QueuePoolImpl implements QueuePool {
     return [...this._connections.values()];
   }
 
-  hook(hook: QueueHook | HookTransport, options?: TransportHookOptions): void {
+  hook(hook: QueueHook | HookTransport, options?: HookAddOptions): void {
     queueHooks.add(hook, options);
   }
 
@@ -121,3 +123,8 @@ export class QueuePoolImpl implements QueuePool {
 
 /** The queue connections of the process: `queues.get('main')`. */
 export const queues: QueuePool = new QueuePoolImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.queue.queues', () => {
+  queues.$testReset();
+});

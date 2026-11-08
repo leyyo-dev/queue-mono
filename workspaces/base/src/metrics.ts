@@ -1,3 +1,5 @@
+import { testResets } from '@leyyo/core';
+
 /** A counter of `@leyyo/app-infra`, as far as the queue uses it. */
 interface MetricCounter {
   inc(labels: Readonly<Record<string, string>>, value?: number): void;
@@ -87,3 +89,8 @@ class QueueMetricsImpl implements QueueMetrics {
 
 /** The metrics of the queues of the process. */
 export const queueMetrics: QueueMetrics = new QueueMetricsImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.queue.metrics', () => {
+  queueMetrics.$testReset();
+});

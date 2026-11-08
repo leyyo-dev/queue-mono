@@ -136,6 +136,20 @@ is left out without one; objects only code gives are left out too. A transport s
 `queue.opened` and `queue.closed`. Hooks never delay or fail the queue connection; nothing is built
 while none is attached. The contract is in `docs/hooks.md` of leyyo/common-mono.
 
+A hook is attached at three levels:
+
+| Level          | Call                                                         | Reaches                      |
+| -------------- | ------------------------------------------------------------ | ---------------------------- |
+| every source   | `sourceHooks.hook(h, { override? })` of `@leyyo/core`        | every connection, any area   |
+| the queue area | `queues.hook(h, { override? })`                              | every connection of the area |
+| one connection | `QueueBullmq.create('jobs').configure(...).hook(h).attach()` | that connection only         |
+
+A connection without hooks of its own sends to the defaults (every source, then the area). A
+connection with hooks of its own sends only to them; a default attached with `override: true` takes
+its events anyway, and its own hooks are skipped then. `.hook(...)` may be called several times on a
+setup, each call adding a hook. The precedence is in section 1.1 of `docs/hooks.md` of
+leyyo/common-mono.
+
 ## Tests
 
 `QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`.

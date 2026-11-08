@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { HookTransport } from '@leyyo/core';
+import { sourceHooks, type HookTransport } from '@leyyo/core';
 import { queues, type SourceClosed, type SourceOpened } from '@leyyo/queue';
 import { QueueSetup } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
@@ -37,6 +37,7 @@ function fakeTransport(sent: { channel: string; data: object }[]): HookTransport
 
 afterEach(() => {
   queues.$testReset();
+  sourceHooks.$testReset();
 });
 
 describe('[10.1] hooks', () => {
@@ -75,10 +76,11 @@ describe('[10.1] hooks', () => {
   it('[10.1.2] without a hook nothing is built', async () => {
     const item = QueueMemory.create().configure({}).attach();
     let read = 0;
-    Object.defineProperty(item, 'tech', {
+    // Only building an event reads the driver's class.
+    Object.defineProperty(item, 'constructor', {
       get: () => {
         read += 1;
-        return 'memory';
+        return QueueMemory;
       },
     });
     await item.connect();
@@ -110,6 +112,104 @@ describe('[10.1] hooks', () => {
     await queue.connect();
     await settle();
     expect(opened[0]?.sharedWith).toEqual({ area: 'cache', name: 'jobs' });
+    await queue.close();
+  });
+
+  it('[10.1.5] a connection with hooks of its own sends only to them', async () => {
+    const area: string[] = [];
+    const own: string[] = [];
+    const sent: { channel: string; data: object }[] = [];
+    queues.hook({ opened: (e) => void area.push(e.name), closed: (e) => void area.push(e.name) });
+    const item = QueueMemory.create('reports')
+      .configure({})
+      .hook({ opened: (e) => void own.push(`opened ${e.name}`) })
+      .hook(fakeTransport(sent))
+      .attach();
+    await item.connect();
+    await item.close();
+    await settle();
+    expect(own).toEqual(['opened reports']);
+    expect(sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
+    expect(area).toEqual([]);
+  });
+
+  it('[10.1.6] a connection without hooks of its own still sends to the area', async () => {
+    const area: string[] = [];
+    const own: string[] = [];
+    queues.hook({ opened: (e) => void area.push(e.name) });
+    const item = QueueMemory.create('reports')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .attach();
+    const other = QueueMemory.create('other').configure({}).attach();
+    await item.connect();
+    await other.connect();
+    await settle();
+    expect(own).toEqual(['reports']);
+    expect(area).toEqual(['other']);
+  });
+
+  it('[10.1.7] an area hook with override replaces the hooks of a connection', async () => {
+    const area: string[] = [];
+    const plain: string[] = [];
+    const own: string[] = [];
+    queues.hook({ opened: (e) => void area.push(e.name) }, { override: true });
+    queues.hook({ opened: (e) => void plain.push(e.name) });
+    const item = QueueMemory.create('reports')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .attach();
+    const other = QueueMemory.create('other').configure({}).attach();
+    await item.connect();
+    await other.connect();
+    await settle();
+    expect(area).toEqual(['reports', 'other']);
+    expect(plain).toEqual(['other']);
+    expect(own).toEqual([]);
+  });
+
+  it('[10.1.8] a hook of every data source reaches a connection of the area', async () => {
+    const opened: string[][] = [];
+    const closed: string[][] = [];
+    const sent: { channel: string; data: object }[] = [];
+    sourceHooks.hook({
+      opened: (e) => void opened.push([e.area, e.name]),
+      closed: (e) => void closed.push([e.area, e.name]),
+    });
+    sourceHooks.hook(fakeTransport(sent));
+    const item = QueueMemory.create('reports').configure({}).attach();
+    await item.connect();
+    await item.close();
+    await settle();
+    expect(opened).toEqual([['queue', 'reports']]);
+    expect(closed).toEqual([['queue', 'reports']]);
+    expect(sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
+  });
+
+  it('[10.1.9] .hook(...) adds on every call and is refused once attached', async () => {
+    const first: string[] = [];
+    const second: string[] = [];
+    const setup = QueueMemory.create('reports')
+      .configure({})
+      .hook({ opened: (e) => void first.push(e.name) })
+      .hook({ opened: (e) => void second.push(e.name) });
+    const item = setup.attach();
+    expect(() => setup.hook({})).toThrow(expect.objectContaining({ code: 'leyyo.queue.attached' }));
+    await item.connect();
+    await settle();
+    expect(first).toEqual(['reports']);
+    expect(second).toEqual(['reports']);
+  });
+
+  it('[10.1.10] the own hooks of a driver that shares a connection get its name', async () => {
+    const opened: SourceOpened[] = [];
+    const queue = SharingQueue.create('jobs')
+      .configure({})
+      .hook({ opened: (e) => void opened.push(e) })
+      .attach();
+    await queue.connect();
+    await settle();
+    expect(opened.map((e) => e.sharedWith)).toEqual([{ area: 'cache', name: 'jobs' }]);
     await queue.close();
   });
 });

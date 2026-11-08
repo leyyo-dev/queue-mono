@@ -4,7 +4,11 @@ import {
   sourceSettings,
   type ConfigClass,
   type ConfigRef,
+  HookSet,
+  type HookTransport,
+  type TransportHookOptions,
 } from '@leyyo/core';
+import type { QueueHook } from './hooks.ts';
 import { QUEUE_DEFAULT_NAME, type QueueBase, type QueueSettings } from './base.ts';
 import { queues, type QueuePoolImpl } from './pool.ts';
 
@@ -33,9 +37,10 @@ export interface QueueSetupLeyyo<D extends QueueBase> {
 }
 
 /**
- * The setup of a queue connection: `.configure(...)` (required), `.native(...)` (optional), `.attach()`.
- * Each method is called at most once; a setup is attached once, and one never attached stops the
- * start. `L` is the type of the library's own options.
+ * The setup of a queue connection: `.configure(...)` (required), `.native(...)` and `.hook(...)`
+ * (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a setup is
+ * attached once, and one never attached stops the start. `L` is the type of the library's own
+ * options.
  */
 export class QueueSetup<D extends QueueBase, O extends object, C extends object = O, L = never> {
   private readonly _name: string;
@@ -43,6 +48,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   private readonly _own: ConfigClass<C> | undefined;
   private _given: { readonly value: O | ConfigRef<C> } | undefined;
   private _native: { readonly value: L } | undefined;
+  private _hooks: HookSet<QueueHook> | undefined;
   private _isUsed = false;
   private _leyyo: QueueSetupLeyyo<D> | undefined;
 
@@ -84,6 +90,24 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._assertOpen();
     this._assertOnce(this._native, 'native');
     this._native = { value: options };
+    return this;
+  }
+
+  /**
+   * A hook of this connection only, told when it opens and closes: an object of `QueueHook`, or a
+   * transport whose `send` takes the events on `queue.opened` and `queue.closed`. Unlike the
+   * other methods it may be called several times; each call adds a hook. A connection with
+   * hooks of its own sends only to them, not to those of `queues.hook(...)` or of every data source,
+   * unless one of those was attached with `override` (`docs/hooks.md` of leyyo/common-mono,
+   * section 1.1). With a `digestKey`, secrets of the config go out as digests. Only the
+   * application attaches.
+   * @throws {DeveloperError} `leyyo.queue.attached`, `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package`.
+   */
+  hook(value: QueueHook | HookTransport, options?: TransportHookOptions): this {
+    this._assertOpen();
+    this._hooks ??= new HookSet<QueueHook>('queue', '@leyyo/queue');
+    this._hooks.add(value, options);
     return this;
   }
 
@@ -134,7 +158,11 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       { area: 'queue', name: this._name },
       QUEUE_DEFAULT_NAME,
     );
-    return this._create(settings, this._name, this._native?.value);
+    const built = this._create(settings, this._name, this._native?.value);
+    if (this._hooks !== undefined) {
+      built.$leyyo.setHooks(this._hooks);
+    }
+    return built;
   }
 
   private _assertOnce(value: unknown, method: string): void {

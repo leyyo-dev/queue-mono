@@ -10,6 +10,7 @@ import {
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  testResets,
 } from '@leyyo/core';
 import type { Job, Processor } from './base.ts';
 import { queues } from './pool.ts';
@@ -192,3 +193,8 @@ class WorkerPoolImpl implements WorkerPool {
 
 /** The workers of the process. */
 export const workers: WorkerPool = new WorkerPoolImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.queue.workers', () => {
+  workers.$testReset();
+});
