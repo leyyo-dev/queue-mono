@@ -150,6 +150,21 @@ its events anyway, and its own hooks are skipped then. `.hook(...)` may be calle
 setup, each call adding a hook. The precedence is in section 1.1 of `docs/hooks.md` of
 leyyo/common-mono.
 
+`QueueHook` is a `MessagingHook`, so the hooks also hear of the endpoints of a connection (section
+7 of `docs/hooks.md`): a worker is a `reader` of its queue, declared when it starts
+(`endpointDeclared`, with the `reason` of `process(...)` when it has one) and observed at its first
+job (`endpointObserved`); a producer is a `writer`, observed at its first `add`. Each is sent once
+per process and again every 7 days; a job costs one boolean write. A transport sends them on
+`queue.endpoint-declared` and `queue.endpoint-observed`.
+
+```ts
+await queue.process({
+  queue: 'emails.send-welcome',
+  reason: 'welcomes every new user',
+  handler: (job) => send(job.data),
+});
+```
+
 ## Tests
 
 `QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`.

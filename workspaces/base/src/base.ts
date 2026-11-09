@@ -8,6 +8,7 @@ import {
   messaging,
   propagation,
   sourceHookTool,
+  messagingHookTool,
   sourceSettings,
   type HookSet,
   ValidationError,
@@ -128,6 +129,8 @@ export interface ProcessOptions<D = unknown> {
   readonly handler: (job: Job<D>) => Promise<void>;
   /** How many jobs this process runs at once; 1 by default. */
   readonly concurrency?: number;
+  /** Why the worker is there, in a few words; it goes to the central application with it. */
+  readonly reason?: string;
 }
 
 /** A running worker. */
@@ -285,6 +288,7 @@ export abstract class QueueBase<
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
+  private readonly _queueWriters = new Map<string, () => void>();
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -503,7 +507,25 @@ export abstract class QueueBase<
     const jobs = inputs.map((i) => this._queueWire(i));
     const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
     queueMetrics.added(this.name, queue, ids.length);
+    this._queueWriterOf(queue)();
     return ids;
+  }
+
+  /** The marker of the producer side of a queue, made on its first add. */
+  private _queueWriterOf(queue: string): () => void {
+    let marker = this._queueWriters.get(queue);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(queueHooks, {
+        area: 'queue',
+        tech: this.tech,
+        source: this.name,
+        role: 'writer',
+        target: queue,
+        own: this._queueOwnHooks,
+      });
+      this._queueWriters.set(queue, marker);
+    }
+    return marker;
   }
 
   /**
@@ -543,11 +565,27 @@ export abstract class QueueBase<
         fix: `Pass a positive integer: process({ queue: '${options.queue}', concurrency: 5, handler }), or leave it out for 1.`,
       });
     }
+    // The worker is reported to the hooks as a reader of its queue (`docs/hooks.md` of
+    // leyyo/common-mono, section 7): declared here, observed at its first job.
+    const endpoint = {
+      area: 'queue',
+      tech: this.tech,
+      source: this.name,
+      role: 'reader',
+      target: options.queue,
+      ...(options.reason === undefined ? {} : { reason: options.reason }),
+      own: this._queueOwnHooks,
+    } as const;
+    messagingHookTool.declared(queueHooks, endpoint);
+    const reader = messagingHookTool.observer(queueHooks, endpoint);
     const processor = await this._queueRun('process', () =>
       this.work({
         queue: options.queue,
         concurrency,
-        onJob: (job) => this._queueHandle(options.queue, job, options.handler),
+        onJob: (job) => {
+          reader();
+          return this._queueHandle(options.queue, job, options.handler);
+        },
       }),
     );
     this._queueProcessors.add(processor);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { sourceHooks, type HookTransport } from '@leyyo/core';
-import { queues, type SourceClosed, type SourceOpened } from '@leyyo/queue';
+import { messagingHookTool, sourceHooks, type HookTransport } from '@leyyo/core';
+import { queues, type QueueHook, type SourceClosed, type SourceOpened } from '@leyyo/queue';
 import { QueueSetup } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
@@ -211,5 +211,60 @@ describe('[10.1] hooks', () => {
     await settle();
     expect(opened.map((e) => e.sharedWith)).toEqual([{ area: 'cache', name: 'jobs' }]);
     await queue.close();
+  });
+});
+
+describe('[10.2] endpoints', () => {
+  it('[10.2.1] a worker is declared when it starts and observed at its first job; a producer at its first add', async () => {
+    messagingHookTool.$testReset();
+    const declared: object[] = [];
+    const observed: object[] = [];
+    const hook: QueueHook = {
+      endpointDeclared: (e) => void declared.push(e),
+      endpointObserved: (e) => void observed.push(e),
+    };
+    queues.hook(hook);
+    const item = QueueMemory.create('endpoints').configure({}).attach();
+    await item.connect();
+    let ran!: () => void;
+    const done = new Promise<void>((resolve) => {
+      ran = resolve;
+    });
+    const processor = await item.process({
+      queue: 'emails.send-welcome',
+      reason: 'welcomes every new user',
+      handler: () => {
+        ran();
+        return Promise.resolve();
+      },
+    });
+    await item.add('emails.send-welcome', { data: { id: 1 } });
+    await item.add('emails.send-welcome', { data: { id: 2 } });
+    await done;
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({
+        area: 'queue',
+        tech: 'memory',
+        source: 'endpoints',
+        role: 'reader',
+        target: 'emails.send-welcome',
+        reason: 'welcomes every new user',
+        kind: 'declared',
+      }),
+    ]);
+    expect(observed.map((e) => (e as { role: string }).role).sort()).toEqual(['reader', 'writer']);
+    expect(observed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'writer',
+          target: 'emails.send-welcome',
+          kind: 'observed',
+        }),
+      ]),
+    );
+    await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
   });
 });
