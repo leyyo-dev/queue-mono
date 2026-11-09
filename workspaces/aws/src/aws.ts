@@ -374,7 +374,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       throw new DeveloperError(
         'leyyo.queue.aws.delay-too-long',
         `SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds`,
-        { queue: this.name, delayMs: job.delayMs },
+        {
+          queue: this.name,
+          delayMs: job.delayMs,
+          hint: `SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds (15 minutes); it has no longer delay.`,
+          fix: `Give delayMs up to ${String(MAX_DELAY_SECONDS * 1000)}, add the job later (e.g. from a scheduler), or use a driver without the limit (QueueBullmq, QueuePgboss).`,
+        },
       );
     }
     return seconds;
@@ -390,7 +395,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       throw new DeveloperError(
         'leyyo.queue.aws.name-too-long',
         `An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included`,
-        { queue: this.name, name: queue },
+        {
+          queue: this.name,
+          name: queue,
+          hint: `SQS names a queue with at most ${String(MAX_NAME)} characters, and its failed queue adds ${FAILED} to the name.`,
+          fix: `Shorten the queue name to at most ${String(MAX_NAME - FAILED.length)} characters, e.g. fewer words in its <domain>.<command>.`,
+        },
       );
     }
     return wireName;
@@ -411,6 +421,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     if (this._client === undefined) {
       throw new DeveloperError('leyyo.queue.not-open', 'The SQS queue works once it is connected', {
         queue: this.name,
+        hint: 'The SQS client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
+        fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
       });
     }
     return this._client;

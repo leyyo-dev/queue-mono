@@ -56,12 +56,16 @@ const enqueueDef = builtin('leyyo.queue.Enqueue', () =>
   defineEndpoint<EnqueueSpec>({
     fqn: 'leyyo.queue.Enqueue',
     context: 'event-publisher',
-    validate: ({ dataVersion }) => {
+    validate: ({ queue, dataVersion }) => {
       if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
         throw new DeveloperError(
           'leyyo.queue.invalid-data-version',
           'A data version is a positive integer',
-          { dataVersion },
+          {
+            dataVersion,
+            hint: 'The data version tells workers the shape of a job; it starts at 1 and grows with a breaking change.',
+            fix: `Give a positive integer: @Enqueue('${queue}', { dataVersion: 2 }), or leave it out for 1.`,
+          },
         );
       }
     },
@@ -111,7 +115,11 @@ export function enqueued(...call: unknown[]): Promise<string> {
   throw new DeveloperError(
     'leyyo.queue.not-a-dispatcher',
     'An @Enqueue method runs only in a @Dispatcher class',
-    { args: call.length },
+    {
+      args: call.length,
+      hint: '@Dispatcher replaces the body of every @Enqueue method of its class; without it this placeholder body runs.',
+      fix: 'Add @Dispatcher() to the class of the @Enqueue method (@Dispatcher() export class MailDispatcher { ... }), and get the class by injection.',
+    },
   );
 }
 
@@ -125,7 +133,11 @@ function install(cls: AnyClass, options: DispatcherOptions): void {
     throw new DeveloperError(
       'leyyo.queue.no-enqueue',
       `@Dispatcher ${cls.name} has no @Enqueue methods`,
-      { target: cls.name },
+      {
+        target: cls.name,
+        hint: 'A dispatcher adds jobs only through its @Enqueue methods; one without them adds nothing.',
+        fix: `Add an @Enqueue('<domain>.<command>') method to ${cls.name} that returns enqueued(data, options), or remove @Dispatcher().`,
+      },
     );
   }
   const inputDef = registry.find('leyyo.core.Input');

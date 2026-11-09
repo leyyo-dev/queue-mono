@@ -174,7 +174,12 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       throw new DeveloperError(
         'leyyo.queue.pgboss.key-needs-exclusive',
         'Jobs with a key go to a queue whose policy is exclusive (.configure({ policies }))',
-        { queue: this.name, name: queue },
+        {
+          queue: this.name,
+          name: queue,
+          hint: 'pg-boss keeps unique keys (its singletonKey) only on a queue whose policy is exclusive.',
+          fix: `Give the queue the policy in the options: .configure({ ..., policies: { '${queue}': 'exclusive' } }), or add its jobs without key.`,
+        },
       );
     }
     for (const job of jobs) {
@@ -289,7 +294,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       throw new DeveloperError(
         'leyyo.queue.pgboss.policy-mismatch',
         'The queue exists with another policy; pg-boss cannot change it',
-        { queue: this.name, name: queue, policy, existing: found.policy },
+        {
+          queue: this.name,
+          name: queue,
+          policy,
+          existing: found.policy,
+          hint: 'pg-boss keeps the policy a queue was created with and cannot change it.',
+          fix: `Set policies['${queue}'] back to '${found.policy ?? 'standard'}', use a new queue name for the new policy, or delete the empty queue first (native.deleteQueue('${queue}')).`,
+        },
       );
     }
     this._created.add(queue);
@@ -334,7 +346,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       throw new DeveloperError(
         'leyyo.queue.not-open',
         'The pg-boss queue works once it is connected',
-        { queue: this.name },
+        {
+          queue: this.name,
+          hint: 'The pg-boss client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
+          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
+        },
       );
     }
     return this._boss;

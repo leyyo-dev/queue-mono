@@ -58,12 +58,17 @@ const onJobDef = builtin('leyyo.queue.OnJob', () =>
   defineEndpoint<OnJobSpec>({
     fqn: 'leyyo.queue.OnJob',
     context: 'event',
-    validate: ({ concurrency }) => {
+    validate: ({ queue, concurrency }) => {
       if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
         throw new DeveloperError(
           'leyyo.queue.invalid-options',
           'concurrency is a positive integer',
-          { option: 'concurrency', value: concurrency },
+          {
+            option: 'concurrency',
+            value: concurrency,
+            hint: 'concurrency is how many jobs of the queue one process runs at the same time; at least 1.',
+            fix: `Give a positive integer: @OnJob('${queue}', { concurrency: 5 }), or leave it out for 1.`,
+          },
         );
       }
     },
@@ -161,7 +166,12 @@ class WorkerPoolImpl implements WorkerPool {
         throw new DeveloperError(
           'leyyo.queue.duplicate-queue',
           `${spec.queue} is run by both ${other} and ${target}`,
-          { queue: spec.queue, targets: [other, target] },
+          {
+            queue: spec.queue,
+            targets: [other, target],
+            hint: 'A queue has one worker method per connection in a process, so every job reaches one handler.',
+            fix: `Keep one @OnJob('${spec.queue}') method, or move the other to another queue or to another connection (@Worker({ connection: 'other' })).`,
+          },
         );
       }
       this._owners.set(key, target);

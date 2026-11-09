@@ -258,7 +258,11 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
       throw new DeveloperError(
         'leyyo.queue.not-open',
         'The BullMQ queue works once it is connected',
-        { queue: this.name },
+        {
+          queue: this.name,
+          hint: 'The Redis connection exists only while the queue connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
+          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
+        },
       );
     }
     return this._connection;

@@ -304,6 +304,8 @@ export abstract class QueueBase<
         'A queue connection name is kebab-case',
         {
           name: given,
+          hint: 'A connection name is its pool key, its health check (queue-<name>) and a metric label; kebab-case keeps them one form.',
+          fix: `Give the setup a kebab-case name: ${new.target.name}.named('mails').configure(...), or ${new.target.name}.configure(...) for main.`,
         },
       );
     }
@@ -375,7 +377,12 @@ export abstract class QueueBase<
       throw new DeveloperError(
         'leyyo.queue.ambiguous-share',
         'Several connections have the parameters of this queue connection',
-        { queue: this.name, connections: matches.map((r) => r.name) },
+        {
+          queue: this.name,
+          connections: matches.map((r) => r.name),
+          hint: 'A queue connection shares the one attached connection with its parameters; with several it cannot tell which to take.',
+          fix: 'Attach one connection with these parameters (give the others other parameters or .native(...)), or give this queue setup .native(...) so it opens its own.',
+        },
       );
     }
     const shared = matches[0];
@@ -510,7 +517,11 @@ export abstract class QueueBase<
       throw new DeveloperError(
         'leyyo.queue.no-job-state',
         `The ${this.tech} driver cannot tell where a job is`,
-        { queue: this.name },
+        {
+          queue: this.name,
+          hint: `The ${this.tech} system cannot read a job by its id (hasJobState is false).`,
+          fix: 'Check hasJobState before getJob(...), keep the state of the job yourself (e.g. from its handler), or use a driver with job states (QueueBullmq, QueuePgboss).',
+        },
       );
     }
     return this._queueRun('getJob', () => this.findJob(queue, id));
@@ -528,6 +539,8 @@ export abstract class QueueBase<
       throw new DeveloperError('leyyo.queue.invalid-options', 'concurrency is a positive integer', {
         option: 'concurrency',
         value: concurrency,
+        hint: 'concurrency is how many jobs of the queue this process runs at the same time; at least 1.',
+        fix: `Pass a positive integer: process({ queue: '${options.queue}', concurrency: 5, handler }), or leave it out for 1.`,
       });
     }
     const processor = await this._queueRun('process', () =>
@@ -568,6 +581,8 @@ export abstract class QueueBase<
           'The connection writes this header',
           {
             header: name,
+            hint: `The connection writes ${RESERVED_HEADERS.join(', ')} itself, so every worker reads them the same way.`,
+            fix: 'Remove the header from headers; give the version with dataVersion, and the correlation id travels on its own from the calling context.',
           },
         );
       }
@@ -581,21 +596,35 @@ export abstract class QueueBase<
       throw new DeveloperError(
         'leyyo.queue.invalid-options',
         `A key is from 1 to ${String(MAX_KEY_LENGTH)} characters`,
-        { option: 'key', length: input.key.length },
+        {
+          option: 'key',
+          length: input.key.length,
+          hint: `A unique key holds a job until it is finished; it is 1 to ${String(MAX_KEY_LENGTH)} characters.`,
+          fix: 'Give a short non-empty key, e.g. `welcome-${userId}`, or a hash of a long one.',
+        },
       );
     }
     if (!this.hasUniqueKey && input.key !== undefined) {
       throw new DeveloperError(
         'leyyo.queue.no-unique-key',
         `The ${this.tech} driver keeps no unique keys`,
-        { queue: this.name },
+        {
+          queue: this.name,
+          hint: `The ${this.tech} system keeps no unique keys (hasUniqueKey is false), so a key would not stop a second job.`,
+          fix: 'Leave key out on this driver and make the handler idempotent, or use a driver with unique keys (check hasUniqueKey).',
+        },
       );
     }
     if (!this.hasPriority && (input.priority ?? 0) > 0) {
       throw new DeveloperError(
         'leyyo.queue.no-priority',
         `The ${this.tech} driver takes jobs in the order they come`,
-        { queue: this.name, priority: input.priority },
+        {
+          queue: this.name,
+          priority: input.priority,
+          hint: `The ${this.tech} system takes jobs in the order they come (hasPriority is false); a priority would be ignored.`,
+          fix: 'Leave priority out (or 0) on this driver, add urgent jobs to a queue of their own, or use a driver with priorities (check hasPriority).',
+        },
       );
     }
     const headers: Record<string, string> = {
@@ -695,12 +724,18 @@ export abstract class QueueBase<
       throw new DeveloperError(
         'leyyo.queue.no-progress',
         `The ${this.tech} driver keeps no progress`,
-        { queue: this.name },
+        {
+          queue: this.name,
+          hint: `The ${this.tech} system keeps no progress of a job (hasProgress is false).`,
+          fix: 'Call job.progress(...) only when the connection has hasProgress, or log the progress instead.',
+        },
       );
     }
     if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
       throw new DeveloperError('leyyo.queue.invalid-progress', 'A progress is from 0 to 100', {
         percent,
+        hint: 'A progress is the percentage of the job that is done.',
+        fix: 'Pass a number from 0 to 100: await job.progress(Math.round((done / total) * 100)).',
       });
     }
     await this._queueRun('progress', () => wire.setProgress?.(percent) ?? Promise.resolve());
@@ -723,7 +758,15 @@ export abstract class QueueBase<
         max === undefined
           ? `${option} is a non-negative integer`
           : `${option} is an integer from 0 to ${String(max)}`,
-        { option, value },
+        {
+          option,
+          value,
+          hint:
+            max === undefined
+              ? `${option} counts tries or milliseconds, so it is a whole number, never negative.`
+              : `${option} is a whole number from 0 to ${String(max)}; higher goes first.`,
+          fix: `Give ${option} a whole number${max === undefined ? ' of at least 0' : ` from 0 to ${String(max)}`} (e.g. Math.round(value)) in the job or in .configure(...), or leave it out for the default.`,
+        },
       );
     }
   }
@@ -734,7 +777,11 @@ export abstract class QueueBase<
       throw new DeveloperError(
         'leyyo.queue.invalid-queue',
         'A queue is <domain>.<command> in kebab-case',
-        { queue },
+        {
+          queue,
+          hint: 'Queue names are <domain>.<command> in kebab-case, so every driver and system takes them alike.',
+          fix: "Name the queue like 'emails.send-welcome': two or more kebab-case segments joined by dots.",
+        },
       );
     }
   }

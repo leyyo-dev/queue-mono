@@ -154,7 +154,12 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       throw new DeveloperError(
         'leyyo.queue.missing-options',
         'A queue setup needs .configure(...) before .attach()',
-        { name: this._name, method: 'configure' },
+        {
+          name: this._name,
+          method: 'configure',
+          hint: 'A connection is built from its options or its config; without .configure(...) the setup has neither.',
+          fix: `Configure the "${this._name}" setup before it is attached, e.g. ${this._name === QUEUE_DEFAULT_NAME ? 'QueueBullmq.configure(QUEUE_BULLMQ_CONFIG)' : `QueueBullmq.named('${this._name}').configure(QUEUE_BULLMQ_CONFIG)`} or .configure({ url }).`,
+        },
       );
     }
     this._isUsed = true;
@@ -176,7 +181,12 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       throw new DeveloperError(
         'leyyo.queue.repeated-option',
         `.${method}() can be called once on a queue setup`,
-        { method },
+        {
+          method,
+          name: this._name,
+          hint: 'A setup takes its options and its native options once, so it is clear which apply; only .hook(...) repeats.',
+          fix: `Merge the values into one .${method}(...) call on the "${this._name}" setup.`,
+        },
       );
     }
   }
@@ -186,6 +196,11 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       throw new DeveloperError(
         'leyyo.queue.attached',
         'This queue setup is already attached; create a new one',
+        {
+          name: this._name,
+          hint: 'A setup builds its connection once; a call after that would not reach the connection.',
+          fix: "Make every call on the setup before .attach(); for another connection create a new setup with another name: QueueBullmq.named('other').configure(...).",
+        },
       );
     }
   }

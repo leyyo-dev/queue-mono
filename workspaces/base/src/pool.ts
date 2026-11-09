@@ -56,6 +56,8 @@ export class QueuePoolImpl implements QueuePool {
     if (found === undefined) {
       throw new DeveloperError('leyyo.queue.not-found', 'No queue connection of this name', {
         name,
+        hint: 'The pool holds only attached queue connections, by name (main without one); they are attached at bootstrap at the latest.',
+        fix: `Create a setup of this name, e.g. QueueBullmq.named('${name}').configure(...), or ask for an attached name (the connection option of @Worker / @Dispatcher); read it after bootstrap.`,
       });
     }
     return found;
@@ -99,7 +101,11 @@ export class QueuePoolImpl implements QueuePool {
       throw new DeveloperError(
         'leyyo.queue.duplicate-name',
         'A queue connection of this name is already attached',
-        { name: connection.name },
+        {
+          name: connection.name,
+          hint: 'Queue connections are told apart by their names; a second one with the same name could not be found again.',
+          fix: `Create the "${connection.name}" setup once, or give the other one another name: ${connection.constructor.name}.named('other-name').configure(...).`,
+        },
       );
     }
     this._connections.set(connection.name, connection);
