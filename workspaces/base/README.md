@@ -43,7 +43,7 @@ queues.get(); // the `main` connection
   (`dsr.5`): their configs fall back to `CACHE_IOREDIS_*` and `SQL_POSTGRES_*` (secrets excepted),
   and an attached connection with the same parameters is shared instead of opening another.
 - `QueueHost` opens every connection at bootstrap, starts the workers, and stops them before it
-  closes the connections at shutdown. A setup that is never attached stops the start.
+  closes the connections at shutdown. A setup left without `.attach()` is attached at the start.
 
 ## Adding and running jobs
 
