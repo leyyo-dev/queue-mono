@@ -191,7 +191,6 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-progress`          | The ${this.tech} driver keeps no progress                        |
 | `leyyo.queue.no-unique-key`        | The ${this.tech} driver keeps no unique keys                     |
 | `leyyo.queue.not-a-dispatcher`     | An @Enqueue method runs only in a @Dispatcher class              |
-| `leyyo.queue.not-attached`         | A queue setup was created but never attached                     |
 | `leyyo.queue.not-found`            | No queue connection of this name                                 |
 | `leyyo.queue.repeated-option`      | .${method}() can be called once on a queue setup                 |
 | `leyyo.queue.reserved-header`      | The connection writes this header                                |

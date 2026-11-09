@@ -19,8 +19,7 @@ export class QueueHost {
   /**
    * Opens every attached connection, registers their health checks, then starts the
    * workers.
-   * @throws {DeveloperError} `leyyo.queue.not-attached` when a setup was never attached, and the
-   * checks of `workers.mount`.
+   * @throws {DeveloperError} the checks of `workers.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
