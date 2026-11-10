@@ -9,6 +9,8 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
+  messagingCommandTool,
+  type MessagingReaderCommand,
   messagingPolicyTool,
   type MessagingEndpointInput,
   type MessagingPolicy,
@@ -62,6 +64,18 @@ export interface QueueBaseLeyyo<O> {
    * before it opens.
    */
   setHooks(own: HookSet<QueueHook>): void;
+  /** Pauses the workers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
+  pauseReaders(command: MessagingReaderCommand): Promise<void>;
+  /** Resumes the workers the command names that no other pause holds. */
+  resumeReaders(command: MessagingReaderCommand): Promise<void>;
+}
+
+/** A worker the hub may pause: its endpoint and how it starts again. */
+interface QueueReader {
+  readonly endpoint: MessagingEndpointInput;
+  readonly start: () => Promise<WireProcessor>;
+  processor: WireProcessor | undefined;
+  isPaused: boolean;
 }
 
 /** A job to add. */
@@ -293,6 +307,7 @@ export abstract class QueueBase<
   private _queueResolved: O | undefined;
   private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
   private readonly _queueProcessors = new Set<WireProcessor>();
+  private readonly _queueReaders = new Set<QueueReader>();
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
@@ -341,6 +356,8 @@ export abstract class QueueBase<
       setHooks: (own) => {
         this._queueOwnHooks = own;
       },
+      pauseReaders: (command) => this._queuePauseReaders(command),
+      resumeReaders: (command) => this._queueResumeReaders(command),
     };
     return this._queueLeyyo;
   }
@@ -451,6 +468,7 @@ export abstract class QueueBase<
   async close(): Promise<void> {
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
+    this._queueReaders.clear();
     await Promise.allSettled(running.map((p) => p.stop()));
     try {
       await this.disconnect();
@@ -609,7 +627,7 @@ export abstract class QueueBase<
     }
     // The worker is reported to the hooks as a reader of its queue (`docs/hooks.md` of
     // leyyo/common-mono, section 7): declared here, observed at its first job.
-    const endpoint = {
+    const endpoint: MessagingEndpointInput = {
       area: 'queue',
       tech: this.tech,
       source: this.name,
@@ -618,28 +636,99 @@ export abstract class QueueBase<
       ...(options.reason === undefined ? {} : { reason: options.reason }),
       ...(policy === undefined ? {} : { policy }),
       own: this._queueOwnHooks,
-    } as const;
+    };
     messagingHookTool.declared(queueHooks, endpoint);
-    const reader = messagingHookTool.observer(queueHooks, endpoint);
-    const processor = await this._queueRun('process', () =>
-      this.work({
-        queue,
-        concurrency,
-        onJob: (job) => {
-          reader();
-          return this._queueHandle(queue, job, options.handler);
-        },
-      }),
-    );
-    this._queueProcessors.add(processor);
+    const observe = messagingHookTool.observer(queueHooks, endpoint);
+    const start = (): Promise<WireProcessor> =>
+      this._queueRun('process', () =>
+        this.work({
+          queue,
+          concurrency,
+          onJob: (job) => {
+            observe();
+            return this._queueHandle(queue, job, options.handler);
+          },
+        }),
+      );
+    // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
+    // queue meanwhile, so none is lost.
+    const reader: QueueReader = { endpoint, start, processor: undefined, isPaused: false };
+    const held = messagingCommandTool.pauseOf('queue', endpoint);
+    if (held === undefined) {
+      reader.processor = await start();
+      this._queueProcessors.add(reader.processor);
+    } else {
+      reader.isPaused = true;
+      this._queueTellPaused(reader, held, true);
+    }
+    this._queueReaders.add(reader);
     return {
       queue,
       stop: async () => {
-        if (this._queueProcessors.delete(processor)) {
+        this._queueReaders.delete(reader);
+        const processor = reader.processor;
+        reader.processor = undefined;
+        if (processor !== undefined && this._queueProcessors.delete(processor)) {
           await processor.stop();
         }
       },
     };
+  }
+
+  /** Stops the workers the command names; their jobs wait in the queue. */
+  private async _queuePauseReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const reader of [...this._queueReaders]) {
+      if (reader.isPaused || !messagingCommandTool.matches(command, reader.endpoint)) {
+        continue;
+      }
+      reader.isPaused = true;
+      const processor = reader.processor;
+      reader.processor = undefined;
+      if (processor !== undefined && this._queueProcessors.delete(processor)) {
+        await processor.stop();
+      }
+      this._queueTellPaused(reader, command, true);
+    }
+  }
+
+  /** Starts again the paused workers the command names, when no other pause holds them. */
+  private async _queueResumeReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const reader of [...this._queueReaders]) {
+      if (
+        !reader.isPaused ||
+        !messagingCommandTool.matches(command, reader.endpoint) ||
+        messagingCommandTool.pauseOf('queue', reader.endpoint) !== undefined
+      ) {
+        continue;
+      }
+      reader.isPaused = false;
+      const processor = await reader.start();
+      // Stopped meanwhile: the worker or the connection was closed while it started.
+      if (!this._queueReaders.has(reader)) {
+        await processor.stop();
+        continue;
+      }
+      reader.processor = processor;
+      this._queueProcessors.add(processor);
+      this._queueTellPaused(reader, command, false);
+    }
+  }
+
+  /** Reports the new state of a worker. */
+  private _queueTellPaused(
+    reader: QueueReader,
+    command: MessagingReaderCommand,
+    isPaused: boolean,
+  ): void {
+    const change = {
+      ...(command.reason === undefined ? {} : { reason: command.reason }),
+      ...(command.by === undefined ? {} : { by: command.by }),
+    };
+    if (isPaused) {
+      messagingHookTool.paused(queueHooks, reader.endpoint, change);
+    } else {
+      messagingHookTool.resumed(queueHooks, reader.endpoint, change);
+    }
   }
 
   /** Asks the server for an answer. */

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DeveloperError,
+  messagingCommandTool,
   messagingHookTool,
   messagingPolicyTool,
   sourceHooks,
@@ -326,5 +327,49 @@ describe('[10.2] endpoints', () => {
     await item.close();
     messagingHookTool.$testReset();
     messagingPolicyTool.$testReset();
+  });
+
+  it('[10.2.4] a command of the hub pauses a worker and a resume starts it again', async () => {
+    messagingHookTool.$testReset();
+    messagingCommandTool.$testReset();
+    const changes: string[] = [];
+    queues.hook({
+      endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),
+      endpointResumed: (e) => void changes.push(`resumed ${e.target} ${e.change?.by ?? ''}`),
+    });
+    const item = QueueMemory.create('pausing').configure({}).attach();
+    await item.connect();
+    const got: number[] = [];
+    let ran!: () => void;
+    const done = new Promise<void>((resolve) => {
+      ran = resolve;
+    });
+    const processor = await item.process({
+      queue: 'emails.send-welcome',
+      handler: (job) => {
+        got.push((job.data as { id: number }).id);
+        ran();
+        return Promise.resolve();
+      },
+    });
+    await item.$leyyo.pauseReaders({ target: 'emails.send-welcome', reason: 'smtp is down' });
+    await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
+    await item.add('emails.send-welcome', { data: { id: 1 } });
+    await settle();
+    expect(got).toEqual([]);
+    await item.$leyyo.resumeReaders({ source: 'another-queue' });
+    await settle();
+    expect(got).toEqual([]);
+    await item.$leyyo.resumeReaders({ source: 'pausing', by: 'ops' });
+    await done;
+    expect(got).toEqual([1]);
+    await settle();
+    expect(changes).toEqual([
+      'paused emails.send-welcome smtp is down',
+      'resumed emails.send-welcome ops',
+    ]);
+    await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
   });
 });

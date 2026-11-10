@@ -4,6 +4,7 @@ import {
   type HookTransport,
   type HookAddOptions,
   testResets,
+  messagingCommandTool,
 } from '@leyyo/core';
 import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
@@ -125,6 +126,17 @@ export class QueuePoolImpl implements QueuePool {
 
 /** The queue connections of the process: `queues.get('main')`. */
 export const queues: QueuePool = new QueuePoolImpl();
+
+// The workers of every connection take the pause and resume of the hub, when MESSAGING_COMMANDS
+// names `queue` (leyyo/common-mono `docs/hooks.md`, section 7.4).
+messagingCommandTool.register('queue', {
+  pause: async (command) => {
+    await Promise.all(queues.list().map((q) => q.$leyyo.pauseReaders(command)));
+  },
+  resume: async (command) => {
+    await Promise.all(queues.list().map((q) => q.$leyyo.resumeReaders(command)));
+  },
+});
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.queue.queues', () => {

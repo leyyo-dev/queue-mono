@@ -189,6 +189,16 @@ await queue.process({
 });
 ```
 
+### Pausing workers
+
+With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
+(`queue.pause-reader`, `queue.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4). A
+command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
+paused worker is stopped, after its running jobs, and starts again on a resume. Its jobs keep
+waiting in the queue meanwhile, so none is lost. A pod takes the pauses that hold when it starts,
+and a worker started later starts paused when one holds. The new state goes up as
+`queue.endpoint-paused` and `queue.endpoint-resumed`, with the command's `reason` and `by`.
+
 ## Tests
 
 `QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`.
