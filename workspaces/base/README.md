@@ -181,6 +181,13 @@ method or by `queue.declare(target)`, and observed at its first `add`. Each is s
 per process and again every 7 days; a job costs one boolean write. A transport sends them on
 `queue.endpoint-declared` and `queue.endpoint-observed`.
 
+`queue.endpoint-stats` (`endpointStats`, section 7.3): every 5 minutes, per queue of a worker and
+of a producer, what happened since the last stats: `done` (jobs completed, or added), `failed`
+(every failed try, or a failed add), `deadLettered` (jobs failed for good: no try left or a failure
+no try fixes), `lastAt`, and for a worker the `lag`, the queue's jobs waiting now (BullMQ's waiting
+and prioritized jobs, pg-boss's `readyCount`, SQS's `ApproximateNumberOfMessages`); nothing when
+nothing happened and nothing waits. A job costs one number write.
+
 ```ts
 await queue.process({
   queue: 'emails.send-welcome',

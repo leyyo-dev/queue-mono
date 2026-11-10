@@ -14,6 +14,7 @@ import {
   ChangeMessageVisibilityCommand,
   CreateQueueCommand,
   DeleteMessageCommand,
+  GetQueueAttributesCommand,
   ListQueuesCommand,
   ReceiveMessageCommand,
   SendMessageBatchCommand,
@@ -210,6 +211,17 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       });
     }
     return ids;
+  }
+
+  /** SQS's approximate number of visible messages of the queue. */
+  protected override async countWaiting(queue: string): Promise<number> {
+    const result = await this._ready().send(
+      new GetQueueAttributesCommand({
+        QueueUrl: await this._url(this._wireName(queue)),
+        AttributeNames: ['ApproximateNumberOfMessages'],
+      }),
+    );
+    return Number(result.Attributes?.ApproximateNumberOfMessages ?? '0');
   }
 
   protected findJob(): Promise<JobInfo | undefined> {
