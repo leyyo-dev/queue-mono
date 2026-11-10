@@ -120,10 +120,6 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     return Promise.resolve(ids);
   }
 
-  protected override countWaiting(queue: string): Promise<number> {
-    return Promise.resolve(this._waiting.get(queue)?.length ?? 0);
-  }
-
   protected findJob(queue: string, id: string): Promise<JobInfo | undefined> {
     const job = this._jobs.get(id);
     if (job?.queue !== queue) {

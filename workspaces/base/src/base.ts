@@ -9,7 +9,6 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
-  type MessagingCounter,
   messagingPolicyTool,
   type MessagingEndpointInput,
   type MessagingPolicy,
@@ -293,15 +292,11 @@ export abstract class QueueBase<
   private readonly _queueLibrary: unknown;
   private _queueResolved: O | undefined;
   private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
-  /** The running workers, with their queue. */
-  private readonly _queueProcessors = new Map<WireProcessor, string>();
+  private readonly _queueProcessors = new Set<WireProcessor>();
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
-  private readonly _queueWriters = new Map<
-    string,
-    { readonly mark: () => void; readonly counter: MessagingCounter }
-  >();
+  private readonly _queueWriters = new Map<string, () => void>();
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -454,7 +449,7 @@ export abstract class QueueBase<
    * at `connect` are told (`closed`), without waiting for them.
    */
   async close(): Promise<void> {
-    const running = [...this._queueProcessors.keys()];
+    const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     await Promise.allSettled(running.map((p) => p.stop()));
     try {
@@ -521,19 +516,9 @@ export abstract class QueueBase<
       return [];
     }
     const jobs = inputs.map((i) => this._queueWire(i));
-    const writer = this._queueWriterOf(queue, messagingPolicyTool.policyOf(target));
-    let ids: string[];
-    try {
-      ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
-    } catch (e) {
-      writer.counter.failed();
-      throw e;
-    }
+    const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
     queueMetrics.added(this.name, queue, ids.length);
-    writer.mark();
-    ids.forEach(() => {
-      writer.counter.done();
-    });
+    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
     return ids;
   }
 
@@ -553,21 +538,14 @@ export abstract class QueueBase<
     );
   }
 
-  /** The marker and the counter of the producer side of a queue, made on its first add. */
-  private _queueWriterOf(
-    queue: string,
-    policy: MessagingPolicy | undefined,
-  ): { readonly mark: () => void; readonly counter: MessagingCounter } {
-    let writer = this._queueWriters.get(queue);
-    if (writer === undefined) {
-      const endpoint = this._queueWriterEndpoint(queue, policy);
-      writer = {
-        mark: messagingHookTool.observer(queueHooks, endpoint),
-        counter: messagingHookTool.counter(queueHooks, endpoint),
-      };
-      this._queueWriters.set(queue, writer);
+  /** The marker of the producer side of a queue, made on its first add. */
+  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): () => void {
+    let marker = this._queueWriters.get(queue);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy));
+      this._queueWriters.set(queue, marker);
     }
-    return writer;
+    return marker;
   }
 
   /** The endpoint of the producer side of a queue. */
@@ -643,20 +621,17 @@ export abstract class QueueBase<
     } as const;
     messagingHookTool.declared(queueHooks, endpoint);
     const reader = messagingHookTool.observer(queueHooks, endpoint);
-    // The stats of the worker (section 7.3); the lag is the queue's waiting jobs, asked every 5
-    // minutes while a worker of the queue runs here, where the driver can count them.
-    const counter = messagingHookTool.counter(queueHooks, endpoint, () => this._queueLag(queue));
     const processor = await this._queueRun('process', () =>
       this.work({
         queue,
         concurrency,
         onJob: (job) => {
           reader();
-          return this._queueHandle(queue, job, options.handler, counter);
+          return this._queueHandle(queue, job, options.handler);
         },
       }),
     );
-    this._queueProcessors.set(processor, queue);
+    this._queueProcessors.add(processor);
     return {
       queue,
       stop: async () => {
@@ -677,20 +652,6 @@ export abstract class QueueBase<
   protected abstract work(options: WireProcessOptions): Promise<WireProcessor>;
   /** Closes the connection; workers are stopped already. */
   protected abstract disconnect(): Promise<void>;
-  /**
-   * The jobs of a queue waiting for a worker now (not delayed), where the system counts them
-   * cheaply; asked every 5 minutes for the endpoint stats. Left out by a driver that cannot.
-   */
-  protected countWaiting?(queue: string): Promise<number>;
-
-  /** The lag of a queue's stats: its waiting jobs while a worker of it runs here. */
-  private async _queueLag(queue: string): Promise<number | undefined> {
-    const isReading = [...this._queueProcessors.values()].includes(queue);
-    if (!isReading || this.countWaiting === undefined) {
-      return undefined;
-    }
-    return this.countWaiting(queue);
-  }
 
   private _queueWire<D>(input: AddInput<D>): WireJob {
     const own = input.headers ?? {};
@@ -771,21 +732,15 @@ export abstract class QueueBase<
     queue: string,
     wire: WireReceived,
     handler: (job: Job<D>) => Promise<void>,
-    counter: MessagingCounter,
   ): Promise<JobOutcome> {
     const startedAt = performance.now();
     const outcome = await this._queueRunJob(queue, wire, handler);
-    const result = this._queueResultOf(outcome, wire);
-    queueMetrics.processed(this.name, queue, result, (performance.now() - startedAt) / 1000);
-    if (result === 'completed') {
-      counter.done();
-    } else {
-      // Every failed try counts; a job without tries left is failed for good.
-      counter.failed();
-      if (result === 'failed') {
-        counter.deadLettered();
-      }
-    }
+    queueMetrics.processed(
+      this.name,
+      queue,
+      this._queueResultOf(outcome, wire),
+      (performance.now() - startedAt) / 1000,
+    );
     return outcome;
   }
 

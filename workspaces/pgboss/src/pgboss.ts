@@ -190,12 +190,6 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     return ids;
   }
 
-  /** The ready jobs of the queue row, which pg-boss's monitor keeps; no count of the jobs. */
-  protected override async countWaiting(queue: string): Promise<number> {
-    const found = await this._ready().getQueue(queue);
-    return found?.readyCount ?? 0;
-  }
-
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
     // pg-boss ids are UUIDs; anything else is a job it never had.
     if (!UUID.test(id)) {

@@ -152,11 +152,6 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
     return added.map((j) => j.id ?? '');
   }
 
-  /** BullMQ keeps waiting jobs in a list and, since every job has a priority, a sorted set. */
-  protected override countWaiting(queue: string): Promise<number> {
-    return this._queue(queue).getJobCountByTypes('waiting', 'prioritized');
-  }
-
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
     const job = await this._queue(queue).getJob(id);
     if (job === undefined) {
