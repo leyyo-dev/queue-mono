@@ -9,6 +9,10 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
+  messagingPolicyTool,
+  type MessagingEndpointInput,
+  type MessagingPolicy,
+  type MessagingTarget,
   sourceSettings,
   type HookSet,
   ValidationError,
@@ -120,7 +124,11 @@ export interface JobInfo {
 
 /** A worker of a queue: the queue and what it does with each job. */
 export interface ProcessOptions<D = unknown> {
-  readonly queue: string;
+  /**
+   * The queue, by name or by its policy (`MessagingPolicy` of `@leyyo/core`); a service outside
+   * a policy's readers is refused.
+   */
+  readonly queue: MessagingTarget;
   /**
    * Runs for each job in an `event` context of its own, with the correlation id of the call that
    * added it. A rejection is a failed try: the job is tried again until its `retries` are used up,
@@ -487,45 +495,73 @@ export abstract class QueueBase<
   }
 
   /**
-   * Adds a job and answers its id.
+   * Adds a job and answers its id. The queue may be given by its policy; a service outside its
+   * writers is warned about once, the job is still added.
    * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.reserved-header`,
    * `leyyo.queue.invalid-options`, `leyyo.queue.no-priority` for a priority on a driver without
    * priorities, `leyyo.queue.no-unique-key` for a key on a driver without unique keys.
    * @throws {QueueUnavailableError} When the server does not take it.
    */
-  async add<D>(queue: string, input: AddInput<D>): Promise<string> {
+  async add<D>(queue: MessagingTarget, input: AddInput<D>): Promise<string> {
     const [id] = await this.addMany(queue, [input]);
     return id ?? '';
   }
 
   /** Adds jobs of one queue together and answers their ids, in the same order. */
-  async addMany<D>(queue: string, inputs: readonly AddInput<D>[]): Promise<string[]> {
+  async addMany<D>(target: MessagingTarget, inputs: readonly AddInput<D>[]): Promise<string[]> {
+    const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
+    messagingPolicyTool.warnUsed('queue', target, 'writer');
     if (inputs.length === 0) {
       return [];
     }
     const jobs = inputs.map((i) => this._queueWire(i));
     const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
     queueMetrics.added(this.name, queue, ids.length);
-    this._queueWriterOf(queue)();
+    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
     return ids;
   }
 
+  /**
+   * Declares that the service adds jobs to the queue, before its first job: the central
+   * application learns of the producer at start (`@Enqueue` does it at bootstrap).
+   * @throws {DeveloperError} `leyyo.queue.invalid-queue`, and `leyyo.core.messaging.not-allowed`
+   * when the service is not among the writers of the queue's policy.
+   */
+  declare(target: MessagingTarget): void {
+    const queue = messagingPolicyTool.nameOf(target);
+    this._queueCheckName(queue);
+    messagingPolicyTool.checkDeclared('queue', target, 'writer');
+    messagingHookTool.declared(
+      queueHooks,
+      this._queueWriterEndpoint(queue, messagingPolicyTool.policyOf(target)),
+    );
+  }
+
   /** The marker of the producer side of a queue, made on its first add. */
-  private _queueWriterOf(queue: string): () => void {
+  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): () => void {
     let marker = this._queueWriters.get(queue);
     if (marker === undefined) {
-      marker = messagingHookTool.observer(queueHooks, {
-        area: 'queue',
-        tech: this.tech,
-        source: this.name,
-        role: 'writer',
-        target: queue,
-        own: this._queueOwnHooks,
-      });
+      marker = messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy));
       this._queueWriters.set(queue, marker);
     }
     return marker;
+  }
+
+  /** The endpoint of the producer side of a queue. */
+  private _queueWriterEndpoint(
+    queue: string,
+    policy: MessagingPolicy | undefined,
+  ): MessagingEndpointInput {
+    return {
+      area: 'queue',
+      tech: this.tech,
+      source: this.name,
+      role: 'writer',
+      target: queue,
+      ...(policy === undefined ? {} : { policy }),
+      own: this._queueOwnHooks,
+    };
   }
 
   /**
@@ -533,7 +569,8 @@ export abstract class QueueBase<
    * after the time the system keeps finished jobs).
    * @throws {DeveloperError} `leyyo.queue.no-job-state` on a driver that cannot tell.
    */
-  async getJob(queue: string, id: string): Promise<JobInfo | undefined> {
+  async getJob(target: MessagingTarget, id: string): Promise<JobInfo | undefined> {
+    const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     if (!this.hasJobState) {
       throw new DeveloperError(
@@ -551,18 +588,23 @@ export abstract class QueueBase<
 
   /**
    * Starts a worker of a queue in this process.
-   * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.invalid-options`.
+   * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.invalid-options`, and
+   * `leyyo.core.messaging.not-allowed` when the service is not among the readers of the queue's
+   * policy.
    * @throws {QueueUnavailableError} When the server does not take it.
    */
   async process<D>(options: ProcessOptions<D>): Promise<Processor> {
-    this._queueCheckName(options.queue);
+    const queue = messagingPolicyTool.nameOf(options.queue);
+    const policy = messagingPolicyTool.policyOf(options.queue);
+    this._queueCheckName(queue);
+    messagingPolicyTool.checkDeclared('queue', options.queue, 'reader');
     const concurrency = options.concurrency ?? 1;
     if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
       throw new DeveloperError('leyyo.queue.invalid-options', 'concurrency is a positive integer', {
         option: 'concurrency',
         value: concurrency,
         hint: 'concurrency is how many jobs of the queue this process runs at the same time; at least 1.',
-        fix: `Pass a positive integer: process({ queue: '${options.queue}', concurrency: 5, handler }), or leave it out for 1.`,
+        fix: `Pass a positive integer: process({ queue: '${queue}', concurrency: 5, handler }), or leave it out for 1.`,
       });
     }
     // The worker is reported to the hooks as a reader of its queue (`docs/hooks.md` of
@@ -572,25 +614,26 @@ export abstract class QueueBase<
       tech: this.tech,
       source: this.name,
       role: 'reader',
-      target: options.queue,
+      target: queue,
       ...(options.reason === undefined ? {} : { reason: options.reason }),
+      ...(policy === undefined ? {} : { policy }),
       own: this._queueOwnHooks,
     } as const;
     messagingHookTool.declared(queueHooks, endpoint);
     const reader = messagingHookTool.observer(queueHooks, endpoint);
     const processor = await this._queueRun('process', () =>
       this.work({
-        queue: options.queue,
+        queue,
         concurrency,
         onJob: (job) => {
           reader();
-          return this._queueHandle(options.queue, job, options.handler);
+          return this._queueHandle(queue, job, options.handler);
         },
       }),
     );
     this._queueProcessors.add(processor);
     return {
-      queue: options.queue,
+      queue,
       stop: async () => {
         if (this._queueProcessors.delete(processor)) {
           await processor.stop();

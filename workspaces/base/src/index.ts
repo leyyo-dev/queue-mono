@@ -3,9 +3,11 @@ import './literals.ts';
 
 export {
   Dispatcher,
+  dispatchers,
   Enqueue,
   enqueued,
   type DispatcherOptions,
+  type DispatcherPool,
   type DispatchOptions,
   type EnqueueSpec,
 } from './dispatcher.ts';

@@ -4,12 +4,14 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  messagingPolicyTool,
   registry,
   stereotypes,
   token,
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  type MessagingTarget,
   testResets,
 } from '@leyyo/core';
 import type { Job, Processor } from './base.ts';
@@ -23,7 +25,8 @@ export interface WorkerOptions {
 
 /** Options of `@OnJob`. */
 export interface OnJobSpec {
-  readonly queue: string;
+  /** The queue, by name or by its policy. */
+  readonly queue: MessagingTarget;
   /** How many jobs of the queue this process runs at once; 1 by default. */
   readonly concurrency?: number;
 }
@@ -67,7 +70,7 @@ const onJobDef = builtin('leyyo.queue.OnJob', () =>
             option: 'concurrency',
             value: concurrency,
             hint: 'concurrency is how many jobs of the queue one process runs at the same time; at least 1.',
-            fix: `Give a positive integer: @OnJob('${queue}', { concurrency: 5 }), or leave it out for 1.`,
+            fix: `Give a positive integer: @OnJob('${messagingPolicyTool.nameOf(queue)}', { concurrency: 5 }), or leave it out for 1.`,
           },
         );
       }
@@ -92,9 +95,12 @@ export const Worker = workerDef.factory((options?: WorkerOptions) => workerDef.d
 /**
  * A method of a `@Worker` that runs the jobs of a queue. The data goes through `@Input` first;
  * data that does not pass it fails the job at once, without retries.
+ * The queue may be given by its policy (`MessagingPolicy` of `@leyyo/core`):
+ * `@OnJob(SendWelcome)`; a service outside its readers is refused at bootstrap.
  */
-export const OnJob = onJobDef.factory((queue: string, options: { concurrency?: number } = {}) =>
-  onJobDef.decorate({ ...options, queue }),
+export const OnJob = onJobDef.factory(
+  (queue: MessagingTarget, options: { concurrency?: number } = {}) =>
+    onJobDef.decorate({ ...options, queue }),
 );
 
 /** Options of `workers.mount`. */
@@ -159,18 +165,19 @@ class WorkerPoolImpl implements WorkerPool {
     for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
       const member = entry.member ?? '';
       const spec = entry.options as OnJobSpec;
-      const key = `${queue.name}/${spec.queue}`;
+      const name = messagingPolicyTool.nameOf(spec.queue);
+      const key = `${queue.name}/${name}`;
       const target = `${cls.name}.${member}`;
       const other = this._owners.get(key);
       if (other !== undefined) {
         throw new DeveloperError(
           'leyyo.queue.duplicate-queue',
-          `${spec.queue} is run by both ${other} and ${target}`,
+          `${name} is run by both ${other} and ${target}`,
           {
-            queue: spec.queue,
+            queue: name,
             targets: [other, target],
             hint: 'A queue has one worker method per connection in a process, so every job reaches one handler.',
-            fix: `Keep one @OnJob('${spec.queue}') method, or move the other to another queue or to another connection (@Worker({ connection: 'other' })).`,
+            fix: `Keep one @OnJob('${name}') method, or move the other to another queue or to another connection (@Worker({ connection: 'other' })).`,
           },
         );
       }

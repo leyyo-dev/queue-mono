@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { messagingHookTool, sourceHooks, type HookTransport } from '@leyyo/core';
+import {
+  DeveloperError,
+  messagingHookTool,
+  messagingPolicyTool,
+  sourceHooks,
+  systemInfo,
+  type HookTransport,
+  type MessagingPolicy,
+} from '@leyyo/core';
 import { queues, type QueueHook, type SourceClosed, type SourceOpened } from '@leyyo/queue';
 import { QueueSetup } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
@@ -18,6 +26,16 @@ class SharingQueue extends QueueMemory {
     this.markShared('cache', 'jobs');
     return super.open();
   }
+}
+
+/** The code of the developer error a call fails with. */
+async function codeOf(call: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    await call();
+  } catch (e) {
+    return e instanceof DeveloperError ? e.code : undefined;
+  }
+  return undefined;
 }
 
 /** Waits until the hooks' calls, which are not awaited, ran. */
@@ -266,5 +284,47 @@ describe('[10.2] endpoints', () => {
     await processor.stop();
     await item.close();
     messagingHookTool.$testReset();
+  });
+
+  it('[10.2.2] a queue given by its policy: workers and declared producers outside it are refused, the endpoints carry it', async () => {
+    messagingHookTool.$testReset();
+    const declared: object[] = [];
+    queues.hook({ endpointDeclared: (e) => void declared.push(e) });
+    const self = systemInfo.serviceName ?? 'unknown';
+    const closed: MessagingPolicy = {
+      target: 'emails.send-welcome',
+      owner: 'mail-service',
+      access: { readers: ['mail-service'], writers: [] },
+    };
+    const mine: MessagingPolicy = {
+      target: 'reports.build-daily',
+      owner: self,
+      category: 'report',
+    };
+    const item = QueueMemory.create('policies').configure({}).attach();
+    await item.connect();
+    expect(
+      await codeOf(() => item.process({ queue: closed, handler: () => Promise.resolve() })),
+    ).toBe('leyyo.core.messaging.not-allowed');
+    expect(
+      await codeOf(() => {
+        item.declare(closed);
+        return Promise.resolve();
+      }),
+    ).toBe('leyyo.core.messaging.not-allowed');
+    item.declare(mine);
+    const processor = await item.process({ queue: mine, handler: () => Promise.resolve() });
+    expect(processor.queue).toBe('reports.build-daily');
+    const id = await item.add(closed, { data: { id: 1 } });
+    expect((await item.getJob(closed, id))?.queue).toBe('emails.send-welcome');
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({ role: 'writer', target: 'reports.build-daily', policy: mine }),
+      expect.objectContaining({ role: 'reader', target: 'reports.build-daily', policy: mine }),
+    ]);
+    await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
+    messagingPolicyTool.$testReset();
   });
 });

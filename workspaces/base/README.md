@@ -99,6 +99,29 @@ export class MailDispatcher {
 - Data that does not pass `@Input` is not added by a dispatcher, and fails a job at once in a
   worker. A queue has one worker method per process.
 
+### Queue policies
+
+A queue may be given by its policy (`MessagingPolicy` of `@leyyo/core`, section 7.2 of
+`docs/hooks.md` of leyyo/common-mono) wherever it is given by its name: `process`, `add`,
+`addMany`, `getJob`, `declare`, `@OnJob`, `@Enqueue`. The owner keeps it in its types package:
+
+```ts
+export const SendWelcome = {
+  target: 'emails.send-welcome',
+  owner: 'mail-service',
+  access: { writers: ['user-service'], readers: ['mail-service'] },
+  category: 'mail',
+} as const satisfies MessagingPolicy;
+
+@OnJob(SendWelcome)
+```
+
+- A worker, or a declared producer, outside the policy fails with the developer error
+  `leyyo.core.messaging.not-allowed`; a job added outside it is still added, with one warning.
+- A producer is declared at bootstrap for every `@Enqueue` method (`dispatchers.declare()`, called
+  by `QueueHost`), or by `queue.declare(target)`.
+- The endpoint records carry the policy, and `isOutsidePolicy` when the service is outside it.
+
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `QueueHost` gives every connection a
@@ -153,7 +176,8 @@ leyyo/common-mono.
 `QueueHook` is a `MessagingHook`, so the hooks also hear of the endpoints of a connection (section
 7 of `docs/hooks.md`): a worker is a `reader` of its queue, declared when it starts
 (`endpointDeclared`, with the `reason` of `process(...)` when it has one) and observed at its first
-job (`endpointObserved`); a producer is a `writer`, observed at its first `add`. Each is sent once
+job (`endpointObserved`); a producer is a `writer`, declared at bootstrap for every `@Enqueue`
+method or by `queue.declare(target)`, and observed at its first `add`. Each is sent once
 per process and again every 7 days; a job costs one boolean write. A transport sends them on
 `queue.endpoint-declared` and `queue.endpoint-observed`.
 
@@ -193,7 +217,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.ambiguous-share`      | Several connections have the parameters of this queue connection |
 | `leyyo.queue.attached`             | This queue setup is already attached; create a new one           |
 | `leyyo.queue.duplicate-name`       | A queue connection of this name is already attached              |
-| `leyyo.queue.duplicate-queue`      | ${spec.queue} is run by both ${other} and ${target}              |
+| `leyyo.queue.duplicate-queue`      | ${name} is run by both ${other} and ${target}                    |
 | `leyyo.queue.invalid-data-version` | A data version is a positive integer                             |
 | `leyyo.queue.invalid-name`         | A queue connection name is kebab-case                            |
 | `leyyo.queue.invalid-options`      | concurrency is a positive integer                                |

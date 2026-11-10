@@ -1,4 +1,5 @@
 import { Injectable, OnBootstrap, OnShutdown, packageGuard } from '@leyyo/core';
+import { dispatchers } from './dispatcher.ts';
 import { queueMetrics } from './metrics.ts';
 import { queues, type QueuePoolImpl } from './pool.ts';
 import { workers } from './worker.ts';
@@ -17,8 +18,8 @@ const checked = new Set<string>();
 @Injectable()
 export class QueueHost {
   /**
-   * Opens every attached connection, registers their health checks, then starts the
-   * workers.
+   * Opens every attached connection, registers their health checks, declares the dispatchers,
+   * then starts the workers.
    * @throws {DeveloperError} the checks of `workers.mount`.
    */
   @OnBootstrap()
@@ -26,6 +27,7 @@ export class QueueHost {
     queuePool.verify();
     await Promise.all(queuePool.list().map((c) => c.connect()));
     await this._attachInfra();
+    dispatchers.declare();
     await workers.mount();
   }
 

@@ -3,11 +3,13 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  messagingPolicyTool,
   parseInput,
   registry,
   stereotypes,
   type AnyClass,
   type IoOptions,
+  type MessagingTarget,
   type UniversalDecorator,
 } from '@leyyo/core';
 import type { AddInput } from './base.ts';
@@ -21,7 +23,8 @@ export interface DispatcherOptions {
 
 /** Options of `@Enqueue`. */
 export interface EnqueueSpec {
-  readonly queue: string;
+  /** The queue, by name or by its policy. */
+  readonly queue: MessagingTarget;
   /** The version of the payload's shape; 1 by default. */
   readonly dataVersion?: number;
 }
@@ -64,7 +67,7 @@ const enqueueDef = builtin('leyyo.queue.Enqueue', () =>
           {
             dataVersion,
             hint: 'The data version tells workers the shape of a job; it starts at 1 and grows with a breaking change.',
-            fix: `Give a positive integer: @Enqueue('${queue}', { dataVersion: 2 }), or leave it out for 1.`,
+            fix: `Give a positive integer: @Enqueue('${messagingPolicyTool.nameOf(queue)}', { dataVersion: 2 }), or leave it out for 1.`,
           },
         );
       }
@@ -99,11 +102,40 @@ export const Dispatcher = dispatcherDef.factory(
 /**
  * A method of a `@Dispatcher` that adds its first argument as a job of the queue and answers the
  * job's id; the second argument takes the delay, priority, retries and headers
- * (`DispatchOptions`). Its body is replaced; write `return enqueued(data, options)`.
+ * (`DispatchOptions`). Its body is replaced; write `return enqueued(data, options)`. The queue
+ * may be given by its policy (`@Enqueue(SendWelcome)`); the producer is declared at bootstrap, and
+ * a service outside the policy's writers is refused then.
  */
-export const Enqueue = enqueueDef.factory((queue: string, options: { dataVersion?: number } = {}) =>
-  enqueueDef.decorate({ ...options, queue }),
+export const Enqueue = enqueueDef.factory(
+  (queue: MessagingTarget, options: { dataVersion?: number } = {}) =>
+    enqueueDef.decorate({ ...options, queue }),
 );
+
+/** The dispatchers of the process. */
+export interface DispatcherPool {
+  /**
+   * Declares the queue of every `@Enqueue` method to its connection, so the central application
+   * learns of the producers at start. `QueueHost` calls it at bootstrap, after the connections
+   * open.
+   * @throws {DeveloperError} `leyyo.queue.not-found`, `leyyo.core.messaging.not-allowed`.
+   */
+  declare(): void;
+}
+
+class DispatcherPoolImpl implements DispatcherPool {
+  declare(): void {
+    for (const cls of registry.classesBy(dispatcherDef)) {
+      const [host] = registry.decoratorsOf(cls, { def: dispatcherDef });
+      const queue = queues.get((host?.options as DispatcherOptions | undefined)?.connection);
+      for (const entry of registry.decoratorsOf(cls, { def: enqueueDef })) {
+        queue.declare((entry.options as EnqueueSpec).queue);
+      }
+    }
+  }
+}
+
+/** The dispatchers of the process. */
+export const dispatchers: DispatcherPool = new DispatcherPoolImpl();
 
 /**
  * The body of an `@Enqueue` method, replaced by `@Dispatcher`; it takes the method's arguments, so
