@@ -122,6 +122,22 @@ export const SendWelcome = {
   by `QueueHost`), or by `queue.declare(target)`.
 - The endpoint records carry the policy, and `isOutsidePolicy` when the service is outside it.
 
+## Optional connections
+
+Every connection is required: one that cannot open at bootstrap stops the start. A connection
+the application can run without says so where it is defined:
+
+```ts
+QueueBullmq.create('reports').configure(QUEUE_BULLMQ_CONFIG).optional();
+```
+
+When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
+in the background; its calls (`add`, `addMany`, `getJob`, ...) fail at once with
+`QueueUnavailableError` until it is back, logged once too. A call that fails with
+`QueueUnavailableError` marks it down the same way. Its workers do not stop the start: they start
+once the connection is back. Its health check shows `required: false`, and `usedBy` lists its
+`@Worker` and `@Dispatcher` classes.
+
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `QueueHost` gives every connection a

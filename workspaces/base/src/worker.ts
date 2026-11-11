@@ -1,9 +1,11 @@
 import {
   builtin,
   compileHandler,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
+  logger,
   messagingPolicyTool,
   registry,
   stereotypes,
@@ -14,8 +16,18 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { Job, Processor } from './base.ts';
+import type { Job, ProcessOptions, Processor } from './base.ts';
+import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queues } from './pool.ts';
+
+const log = logger.named('leyyo.queue.workers');
+
+/** A worker method of an optional connection that is down, started once the connection is back. */
+interface WaitingWorker {
+  readonly target: string;
+  readonly connection: string;
+  readonly options: ProcessOptions;
+}
 
 /** Options of `@Worker`; they hold for every queue of the class. */
 export interface WorkerOptions {
@@ -117,11 +129,17 @@ export interface WorkerPool {
    * `process` and of `compileHandler`.
    */
   mount(options?: WorkerMountOptions): Promise<void>;
+  /**
+   * Starts the workers of an optional connection that was down when they were mounted;
+   * `QueueHost` calls it once the connection is back. A worker whose connection is still down
+   * keeps waiting.
+   */
+  mountWaiting(connection: string): Promise<void>;
   /** Stops every worker; `QueueHost` calls it at shutdown, before the connections close. */
   stop(): Promise<void>;
   /** The running workers, one per `@OnJob` method. */
   list(): Processor[];
-  /** Only for tests: forgets the workers without stopping them. */
+  /** Only for tests: forgets the workers and the waiting ones without stopping them. */
   $testReset(): void;
 }
 
@@ -129,6 +147,7 @@ class WorkerPoolImpl implements WorkerPool {
   private readonly _processors: Processor[] = [];
   // `<connection>/<queue>` → `<class>.<method>`, so a queue has one worker method per process.
   private readonly _owners = new Map<string, string>();
+  private readonly _waiting: WaitingWorker[] = [];
 
   async mount(options: WorkerMountOptions = {}): Promise<void> {
     const { workers = registry.classesBy(workerDef), ...compile } = options;
@@ -142,7 +161,25 @@ class WorkerPoolImpl implements WorkerPool {
     }
   }
 
+  async mountWaiting(connection: string): Promise<void> {
+    for (const entry of this._waiting.filter((w) => w.connection === connection)) {
+      try {
+        const processor = await queues.get(connection).process(entry.options);
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        this._processors.push(processor);
+      } catch (e) {
+        if (this._isDown(connection, e)) {
+          // Down again: the connection is tried again in the background and comes back here.
+          return;
+        }
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        log.error('a worker could not start', e, { connection, worker: entry.target });
+      }
+    }
+  }
+
   async stop(): Promise<void> {
+    this._waiting.length = 0;
     const running = this._processors.splice(0);
     this._owners.clear();
     await Promise.allSettled(running.map((p) => p.stop()));
@@ -155,13 +192,23 @@ class WorkerPoolImpl implements WorkerPool {
   $testReset(): void {
     this._processors.length = 0;
     this._owners.clear();
+    this._waiting.length = 0;
+  }
+
+  /** Whether the error is of an optional connection that is down; its workers wait for it then. */
+  private _isDown(connection: string, e: unknown): boolean {
+    const state = connections.find('queue', connection);
+    return e instanceof QueueUnavailableError && state !== undefined && !state.isRequired;
   }
 
   private async _start(cls: AnyClass, compile: CompileOptions): Promise<void> {
     const [host] = registry.decoratorsOf(cls, { def: workerDef });
     const options = (host?.options as WorkerOptions | undefined) ?? {};
     const queue = queues.get(options.connection);
-    const methods: { plan: HandlerPlan; spec: OnJobSpec }[] = [];
+    // The class runs the jobs of the connection (`usedBy` of /infra/ready).
+    const connection = connections.find('queue', queue.name);
+    connection?.use(cls.name);
+    const methods: { plan: HandlerPlan; spec: OnJobSpec; target: string }[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
       const member = entry.member ?? '';
       const spec = entry.options as OnJobSpec;
@@ -182,16 +229,35 @@ class WorkerPoolImpl implements WorkerPool {
         );
       }
       this._owners.set(key, target);
-      methods.push({ plan: compileHandler(cls, member, { ...compile, joinScope: true }), spec });
+      methods.push({
+        plan: compileHandler(cls, member, { ...compile, joinScope: true }),
+        spec,
+        target,
+      });
     }
-    for (const { plan, spec } of methods) {
-      this._processors.push(
-        await queue.process({
+    for (const { plan, spec, target } of methods) {
+      const entry: WaitingWorker = {
+        target,
+        connection: queue.name,
+        options: {
           queue: spec.queue,
           handler: (job) => this._handle(plan, job),
           ...(spec.concurrency === undefined ? {} : { concurrency: spec.concurrency }),
-        }),
-      );
+        },
+      };
+      // An optional connection that is down: the worker starts once it is back.
+      if (connection !== undefined && !connection.isRequired && !connection.isUp) {
+        this._waiting.push(entry);
+        continue;
+      }
+      try {
+        this._processors.push(await queue.process(entry.options));
+      } catch (e) {
+        if (!this._isDown(queue.name, e)) {
+          throw e;
+        }
+        this._waiting.push(entry);
+      }
     }
   }
 

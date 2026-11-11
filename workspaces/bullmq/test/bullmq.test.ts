@@ -1,5 +1,6 @@
 import { describe } from 'vitest';
 import { queueSuite } from '@leyyo/queue/testing';
+import { Redis } from '@leyyo/cache-ioredis';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Runs against a real server when QUEUE_BULLMQ_URL is set (`redis://:password@host:6379/0`);
@@ -14,7 +15,12 @@ describe.skipIf(url === undefined)('[2] bullmq', () => {
         .configure({ url: url ?? '', keyPrefix: prefix })
         .attach();
       await queue.connect();
-      const redis = queue.native.duplicate({ lazyConnect: false, enableOfflineQueue: true });
+      // A plain URL makes a single Redis connection, not a cluster.
+      const native = queue.native;
+      if (!(native instanceof Redis)) {
+        throw new Error('a single Redis connection is expected');
+      }
+      const redis = native.duplicate({ lazyConnect: false, enableOfflineQueue: true });
       return {
         queue,
         dispose: async () => {

@@ -1,5 +1,6 @@
 import {
   attachGuard,
+  connections,
   DeveloperError,
   sourceSettings,
   type ConfigClass,
@@ -37,8 +38,8 @@ export interface QueueSetupLeyyo<D extends QueueBase> {
 }
 
 /**
- * The setup of a queue connection: `.configure(...)` (required), `.native(...)` and `.hook(...)`
- * (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a setup is
+ * The setup of a queue connection: `.configure(...)` (required), `.native(...)`, `.optional()`
+ * and `.hook(...)` (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a setup is
  * attached once, and one left without `.attach()` is attached at the start. `L` is the type of the library's own
  * options.
  */
@@ -50,6 +51,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   private _native: { readonly value: L } | undefined;
   private _hooks: HookSet<QueueHook> | undefined;
   private _isUsed = false;
+  private _isOptional = false;
   private _leyyo: QueueSetupLeyyo<D> | undefined;
 
   /**
@@ -96,6 +98,21 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._assertOpen();
     this._assertOnce(this._native, 'native');
     this._native = { value: options };
+    return this;
+  }
+
+  /**
+   * Makes the connection optional: the application starts without it. When it cannot open, it is
+   * logged once as down and tried again in the background; its calls fail at once with
+   * `QueueUnavailableError` until it is back, and its workers start once it is back. Every
+   * connection is required otherwise.
+   * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
+   */
+  optional(): this {
+    this._assertOpen();
+    this._assertOnce(this._isOptional ? true : undefined, 'optional');
+    this._isOptional = true;
+    connections.markOptional('queue', this._name);
     return this;
   }
 

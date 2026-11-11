@@ -1,6 +1,6 @@
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
-import { CacheIoredis, type Redis, type RedisOptions } from '@leyyo/cache-ioredis';
+import { CacheIoredis, Redis, type RedisOptions } from '@leyyo/cache-ioredis';
 import {
   MAX_PRIORITY,
   QueueBase,
@@ -34,10 +34,13 @@ export class QueueBullmqSetup extends QueueSetup<
   QueueBullmqNative
 > {}
 
+/** The ioredis client of the connection: a `Cluster` when the cache connection is a Redis Cluster. */
+type RedisClient = CacheIoredis['native'];
+
 /** A running worker with the Redis connection made for it. */
 interface Running {
   readonly worker: BullWorker;
-  readonly client: Redis;
+  readonly client: RedisClient;
 }
 
 const log = logger.named('leyyo.queue.bullmq');
@@ -64,7 +67,7 @@ const STATES: Readonly<Record<string, JobState>> = {
  * BullMQ copies it once more for its blocking reads. Retries, delays and priorities are BullMQ's;
  * a job that fails for good stays in its failed set.
  */
-export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
+export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private readonly _library: QueueBullmqNative | undefined;
   private _connection: CacheIoredis | undefined;
   private _isOwned = false;
@@ -93,7 +96,7 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
    * The ioredis client of the Redis connection.
    * @throws {DeveloperError} `leyyo.queue.not-open` before `connect`.
    */
-  get native(): Redis {
+  get native(): RedisClient {
     return this._ready().native;
   }
 
@@ -173,10 +176,15 @@ export class QueueBullmq extends QueueBase<Redis, QueueBullmqOptions> {
   }
 
   protected work(options: WireProcessOptions): Promise<WireProcessor> {
-    const client = this._ready().native.duplicate({
-      maxRetriesPerRequest: null,
-      enableOfflineQueue: true,
-    });
+    const native = this._ready().native;
+    // A worker blocks its connection, so it gets one of its own; BullMQ needs no retry limit.
+    const client: RedisClient =
+      native instanceof Redis
+        ? native.duplicate({ maxRetriesPerRequest: null, enableOfflineQueue: true })
+        : native.duplicate(undefined, {
+            enableOfflineQueue: true,
+            redisOptions: { maxRetriesPerRequest: null },
+          });
     const worker = new BullWorker<{ h: Record<string, string>; v: string }>(
       options.queue,
       async (job) => {

@@ -1,5 +1,6 @@
 import {
   builtin,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -127,6 +128,8 @@ class DispatcherPoolImpl implements DispatcherPool {
     for (const cls of registry.classesBy(dispatcherDef)) {
       const [host] = registry.decoratorsOf(cls, { def: dispatcherDef });
       const queue = queues.get((host?.options as DispatcherOptions | undefined)?.connection);
+      // The class adds jobs to the connection (`usedBy` of /infra/ready).
+      connections.find('queue', queue.name)?.use(cls.name);
       for (const entry of registry.decoratorsOf(cls, { def: enqueueDef })) {
         queue.declare((entry.options as EnqueueSpec).queue);
       }

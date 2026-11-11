@@ -1,11 +1,44 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { config } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { config, connections } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
-import { QueueHost, queues } from '@leyyo/queue';
-import { QueueMemory } from '@leyyo/queue/testing';
+import {
+  Dispatcher,
+  Enqueue,
+  enqueued,
+  OnJob,
+  QueueHost,
+  queues,
+  QueueSetup,
+  QueueUnavailableError,
+  Worker,
+  workers,
+} from '@leyyo/queue';
+import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
-afterEach(() => {
+/** A memory queue whose open fails while `failOpen` is set. */
+class FlakyQueue extends QueueMemory {
+  failOpen: Error | undefined;
+
+  /** The setup of a flaky queue. */
+  static flaky(name: string): QueueSetup<FlakyQueue, QueueMemoryOptions> {
+    return new QueueSetup<FlakyQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new FlakyQueue(n, settings),
+      undefined,
+    );
+  }
+
+  protected override open(): Promise<void> {
+    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await workers.stop();
+  connections.$testReset();
+  workers.$testReset();
   queues.$testReset();
   health.$testReset();
   config.$testReset();
@@ -20,6 +53,57 @@ describe('[8.1] health checks', () => {
     const report = await health.check();
     expect(report.components['queue-main']).toMatchObject({ status: 'UP', critical: false });
     await main.close();
+    await host.close();
+  });
+
+  it('[8.1.2] a required connection that cannot open stops the start', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const main = FlakyQueue.flaky('main').configure({}).attach();
+    main.failOpen = new QueueUnavailableError({ queue: 'main', op: 'connect' });
+    await expect(new QueueHost().connect()).rejects.toBeInstanceOf(QueueUnavailableError);
+  });
+
+  // Last: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
+  it('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and starts its workers', async () => {
+    vi.useFakeTimers();
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const got: unknown[] = [];
+    @Worker({ connection: 'jobs' })
+    class ReportWorker {
+      @OnJob('reports.build-report')
+      build(data: unknown): Promise<void> {
+        got.push(data);
+        return Promise.resolve();
+      }
+    }
+    @Dispatcher({ connection: 'jobs' })
+    class ReportDispatcher {
+      @Enqueue('reports.build-report')
+      build(data: unknown): Promise<string> {
+        return enqueued(data);
+      }
+    }
+    const jobs = FlakyQueue.flaky('jobs').configure({}).optional().attach();
+    jobs.failOpen = new QueueUnavailableError({ queue: 'jobs', op: 'connect' });
+    const host = new QueueHost();
+    await host.connect();
+    expect(workers.list()).toHaveLength(0);
+    expect((await health.check()).components['queue-jobs']).toMatchObject({
+      status: 'DOWN',
+      critical: false,
+      required: false,
+      usedBy: [ReportDispatcher.name, ReportWorker.name],
+    });
+    await expect(jobs.add('reports.build-report', { data: 1 })).rejects.toBeInstanceOf(
+      QueueUnavailableError,
+    );
+    jobs.failOpen = undefined;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connections.find('queue', 'jobs')?.isUp).toBe(true);
+    expect(workers.list()).toHaveLength(1);
+    await jobs.add('reports.build-report', { data: 2 });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(got).toEqual([2]);
     await host.close();
   });
 });

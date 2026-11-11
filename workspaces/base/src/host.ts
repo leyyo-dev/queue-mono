@@ -1,4 +1,13 @@
-import { Injectable, OnBootstrap, OnShutdown, packageGuard } from '@leyyo/core';
+import {
+  connections,
+  Injectable,
+  type Connection,
+  OnBootstrap,
+  OnShutdown,
+  packageGuard,
+} from '@leyyo/core';
+import type { QueueBase } from './base.ts';
+import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { dispatchers } from './dispatcher.ts';
 import { queueMetrics } from './metrics.ts';
 import { queues, type QueuePoolImpl } from './pool.ts';
@@ -19,13 +28,24 @@ const checked = new Set<string>();
 export class QueueHost {
   /**
    * Opens every attached connection, registers their health checks, declares the dispatchers,
-   * then starts the workers.
+   * then starts the workers. A required connection that fails stops the start; an optional one
+   * (`.optional()`) is tried again in the background, and its workers start once it is back.
    * @throws {DeveloperError} the checks of `workers.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
     queuePool.verify();
-    await Promise.all(queuePool.list().map((c) => c.connect()));
+    await Promise.all(
+      queuePool.list().map((q) =>
+        connections.open({
+          area: 'queue',
+          name: q.name,
+          open: () => q.connect(),
+          probe: () => this._probe(q),
+          unavailable: () => new QueueUnavailableError({ queue: q.name, op: 'down' }),
+        }),
+      ),
+    );
     await this._attachInfra();
     dispatchers.declare();
     await workers.mount();
@@ -34,6 +54,7 @@ export class QueueHost {
   /** Stops the workers, then closes every connection; one that fails to close keeps no other open. */
   @OnShutdown()
   async close(): Promise<void> {
+    connections.stop('queue');
     await workers.stop();
     await Promise.allSettled(queuePool.list().map((c) => c.close()));
   }
@@ -52,9 +73,31 @@ export class QueueHost {
     for (const connection of queuePool.list()) {
       const name = `queue-${connection.name}`;
       if (!checked.has(name)) {
-        infra.health.register({ name, critical: false, check: () => connection.ping() });
+        infra.health.register({
+          name,
+          critical: false,
+          ...this._connectionOf(connection.name),
+          check: () => connection.ping(),
+        });
         checked.add(name);
       }
     }
+  }
+
+  /**
+   * Tells whether a connection known to be down is back; once it is, the workers that waited for
+   * it start.
+   */
+  private async _probe(queue: QueueBase): Promise<void> {
+    await (queue.isConnected ? queue.ping() : queue.connect());
+    // Up before the workers start, or their calls would fail at once again.
+    connections.find('queue', queue.name)?.report();
+    await workers.mountWaiting(queue.name);
+  }
+
+  /** The state of a connection for its health check, once it was opened. */
+  private _connectionOf(name: string): { connection?: Connection } {
+    const connection = connections.find('queue', name);
+    return connection === undefined ? {} : { connection };
   }
 }
