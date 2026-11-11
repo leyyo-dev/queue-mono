@@ -127,7 +127,7 @@ export class QueuePoolImpl implements QueuePool {
 /** The queue connections of the process: `queues.get('main')`. */
 export const queues: QueuePool = new QueuePoolImpl();
 
-// The workers of every connection take the pause and resume of the hub, when MESSAGING_COMMANDS
+// The workers of every connection take the pause and resume of the hub, when HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`)
 // names `queue` (leyyo/common-mono `docs/hooks.md`, section 7.4).
 messagingCommandTool.register('queue', {
   pause: async (command) => {
