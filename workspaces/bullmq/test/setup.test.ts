@@ -72,4 +72,38 @@ describe('[3.2] sharing (dsr.5.5)', () => {
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
     await expect(bull.connect()).rejects.toBeDefined();
   });
+
+  it('[3.2.4] a shared connection behind a proxy stops the start', async () => {
+    const root = CacheIoredis.create('twem').configure({ url: NOWHERE }).proxy().attach();
+    const opened = vi.spyOn(root, 'connect').mockResolvedValue();
+    const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
+    const error = await bull.connect().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({
+      code: 'leyyo.queue.bullmq.proxy',
+      params: expect.objectContaining({ connection: 'twem' }) as unknown,
+    });
+    expect((error as DeveloperError).params).toHaveProperty('hint');
+    expect((error as DeveloperError).params).toHaveProperty('fix');
+    // Refused before anything opens.
+    expect(opened).not.toHaveBeenCalled();
+    expect(bull.isConnected).toBe(false);
+  });
+});
+
+describe('[3.3] queue names (hash tags)', () => {
+  it('[3.3.1] a queue name with braces is refused before anything is sent', async () => {
+    const bull = QueueBullmq.create('braces').configure({ url: NOWHERE }).attach();
+    for (const queue of ['{orders}.send', 'orders.{send}', 'orders.send}']) {
+      await expect(bull.add(queue, { data: 1 })).rejects.toMatchObject({
+        code: 'leyyo.queue.invalid-queue',
+      });
+      await expect(bull.process({ queue, handler: () => Promise.resolve() })).rejects.toMatchObject(
+        { code: 'leyyo.queue.invalid-queue' },
+      );
+    }
+    expect(bull.isConnected).toBe(false);
+  });
 });

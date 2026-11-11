@@ -56,6 +56,22 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
 - A job that fails for good stays in BullMQ's failed set; progress is kept (`hasProgress`).
 - `bullmq` is re-exported for what Leyyo does not offer: `import { bullmq } from '@leyyo/queue-bullmq'`.
 
+## Redis Cluster
+
+The driver gives BullMQ every queue name hash-tagged: `orders.send` is `{orders.send}` to BullMQ,
+so its keys are `bull:{orders.send}:wait`, `bull:{orders.send}:1`, ... All keys of a queue are in
+one hash slot, as BullMQ's Lua scripts need, and each queue in a slot of its own, so the queues
+spread over the shards. Errors, logs, metrics, hooks and jobs keep the plain name.
+
+- It works the same on a single server, Sentinel and a Redis Cluster, so moving to a cluster
+  needs no migration. On a cluster the queue shares a `CacheIoredis` set up with `.cluster()`
+  (same `url` and `prefix`); a connection the queue opens itself is a single server.
+- A queue name with `{` or `}` is refused (`leyyo.queue.invalid-queue`).
+- A proxy (Twemproxy, `.proxy()`) is not supported: BullMQ needs `MULTI` and Lua scripts over
+  several keys. Sharing a connection set up with `.proxy()` fails at open with
+  `leyyo.queue.bullmq.proxy`.
+- Jobs added before the tags (under `bull:orders.send:*`) are not read any more.
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -79,9 +95,10 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                   | Message                                     |
-| ---------------------- | ------------------------------------------- |
-| `leyyo.queue.not-open` | The BullMQ queue works once it is connected |
+| Code                       | Message                                     |
+| -------------------------- | ------------------------------------------- |
+| `leyyo.queue.bullmq.proxy` | BullMQ cannot run behind a Redis proxy      |
+| `leyyo.queue.not-open`     | The BullMQ queue works once it is connected |
 
 ## Literals
 

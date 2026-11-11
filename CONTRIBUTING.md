@@ -100,6 +100,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Every driver runs the shared suite of `@leyyo/queue/testing` (`queueSuite`) against a real
   server when its own keys are set (`dsr.7.1`): `QUEUE_BULLMQ_URL` (`my-redis`),
+  `QUEUE_BULLMQ_CLUSTER_URL` (`my-redis-cluster`, through a `CacheIoredis` set up with `.cluster()`),
   `QUEUE_PGBOSS_HOST` with `_PORT`, `_DATABASE`, `_USER` (or `SQL_POSTGRES_*`) and
   `QUEUE_PGBOSS_PASSWORD` (`my-postgres`), and
   `QUEUE_AWS_ENDPOINT` (`my-elasticmq`); it is skipped otherwise.

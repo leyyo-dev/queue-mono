@@ -108,7 +108,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   /**
    * Shares an attached ioredis connection with the same parameters, or opens one of its own.
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
-   * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
+   * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match,
+   * `leyyo.queue.bullmq.proxy` when the shared connection stands behind a proxy (`.proxy()`).
    */
   protected async open(): Promise<void> {
     if (this._connection !== undefined) {
@@ -120,6 +121,18 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     const attached = cache.list().filter((c): c is CacheIoredis => c instanceof CacheIoredis);
     const shared = this.shareOf(own, attached);
     const connection = shared ?? own;
+    if (connection.topology === 'proxy') {
+      throw new DeveloperError(
+        'leyyo.queue.bullmq.proxy',
+        'BullMQ cannot run behind a Redis proxy',
+        {
+          queue: this.name,
+          connection: connection.name,
+          hint: 'BullMQ runs every change of a job in MULTI and Lua scripts over several keys; a proxy such as Twemproxy supports neither. The queue shares this cache connection, which was set up with .proxy().',
+          fix: 'Point the queue at a single Redis, Sentinel or a Redis Cluster: give it a URL of its own (it then opens its own connection), or share a CacheIoredis set up without .proxy() (or with .cluster()).',
+        },
+      );
+    }
     if (shared !== undefined) {
       this.markShared('cache', shared.name);
     }
@@ -186,7 +199,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
             redisOptions: { maxRetriesPerRequest: null },
           });
     const worker = new BullWorker<{ h: Record<string, string>; v: string }>(
-      options.queue,
+      this._bullName(options.queue),
       async (job) => {
         const outcome = await options.onJob({
           id: job.id ?? '',
@@ -242,13 +255,27 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _queue(name: string): BullQueue {
     let found = this._queues.get(name);
     if (found === undefined) {
-      found = new BullQueue(name, { ...this._prefix(), connection: this._ready().native });
+      found = new BullQueue(this._bullName(name), {
+        ...this._prefix(),
+        connection: this._ready().native,
+      });
       found.on('error', (e) => {
         log.warn('a bullmq queue failed', e, { queue: this.name, name });
       });
       this._queues.set(name, found);
     }
     return found;
+  }
+
+  /**
+   * The name BullMQ gets for a Leyyo queue: hash-tagged, `{orders.send}`, so every key of the queue
+   * (`bull:{orders.send}:wait`, ...) is in one hash slot of a Redis Cluster, as its Lua scripts
+   * need, and each queue in a slot of its own. On a single server the tag changes nothing. Only
+   * BullMQ sees it; errors, logs, metrics, hooks and jobs keep the plain name. The base refuses a
+   * name with braces (`leyyo.queue.invalid-queue`) before it gets here.
+   */
+  private _bullName(queue: string): string {
+    return `{${queue}}`;
   }
 
   /** BullMQ's key prefix, when the options give one. */
