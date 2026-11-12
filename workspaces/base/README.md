@@ -44,6 +44,8 @@ queues.get(); // the `main` connection
   and an attached connection with the same parameters is shared instead of opening another.
 - `QueueHost` opens every connection at bootstrap, starts the workers, and stops them before it
   closes the connections at shutdown. A setup left without `.attach()` is attached at the start.
+  In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the
+  dispatchers are declared, but no worker starts.
 
 ## Adding and running jobs
 

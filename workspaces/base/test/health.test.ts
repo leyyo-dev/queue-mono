@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, connections } from '@leyyo/core';
+import { config, connections, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -105,5 +105,39 @@ describe('[8.1] health checks', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(got).toEqual([2]);
     await host.close();
+  });
+});
+
+describe('[8.2] tasks of leyyo run', () => {
+  // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
+  it('[8.2.1] a task run opens the connection and declares the dispatchers but starts no worker', async () => {
+    vi.useFakeTimers();
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const got: unknown[] = [];
+    @Worker({ connection: 'jobs' })
+    class MailWorker {
+      @OnJob('mails.send-mail')
+      send(data: unknown): Promise<void> {
+        got.push(data);
+        return Promise.resolve();
+      }
+    }
+    expect(MailWorker.name).toBe('MailWorker');
+    const jobs = QueueMemory.create('jobs').configure({}).attach();
+    const declare = vi.spyOn(jobs, 'declare');
+    tasks.$testRequest('queue.replay');
+    try {
+      const host = new QueueHost();
+      await host.connect();
+      expect(jobs.isConnected).toBe(true);
+      expect(declare).toHaveBeenCalledWith('reports.build-report');
+      expect(workers.list()).toHaveLength(0);
+      await jobs.add('mails.send-mail', { data: 1 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(got).toEqual([]);
+      await host.close();
+    } finally {
+      tasks.$testReset();
+    }
   });
 });

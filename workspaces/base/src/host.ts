@@ -5,6 +5,7 @@ import {
   OnBootstrap,
   OnShutdown,
   packageGuard,
+  tasks,
 } from '@leyyo/core';
 import type { QueueBase } from './base.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
@@ -29,7 +30,9 @@ export class QueueHost {
   /**
    * Opens every attached connection, registers their health checks, declares the dispatchers,
    * then starts the workers. A required connection that fails stops the start; an optional one
-   * (`.optional()`) is tried again in the background, and its workers start once it is back.
+   * (`.optional()`) is tried again in the background, and its workers start once it is back. In
+   * a task of `leyyo run` the workers are not started (`tasks.isTask`): the connections open and
+   * the dispatchers are declared, so the task may add jobs, but nothing takes them.
    * @throws {DeveloperError} the checks of `workers.mount`.
    */
   @OnBootstrap()
@@ -48,7 +51,9 @@ export class QueueHost {
     );
     await this._attachInfra();
     dispatchers.declare();
-    await workers.mount();
+    if (!tasks.isTask) {
+      await workers.mount();
+    }
   }
 
   /** Stops the workers, then closes every connection; one that fails to close keeps no other open. */
@@ -86,13 +91,15 @@ export class QueueHost {
 
   /**
    * Tells whether a connection known to be down is back; once it is, the workers that waited for
-   * it start.
+   * it start (not in a task of `leyyo run`).
    */
   private async _probe(queue: QueueBase): Promise<void> {
     await (queue.isConnected ? queue.ping() : queue.connect());
     // Up before the workers start, or their calls would fail at once again.
     connections.find('queue', queue.name)?.report();
-    await workers.mountWaiting(queue.name);
+    if (!tasks.isTask) {
+      await workers.mountWaiting(queue.name);
+    }
   }
 
   /** The state of a connection for its health check, once it was opened. */
