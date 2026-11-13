@@ -52,4 +52,12 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
       .catch((e: unknown) => e);
     expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.policy-mismatch');
   });
+
+  it('[4.1.3] a debounced key on a queue that is not standard is a developer error', async () => {
+    const queue = await open('debounced', { 'mails.send-digest': 'exclusive' });
+    const error = await queue
+      .add('mails.send-digest', { data: {}, key: 'k', debounceMs: 1000 })
+      .catch((e: unknown) => e);
+    expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.debounce-needs-standard');
+  });
 });

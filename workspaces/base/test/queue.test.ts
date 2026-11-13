@@ -168,3 +168,54 @@ describe('[5.4] what a driver cannot do', () => {
     );
   });
 });
+
+/** A memory queue that says it debounces, to check what the base refuses before a driver runs. */
+class DebounceQueue extends QueueMemory {
+  override readonly hasDebounce: boolean = true;
+  override readonly hasKeyWindows: boolean = true;
+  override readonly hasFlows: boolean = true;
+
+  static override create(name?: string): QueueSetup<DebounceQueue, QueueMemoryOptions> {
+    return new QueueSetup<DebounceQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new DebounceQueue(n, settings),
+      undefined,
+    );
+  }
+}
+
+describe('[5.5] debounce', () => {
+  it('[5.5.1] a debounce needs a key, a wait, and neither a throttle nor a delay', async () => {
+    const queue = DebounceQueue.create('debounce').configure({}).attach();
+    await queue.connect();
+    const add = (options: object): Promise<string> =>
+      queue.add('products.reindex', { data: {}, ...options });
+    expect(await codeOf(() => add({ debounceMs: 100 }))).toBe('leyyo.queue.debounce-without-key');
+    expect(await codeOf(() => add({ key: 'k', debounceMs: 100, throttleMs: 100 }))).toBe(
+      'leyyo.queue.debounce-with-throttle',
+    );
+    expect(await codeOf(() => add({ key: 'k', debounceMs: 0 }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(await codeOf(() => add({ key: 'k', debounceMs: 1.5 }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(await codeOf(() => add({ key: 'k', debounceMs: 100, delayMs: 10 }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(
+      await codeOf(() =>
+        queue.addFlow([
+          { queue: 'products.reindex', ref: 'a', data: {}, debounceMs: 100 } as never,
+        ]),
+      ),
+    ).toBe('leyyo.queue.invalid-flow');
+  });
+
+  it('[5.5.2] a driver without debounce refuses it', async () => {
+    const queue = await open();
+    expect(
+      await codeOf(() => queue.add('products.reindex', { data: {}, key: 'k', debounceMs: 100 })),
+    ).toBe('leyyo.queue.no-debounce');
+  });
+});

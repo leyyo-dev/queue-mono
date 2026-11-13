@@ -78,7 +78,20 @@ await queues.get().getJob('emails.send-welcome', id); // { state, attempts, prog
 - `throttleMs` with a `key` is a throttle: once a job with the key is added, adds of the key within
   the window add nothing and answer its id, also after it finished (`hasKeyWindows`: BullMQ counts
   the window from the first add; pg-boss in clock slots of whole seconds, so a second job may come
-  sooner there). A debounce stays each library's own (their meanings differ).
+  sooner there).
+- `debounceMs` with a `key` is a debounce: adds of the key within the wait collect into one job,
+  which runs once, `debounceMs` after the last add, with the data of the last add. Each add
+  replaces the data and starts the wait again, and answers the id of the job that waits now (on
+  BullMQ every add moves it to a new id; pg-boss keeps it). An add while the job runs starts a new
+  debounced job, so a change made during a run is never lost. Not together with `throttleMs` or
+  `delayMs` (`hasDebounce`: BullMQ, pg-boss). There is no longest wait (lodash's `maxWait`;
+  BullMQ has none): adds that never stop keep the job waiting.
+
+  ```ts
+  // reindexes a product once its changes stop for 5 seconds
+  await queue.add('products.reindex', { data: { id }, key: `product-${id}`, debounceMs: 5_000 });
+  ```
+
 - `group` on a job and `groupConcurrency` on a worker: at most that many jobs of one group run at
   a time, over every worker (`hasGroups`: pg-boss; BullMQ has groups only in its paid version).
 - `rateLimit: { max, durationMs }` on a worker: at most `max` jobs start in `durationMs`, over every
@@ -265,33 +278,36 @@ The error classes the package defines.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                               | Message                                                          |
-| ---------------------------------- | ---------------------------------------------------------------- |
-| `leyyo.queue.ambiguous-share`      | Several connections have the parameters of this queue connection |
-| `leyyo.queue.attached`             | This queue setup is already attached; create a new one           |
-| `leyyo.queue.duplicate-name`       | A queue connection of this name is already attached              |
-| `leyyo.queue.duplicate-queue`      | ${name} is run by both ${other} and ${target}                    |
-| `leyyo.queue.invalid-flow`         | Invalid flow: ${reason}                                          |
-| `leyyo.queue.invalid-data-version` | A data version is a positive integer                             |
-| `leyyo.queue.invalid-name`         | A queue connection name is kebab-case                            |
-| `leyyo.queue.invalid-options`      | concurrency is a positive integer                                |
-| `leyyo.queue.invalid-progress`     | A progress is from 0 to 100                                      |
-| `leyyo.queue.invalid-queue`        | A queue is <domain>.<command> in kebab-case                      |
-| `leyyo.queue.missing-options`      | A queue setup needs .configure(...) before .attach()             |
-| `leyyo.queue.no-enqueue`           | @Dispatcher ${cls.name} has no @Enqueue methods                  |
-| `leyyo.queue.no-failed-jobs`       | The ${this.tech} driver has no failed jobs                       |
-| `leyyo.queue.no-flows`             | The ${this.tech} driver has no flows                             |
-| `leyyo.queue.no-groups`            | The ${this.tech} driver has no groups                            |
-| `leyyo.queue.no-key-windows`       | The ${this.tech} driver has no key windows                       |
-| `leyyo.queue.no-job-state`         | The ${this.tech} driver cannot tell where a job is               |
-| `leyyo.queue.no-priority`          | The ${this.tech} driver takes jobs in the order they come        |
-| `leyyo.queue.no-progress`          | The ${this.tech} driver keeps no progress                        |
-| `leyyo.queue.no-rate-limit`        | The ${this.tech} driver has no rate limit                        |
-| `leyyo.queue.no-unique-key`        | The ${this.tech} driver keeps no unique keys                     |
-| `leyyo.queue.not-a-dispatcher`     | An @Enqueue method runs only in a @Dispatcher class              |
-| `leyyo.queue.not-found`            | No queue connection of this name                                 |
-| `leyyo.queue.repeated-option`      | .${method}() can be called once on a queue setup                 |
-| `leyyo.queue.reserved-header`      | The connection writes this header                                |
+| Code                                 | Message                                                          |
+| ------------------------------------ | ---------------------------------------------------------------- |
+| `leyyo.queue.ambiguous-share`        | Several connections have the parameters of this queue connection |
+| `leyyo.queue.attached`               | This queue setup is already attached; create a new one           |
+| `leyyo.queue.debounce-with-throttle` | A key is either throttled or debounced                           |
+| `leyyo.queue.debounce-without-key`   | A debounce needs a key                                           |
+| `leyyo.queue.duplicate-name`         | A queue connection of this name is already attached              |
+| `leyyo.queue.duplicate-queue`        | ${name} is run by both ${other} and ${target}                    |
+| `leyyo.queue.invalid-flow`           | Invalid flow: ${reason}                                          |
+| `leyyo.queue.invalid-data-version`   | A data version is a positive integer                             |
+| `leyyo.queue.invalid-name`           | A queue connection name is kebab-case                            |
+| `leyyo.queue.invalid-options`        | concurrency is a positive integer                                |
+| `leyyo.queue.invalid-progress`       | A progress is from 0 to 100                                      |
+| `leyyo.queue.invalid-queue`          | A queue is <domain>.<command> in kebab-case                      |
+| `leyyo.queue.missing-options`        | A queue setup needs .configure(...) before .attach()             |
+| `leyyo.queue.no-debounce`            | The ${this.tech} driver has no debounce                          |
+| `leyyo.queue.no-enqueue`             | @Dispatcher ${cls.name} has no @Enqueue methods                  |
+| `leyyo.queue.no-failed-jobs`         | The ${this.tech} driver has no failed jobs                       |
+| `leyyo.queue.no-flows`               | The ${this.tech} driver has no flows                             |
+| `leyyo.queue.no-groups`              | The ${this.tech} driver has no groups                            |
+| `leyyo.queue.no-key-windows`         | The ${this.tech} driver has no key windows                       |
+| `leyyo.queue.no-job-state`           | The ${this.tech} driver cannot tell where a job is               |
+| `leyyo.queue.no-priority`            | The ${this.tech} driver takes jobs in the order they come        |
+| `leyyo.queue.no-progress`            | The ${this.tech} driver keeps no progress                        |
+| `leyyo.queue.no-rate-limit`          | The ${this.tech} driver has no rate limit                        |
+| `leyyo.queue.no-unique-key`          | The ${this.tech} driver keeps no unique keys                     |
+| `leyyo.queue.not-a-dispatcher`       | An @Enqueue method runs only in a @Dispatcher class              |
+| `leyyo.queue.not-found`              | No queue connection of this name                                 |
+| `leyyo.queue.repeated-option`        | .${method}() can be called once on a queue setup                 |
+| `leyyo.queue.reserved-header`        | The connection writes this header                                |
 
 ## Literals
 

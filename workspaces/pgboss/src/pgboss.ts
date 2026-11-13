@@ -122,6 +122,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   override readonly hasProgress: boolean = false;
   /** pg-boss throttles keys in clock slots (`sendThrottled`). */
   override readonly hasKeyWindows: boolean = true;
+  /** pg-boss debounces keys by editing the waiting job of the key (`upsert`). */
+  override readonly hasDebounce: boolean = true;
   /** pg-boss limits the jobs of a group over every worker (`groupConcurrency`). */
   override readonly hasGroups: boolean = true;
   override readonly hasFailedJobs: boolean = true;
@@ -210,7 +212,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     await this._ensure(queue);
     const ids: string[] = [];
     if (
-      jobs.some((j) => j.key !== undefined && j.throttleMs === undefined) &&
+      jobs.some(
+        (j) => j.key !== undefined && j.throttleMs === undefined && j.debounceMs === undefined,
+      ) &&
       this._policyOf(queue) !== 'exclusive'
     ) {
       throw new DeveloperError(
@@ -224,8 +228,25 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         },
       );
     }
+    if (jobs.some((j) => j.debounceMs !== undefined) && this._policyOf(queue) !== 'standard') {
+      throw new DeveloperError(
+        'leyyo.queue.pgboss.debounce-needs-standard',
+        'Debounced jobs go to a queue whose policy is standard',
+        {
+          queue: this.name,
+          name: queue,
+          policy: this._policyOf(queue),
+          hint: `A debounce edits the waiting job of its key and adds a new one while the job runs; a ${this._policyOf(queue)} queue holds keys (or jobs) of its own and would drop that add.`,
+          fix: `Leave the queue standard (remove '${queue}' from policies), or add its jobs without debounceMs.`,
+        },
+      );
+    }
     for (const job of jobs) {
       const envelope: Envelope = { h: { ...job.headers }, v: job.value };
+      if (job.debounceMs !== undefined && job.key !== undefined) {
+        ids.push(await this._debounce(boss, queue, envelope, job, job.key, job.debounceMs));
+        continue;
+      }
       if (job.throttleMs !== undefined && job.key !== undefined) {
         // The key goes as an argument of its own; as `singletonKey` it would hold until finished.
         const options = this._options(job, false);
@@ -535,6 +556,31 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
 
   private _policyOf(queue: string): QueuePolicy {
     return this.resolved().policies?.[queue] ?? 'standard';
+  }
+
+  /**
+   * Adds a debounced job: edits the newest job of the key that has not started yet (its data and
+   * its start, `debounceMs` from now), or adds one when none waits, also while one runs.
+   */
+  private async _debounce(
+    boss: PgBoss,
+    queue: string,
+    envelope: Envelope,
+    job: WireJob,
+    key: string,
+    debounceMs: number,
+  ): Promise<string> {
+    const result = await boss.upsert(queue, envelope, {
+      singletonKey: key,
+      match: 'newest',
+      startAfter: new Date(Date.now() + debounceMs),
+      priority: job.priority,
+      retryLimit: job.retries,
+      retryDelay: Math.ceil(job.retryDelayMs / 1000),
+      retryBackoff: job.isBackoff,
+      ...(job.group === undefined ? {} : { group: { id: job.group } }),
+    });
+    return result.jobs[0] ?? (await this._holder(queue, key));
   }
 
   /** The id of the unfinished job that holds a key; pg-boss answers no id for a job it drops. */

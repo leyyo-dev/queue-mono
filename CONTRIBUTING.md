@@ -68,8 +68,24 @@ standard TC39 decorators, `@leyyo/core` imported first.
   taken first, a `ValidationError` or data that is not JSON fails a job at once.
 - A unique `key` means one meaning everywhere: while a job with the key is not finished, adding
   another adds nothing and answers the id of that job. A driver maps it to its own feature
-  (BullMQ simple deduplication, a pg-boss `exclusive` queue); the other kinds of deduplication of a
-  library (time windows, debounce) stay its own.
+  (BullMQ simple deduplication, a pg-boss `exclusive` queue). A throttle (`throttleMs`) and a
+  debounce (`debounceMs`) are kinds of the key with a meaning of their own, owned by the base too.
+- A debounce (decided 2026-11-14) means one thing on every driver: adds of a key within
+  `debounceMs` collect into one job, which runs once, `debounceMs` after the last add, with the
+  data of the last add; an add while the job runs starts a new debounced job, so a change made
+  during a run is never lost. Not with `throttleMs` (Laravel refuses debounce with
+  `ShouldBeUnique` for the same reason) nor with `delayMs`. Not the libraries' own debounce:
+  pg-boss `sendDebounced` puts jobs into clock slots and neither replaces the data nor moves the
+  wait. BullMQ: deduplication `{ id, ttl, extend: true, replace: true }` with `delay: debounceMs`;
+  `replace` puts a new job (new id) in place of the delayed one. The ttl ends up to 100 ms before
+  the job is due, so an add once it is due or running finds the key free; a ttl to the end would
+  drop an add in the moment the job is taken. `keepLastIfActive` was tried: it keeps the data of
+  an add during a run, but answers the running job's id and holds the key while a due job waits
+  for a busy worker, dropping the adds of that time. pg-boss: `upsert` by `singletonKey`
+  (`match: 'newest'`) edits the data and the start of the job of the key that has not started
+  (created or retry) or inserts one (its unique index `job_i13` keeps concurrent adds to one
+  job), so the id stays; only on a `standard` queue, since an `exclusive` one holds the key
+  while its job runs. No longest wait (lodash's `maxWait`): BullMQ has no equivalent.
 - A driver says what it cannot do (`hasProgress`, `hasPriority`, `hasJobState`,
   `hasUniqueKey`), and the base
   refuses it when it is asked for; the shared suite checks such a driver on what its handlers see.

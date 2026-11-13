@@ -507,4 +507,87 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     }, 60_000);
   });
+
+  describe(`[${n}.11] debounce`, () => {
+    it(`[${n}.11.1] adds of a debounced key run once, after the last add, with its data, or the driver refuses debounce`, async () => {
+      const queueName = name('reindex-product');
+      if (!queue.hasDebounce) {
+        await expect(
+          queue.add(queueName, { data: 1, key: 'product-1', debounceMs: 1000 }),
+        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-debounce' }));
+        return;
+      }
+      const runs: { readonly id: string; readonly data: number; readonly at: number }[] = [];
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: (job) => {
+          runs.push({ id: job.id, data: job.data, at: Date.now() });
+          return Promise.resolve();
+        },
+      });
+      const ids: string[] = [];
+      for (const data of [1, 2, 3]) {
+        ids.push(await queue.add(queueName, { data, key: 'product-1', debounceMs: 1500 }));
+        await pause(400);
+      }
+      const lastAt = Date.now() - 400;
+      if (queue.hasJobState) {
+        expect((await queue.getJob(queueName, ids[2] ?? ''))?.state).toBe('delayed');
+      }
+      await until(() => runs.length === 1, waitMs);
+      await pause(2500);
+      expect(runs.map((r) => r.data)).toEqual([3]);
+      expect(runs[0]?.id).toBe(ids[2]);
+      expect((runs[0]?.at ?? 0) - lastAt).toBeGreaterThanOrEqual(1400);
+      await settled(queueName, ids[2] ?? '', 'completed');
+      await processor.stop();
+    }, 60_000);
+
+    it(`[${n}.11.2] an add while the debounced job runs starts a new job`, async () => {
+      const queueName = name('rebuild-index');
+      if (!queue.hasDebounce) {
+        return;
+      }
+      const runs: { readonly id: string; readonly data: number }[] = [];
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: async (job) => {
+          runs.push({ id: job.id, data: job.data });
+          if (job.data === 1) {
+            await held;
+          }
+        },
+      });
+      const first = await queue.add(queueName, { data: 1, key: 'index-1', debounceMs: 500 });
+      await until(() => runs.length === 1, waitMs);
+      const during = await queue.add(queueName, { data: 2, key: 'index-1', debounceMs: 500 });
+      expect(during).not.toBe(first);
+      release();
+      await until(() => runs.length === 2, waitMs);
+      await pause(1500);
+      expect(runs).toEqual([
+        { id: first, data: 1 },
+        { id: during, data: 2 },
+      ]);
+      await processor.stop();
+    }, 60_000);
+
+    it(`[${n}.11.3] a debounce needs a key and is no throttle`, async () => {
+      const queueName = name('reindex-product');
+      const code = (others: string): string =>
+        queue.hasDebounce ? others : 'leyyo.queue.no-debounce';
+      await expect(queue.add(queueName, { data: 1, debounceMs: 1000 })).rejects.toThrow(
+        expect.objectContaining({ code: code('leyyo.queue.debounce-without-key') }),
+      );
+      await expect(
+        queue.add(queueName, { data: 1, key: 'product-2', debounceMs: 1000, throttleMs: 1000 }),
+      ).rejects.toThrow(
+        expect.objectContaining({ code: code('leyyo.queue.debounce-with-throttle') }),
+      );
+    });
+  });
 }

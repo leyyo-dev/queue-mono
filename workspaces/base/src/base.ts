@@ -114,6 +114,16 @@ export interface AddInput<D = unknown> {
    */
   readonly throttleMs?: number;
   /**
+   * With `key`, a debounce: adds of the key within this many milliseconds collect into one job,
+   * which runs once, this long after the last add, with the data of the last add. Each add
+   * replaces the data of the waiting job and starts its wait again, and answers the id of the job
+   * that waits now (BullMQ moves it to a new id on every add, pg-boss keeps it). An add while the
+   * job runs starts a new debounced job, so a change made during a run is never lost. There is no
+   * longest wait: adds that never stop keep the job waiting. Not together with `throttleMs` or
+   * `delayMs`. Needs `hasDebounce`.
+   */
+  readonly debounceMs?: number;
+  /**
    * The group of the job (a tenant, a customer): a worker with `groupConcurrency` runs at most that
    * many jobs of one group at a time. Needs `hasGroups`.
    */
@@ -121,7 +131,10 @@ export interface AddInput<D = unknown> {
 }
 
 /** A job of a flow (`addFlow`): a job that may wait for other jobs of the flow. */
-export interface FlowJobInput<D = unknown> extends Omit<AddInput<D>, 'key' | 'throttleMs'> {
+export interface FlowJobInput<D = unknown> extends Omit<
+  AddInput<D>,
+  'key' | 'throttleMs' | 'debounceMs'
+> {
   /** The queue of the job, by name or by its policy. */
   readonly queue: MessagingTarget;
   /** The name of the job in the flow, unique in it; `dependsOn` and the answer use it. */
@@ -239,6 +252,8 @@ export interface WireJob {
   readonly key?: string;
   /** The throttle of the key, in milliseconds, when one is given. */
   readonly throttleMs?: number;
+  /** The debounce of the key, in milliseconds, when one is given; the job waits this long. */
+  readonly debounceMs?: number;
   /** The group, when one is given. */
   readonly group?: string;
 }
@@ -389,6 +404,8 @@ export abstract class QueueBase<
   readonly hasUniqueKey: boolean = true;
   /** Whether a key may hold a throttle (`throttleMs`); `false` by default. */
   readonly hasKeyWindows: boolean = false;
+  /** Whether a key may hold a debounce (`debounceMs`); `false` by default. */
+  readonly hasDebounce: boolean = false;
   /** Whether jobs may carry a `group` and workers a `groupConcurrency`; `false` by default. */
   readonly hasGroups: boolean = false;
   /** Whether workers may have a `rateLimit`; `false` by default. */
@@ -799,8 +816,16 @@ export abstract class QueueBase<
       const queue = messagingPolicyTool.nameOf(job.queue);
       this._queueCheckName(queue);
       messagingPolicyTool.warnUsed('queue', job.queue, 'writer');
-      const rest = { ...job } as Partial<FlowJobInput> & { key?: unknown; throttleMs?: unknown };
-      if (rest.key !== undefined || rest.throttleMs !== undefined) {
+      const rest = { ...job } as Partial<FlowJobInput> & {
+        key?: unknown;
+        throttleMs?: unknown;
+        debounceMs?: unknown;
+      };
+      if (
+        rest.key !== undefined ||
+        rest.throttleMs !== undefined ||
+        rest.debounceMs !== undefined
+      ) {
         throw invalid(`${job.ref} has a key; jobs of a flow have none`);
       }
       return {
@@ -1138,17 +1163,7 @@ export abstract class QueueBase<
         },
       );
     }
-    if (!this.hasUniqueKey && input.key !== undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.no-unique-key',
-        `The ${this.tech} driver keeps no unique keys`,
-        {
-          queue: this.name,
-          hint: `The ${this.tech} system keeps no unique keys (hasUniqueKey is false), so a key would not stop a second job.`,
-          fix: 'Leave key out on this driver and make the handler idempotent, or use a driver with unique keys (check hasUniqueKey).',
-        },
-      );
-    }
+    this._queueCheckDebounce(input);
     if (input.throttleMs !== undefined) {
       this._queueCheckCount('throttleMs', input.throttleMs);
       if (!this.hasKeyWindows) {
@@ -1165,6 +1180,17 @@ export abstract class QueueBase<
           },
         );
       }
+    }
+    if (!this.hasUniqueKey && input.key !== undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.no-unique-key',
+        `The ${this.tech} driver keeps no unique keys`,
+        {
+          queue: this.name,
+          hint: `The ${this.tech} system keeps no unique keys (hasUniqueKey is false), so a key would not stop a second job.`,
+          fix: 'Leave key out on this driver and make the handler idempotent, or use a driver with unique keys (check hasUniqueKey).',
+        },
+      );
     }
     if (input.group !== undefined) {
       if (!this.hasGroups) {
@@ -1211,8 +1237,54 @@ export abstract class QueueBase<
       isBackoff: input.isBackoff ?? defaults.isBackoff ?? false,
       ...(input.key === undefined ? {} : { key: input.key }),
       ...(input.throttleMs === undefined ? {} : { throttleMs: input.throttleMs }),
+      ...(input.debounceMs === undefined ? {} : { debounceMs: input.debounceMs }),
       ...(input.group === undefined ? {} : { group: input.group }),
     };
+  }
+
+  /**
+   * Checks a debounce: on a driver that has one, with a key, a wait of at least 1 ms, and neither a
+   * throttle nor a delay.
+   * @throws {DeveloperError} `leyyo.queue.no-debounce`, `leyyo.queue.debounce-without-key`,
+   * `leyyo.queue.debounce-with-throttle`, `leyyo.queue.invalid-options`.
+   */
+  private _queueCheckDebounce<D>(input: AddInput<D>): void {
+    if (input.debounceMs === undefined) {
+      return;
+    }
+    this._queueCheckCount('debounceMs', input.debounceMs);
+    if (!this.hasDebounce) {
+      throw this._queueUnsupported('debounce', 'hasDebounce', 'leave debounceMs out');
+    }
+    if (input.key === undefined) {
+      throw new DeveloperError('leyyo.queue.debounce-without-key', 'A debounce needs a key', {
+        option: 'debounceMs',
+        hint: 'A debounce collects the adds of one key into one job; without a key there is nothing to collect.',
+        fix: 'Give the key with it: add(queue, { data, key: `reindex-${productId}`, debounceMs: 5_000 }).',
+      });
+    }
+    if (input.throttleMs !== undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.debounce-with-throttle',
+        'A key is either throttled or debounced',
+        {
+          option: 'debounceMs',
+          hint: 'A throttle keeps the first add of a window and drops the rest; a debounce keeps the last add and moves the job later. Both on one add contradict each other.',
+          fix: 'Leave throttleMs out to run once after the adds stop, or debounceMs out to run once per window from the first add.',
+        },
+      );
+    }
+    if (input.debounceMs < 1 || (input.delayMs ?? 0) > 0) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        'A debounce waits at least 1 ms, and no delay with it',
+        {
+          option: input.debounceMs < 1 ? 'debounceMs' : 'delayMs',
+          hint: 'A debounced job waits debounceMs after the last add of its key; that wait is its delay.',
+          fix: 'Give debounceMs of 1 or more and leave delayMs out.',
+        },
+      );
+    }
   }
 
   /** Runs a try of a job and measures it. */

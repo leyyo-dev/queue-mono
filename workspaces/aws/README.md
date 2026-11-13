@@ -48,7 +48,7 @@ QueueAws.create('local')
 - A job that fails for good is moved to `<name>--failed`, with the name of its error (`e`) and its
   tries (`a`).
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
-  (`hasUniqueKey`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
+  (`hasUniqueKey`), no debounce (`hasDebounce`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
 - `fifoQueues: ['orders.settle']` in the options makes those queues SQS FIFO queues
   (`orders_settle.fifo`, made so when first used; an existing standard queue stays standard): the

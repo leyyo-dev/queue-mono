@@ -50,6 +50,9 @@ interface Running {
 
 const log = logger.named('leyyo.queue.bullmq');
 
+/** How long before a debounced job is due its key is freed, at most, in milliseconds. */
+const DEBOUNCE_MARGIN_MS = 100;
+
 /** The Leyyo state of a BullMQ state; `unknown` (no such job) has none. */
 const STATES: Readonly<Record<string, JobState>> = {
   waiting: 'waiting',
@@ -82,6 +85,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
 
   /** BullMQ throttles keys from the first add (deduplication with a `ttl`). */
   override readonly hasKeyWindows: boolean = true;
+  /** BullMQ debounces keys (deduplication with `extend` and `replace` on a delayed job). */
+  override readonly hasDebounce: boolean = true;
   /** BullMQ limits the jobs a queue starts over every worker (its limiter). */
   override readonly hasRateLimit: boolean = true;
   override readonly hasFailedJobs: boolean = true;
@@ -371,14 +376,34 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       // every job gets one: 1 for the highest Leyyo priority, MAX_PRIORITY + 1 for 0.
       priority: MAX_PRIORITY + 1 - job.priority,
       ...(job.delayMs === 0 ? {} : { delay: job.delayMs }),
-      // Simple deduplication holds the key until the job completes or fails; a throttle for its
-      // ttl from the first add, whatever the job does.
-      ...(job.key === undefined
-        ? {}
-        : {
-            deduplication:
-              job.throttleMs === undefined ? { id: job.key } : { id: job.key, ttl: job.throttleMs },
-          }),
+      ...(job.key === undefined ? {} : this._deduplication(job.key, job)),
+    };
+  }
+
+  /**
+   * The deduplication of a keyed job. Simple deduplication holds the key until the job completes
+   * or fails; a throttle for its ttl from the first add, whatever the job does. A debounce delays
+   * the job by its wait and replaces the delayed job on every add (`replace`), with the key's ttl
+   * started again (`extend`). The ttl ends a little before the job is due, so an add once the job
+   * is due or running finds the key free and adds the next job; with a ttl to the end, an add in
+   * the moment the job is taken would be dropped (`keepLastIfActive` would keep it, but holds the
+   * key while the job waits for a worker, and drops the adds of that time).
+   */
+  private _deduplication(key: string, job: WireJob): JobsOptions {
+    if (job.debounceMs !== undefined) {
+      const margin = Math.min(DEBOUNCE_MARGIN_MS, Math.floor(job.debounceMs / 10));
+      return {
+        delay: job.debounceMs,
+        deduplication: {
+          id: key,
+          ttl: Math.max(1, job.debounceMs - margin),
+          extend: true,
+          replace: true,
+        },
+      };
+    }
+    return {
+      deduplication: job.throttleMs === undefined ? { id: key } : { id: key, ttl: job.throttleMs },
     };
   }
 

@@ -54,6 +54,13 @@ QueuePgboss.create('jobs')
   queue (the key is pg-boss's `singletonKey`; the id of the job that holds it is looked up and
   answered). There every job should carry a key: pg-boss lets one unkeyed job wait or run at a
   time. A queue that exists with another policy is refused; pg-boss cannot change it.
+- A debounce (`debounceMs`) is pg-boss's `upsert` by `singletonKey`: it edits the data and the
+  start of the job of the key that has not started yet (also one waiting for its next try) and
+  keeps its id, or adds one when none waits, also while one runs. Not `sendDebounced`, which puts
+  jobs into clock slots. Debounced jobs go to a `standard` queue (the default); another policy is
+  refused (`leyyo.queue.pgboss.debounce-needs-standard`): an `exclusive` queue holds the key while
+  its job runs, so the add of a change during a run would be dropped. A debounced job is taken at
+  the first poll after its time (`pollingIntervalSeconds`).
 - Workers look for jobs every `pollingIntervalSeconds` (2 by default, at least 0.5).
 - A worker wakes as soon as a job is added to its queue, by any process: adding sends a
   `NOTIFY leyyo_queue` and every connection listens on one client of its pool (`isListening`,
@@ -99,11 +106,12 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                     | Message                                                                            |
-| ---------------------------------------- | ---------------------------------------------------------------------------------- |
-| `leyyo.queue.not-open`                   | The pg-boss queue works once it is connected                                       |
-| `leyyo.queue.pgboss.key-needs-exclusive` | Jobs with a key go to a queue whose policy is exclusive (.configure({ policies })) |
-| `leyyo.queue.pgboss.policy-mismatch`     | The queue exists with another policy; pg-boss cannot change it                     |
+| Code                                         | Message                                                                            |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `leyyo.queue.not-open`                       | The pg-boss queue works once it is connected                                       |
+| `leyyo.queue.pgboss.debounce-needs-standard` | Debounced jobs go to a queue whose policy is standard                              |
+| `leyyo.queue.pgboss.key-needs-exclusive`     | Jobs with a key go to a queue whose policy is exclusive (.configure({ policies })) |
+| `leyyo.queue.pgboss.policy-mismatch`         | The queue exists with another policy; pg-boss cannot change it                     |
 
 ## Literals
 
