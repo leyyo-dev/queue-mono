@@ -50,6 +50,12 @@ QueueAws.create('local')
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
   (`hasUniqueKey`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
+- `fifoQueues: ['orders.settle']` in the options makes those queues SQS FIFO queues
+  (`orders_settle.fifo`, made so when first used; an existing standard queue stays standard): the
+  jobs come in the order they were added, one group per queue, each delivered once (a new
+  deduplication id per job, so equal bodies are never dropped). With `concurrency` 1 they also run
+  in that order. A FIFO queue takes no `delayMs` (`leyyo.queue.aws.fifo-delay`); a job that fails
+  for good still goes to the standard `<name>--failed`.
 - The SQS client is re-exported: `import { sqs } from '@leyyo/queue-aws'`.
 
 <!-- lists:start -->
@@ -77,6 +83,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | Code                             | Message                                                                         |
 | -------------------------------- | ------------------------------------------------------------------------------- |
 | `leyyo.queue.aws.delay-too-long` | SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds               |
+| `leyyo.queue.aws.fifo-delay`     | An SQS FIFO queue delays no single job                                          |
 | `leyyo.queue.aws.name-too-long`  | An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included |
 | `leyyo.queue.not-open`           | The SQS queue works once it is connected                                        |
 

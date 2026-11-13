@@ -13,6 +13,12 @@ export interface QueueAwsOptions extends QueueOptions {
   readonly region?: string | undefined;
   /** Another endpoint, e.g. ElasticMQ or LocalStack. */
   readonly endpoint?: string | undefined;
+  /**
+   * The queues that are SQS FIFO queues (`<name>.fifo`): their jobs run in the order they were
+   * added, one at a time per queue (with `concurrency` 1), each delivered once. A FIFO queue takes
+   * no `delayMs`. Given in code only; a queue made standard stays standard in SQS.
+   */
+  readonly fifoQueues?: readonly string[] | undefined;
 }
 
 /**

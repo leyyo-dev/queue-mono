@@ -5,17 +5,22 @@ import {
   MAX_PRIORITY,
   QueueBase,
   QueueSetup,
+  type FailedJob,
   type JobInfo,
   type JobState,
   type QueueSettings,
+  type WireFlowJob,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
 import {
+  FlowProducer,
   Queue as BullQueue,
   UnrecoverableError,
   Worker as BullWorker,
+  type FlowJob,
+  type JobNode,
   type JobsOptions,
 } from 'bullmq';
 import { QueueBullmqConfig, type QueueBullmqOptions } from './config/bullmq.config.ts';
@@ -73,6 +78,15 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _isOwned = false;
   private readonly _queues = new Map<string, BullQueue>();
   private readonly _running = new Set<Running>();
+  private _flows: FlowProducer | undefined;
+
+  /** BullMQ throttles keys from the first add (deduplication with a `ttl`). */
+  override readonly hasKeyWindows: boolean = true;
+  /** BullMQ limits the jobs a queue starts over every worker (its limiter). */
+  override readonly hasRateLimit: boolean = true;
+  override readonly hasFailedJobs: boolean = true;
+  /** BullMQ runs a parent once its children completed (flows). */
+  override readonly hasFlows: boolean = true;
 
   /** The setup of a BullMQ queue connection. */
   static create(name?: string): QueueBullmqSetup {
@@ -148,9 +162,11 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     this._queues.clear();
     const connection = this._connection;
     const isOwned = this._isOwned;
+    const flows = this._flows;
     this._connection = undefined;
     this._isOwned = false;
-    await Promise.allSettled(queues.map((q) => q.close()));
+    this._flows = undefined;
+    await Promise.allSettled([...queues.map((q) => q.close()), flows?.close()]);
     // A shared connection belongs to its own host; only the one the queue opened is closed.
     if (isOwned) {
       await connection?.close();
@@ -166,6 +182,108 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       jobs.map((j) => ({ name: queue, data: { h: j.headers, v: j.value }, opts: this._opts(j) })),
     );
     return added.map((j) => j.id ?? '');
+  }
+
+  protected override async enqueueFlow(
+    jobs: readonly WireFlowJob[],
+  ): Promise<Record<string, string>> {
+    const connection = this._ready();
+    if (connection.topology === 'cluster' && new Set(jobs.map((j) => j.queue)).size > 1) {
+      throw new DeveloperError(
+        'leyyo.queue.bullmq.flow-slots',
+        'A flow on a Redis Cluster keeps its jobs in one queue',
+        {
+          queue: this.name,
+          queues: [...new Set(jobs.map((j) => j.queue))],
+          hint: 'BullMQ adds a flow in one script over the keys of its queues; each queue is in a slot of its own on a Redis Cluster, and a script cannot reach keys of several slots.',
+          fix: 'Put the jobs of the flow in one queue (the handler tells them apart by their data), or run the queue on a single Redis or Sentinel.',
+        },
+      );
+    }
+    const byRef = new Map(jobs.map((j) => [j.ref, j]));
+    const waited = new Set(jobs.flatMap((j) => j.dependsOn));
+    const nodeOf = (job: WireFlowJob): FlowJob => ({
+      name: job.queue,
+      queueName: this._bullName(job.queue),
+      data: { h: job.headers, v: job.value },
+      opts: this._opts(job),
+      ...this._prefix(),
+      children: job.dependsOn.flatMap((r) => {
+        const child = byRef.get(r);
+        return child === undefined ? [] : [nodeOf(child)];
+      }),
+    });
+    const roots = jobs.filter((j) => !waited.has(j.ref));
+    this._flows ??= new FlowProducer({ ...this._prefix(), connection: connection.native });
+    const added = await this._flows.addBulk(roots.map((r) => nodeOf(r)));
+    const ids: Record<string, string> = {};
+    const collect = (job: WireFlowJob, node: JobNode): void => {
+      ids[job.ref] = node.job.id ?? '';
+      job.dependsOn.forEach((r, index) => {
+        const child = byRef.get(r);
+        const found = node.children?.[index];
+        if (child !== undefined && found !== undefined) {
+          collect(child, found);
+        }
+      });
+    };
+    roots.forEach((r, index) => {
+      const node = added[index];
+      if (node !== undefined) {
+        collect(r, node);
+      }
+    });
+    return ids;
+  }
+
+  protected override async findFailedJobs(
+    queue: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ readonly items: readonly FailedJob[]; readonly total: number }> {
+    const bull = this._queue(queue);
+    const [jobs, total] = await Promise.all([
+      bull.getFailed(offset, offset + limit - 1),
+      bull.getFailedCount(),
+    ]);
+    return {
+      items: jobs.map((j) => ({
+        queue,
+        id: j.id ?? '',
+        attempts: j.attemptsMade,
+        ...(j.failedReason === '' ? {} : { reason: j.failedReason }),
+        ...(j.finishedOn === undefined ? {} : { failedAt: new Date(j.finishedOn).toISOString() }),
+      })),
+      total,
+    };
+  }
+
+  protected override async retryFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    for (const job of await this._failedOf(queue, ids)) {
+      await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
+    }
+  }
+
+  protected override async removeFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    for (const job of await this._failedOf(queue, ids)) {
+      await job.remove();
+    }
+  }
+
+  /** The failed jobs of the ids; another id is skipped. */
+  private async _failedOf(
+    queue: string,
+    ids: readonly string[],
+  ): Promise<NonNullable<Awaited<ReturnType<BullQueue['getJob']>>>[]> {
+    const bull = this._queue(queue);
+    const found = [];
+    for (const id of ids) {
+      const job = await bull.getJob(id);
+      if (job !== undefined && (await job.isFailed())) {
+        found.push(job);
+      }
+    }
+    return found;
   }
 
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
@@ -217,7 +335,14 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         }
         throw outcome.error instanceof Error ? outcome.error : BaseError.from(outcome.error);
       },
-      { ...this._prefix(), connection: client, concurrency: options.concurrency },
+      {
+        ...this._prefix(),
+        connection: client,
+        concurrency: options.concurrency,
+        ...(options.rateLimit === undefined
+          ? {}
+          : { limiter: { max: options.rateLimit.max, duration: options.rateLimit.durationMs } }),
+      },
     );
     worker.on('error', (e) => {
       log.warn('a bullmq worker failed', e, { queue: this.name, name: options.queue });
@@ -246,8 +371,14 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       // every job gets one: 1 for the highest Leyyo priority, MAX_PRIORITY + 1 for 0.
       priority: MAX_PRIORITY + 1 - job.priority,
       ...(job.delayMs === 0 ? {} : { delay: job.delayMs }),
-      // Simple deduplication: the key is held until the job completes or fails.
-      ...(job.key === undefined ? {} : { deduplication: { id: job.key } }),
+      // Simple deduplication holds the key until the job completes or fails; a throttle for its
+      // ttl from the first add, whatever the job does.
+      ...(job.key === undefined
+        ? {}
+        : {
+            deduplication:
+              job.throttleMs === undefined ? { id: job.key } : { id: job.key, ttl: job.throttleMs },
+          }),
     };
   }
 

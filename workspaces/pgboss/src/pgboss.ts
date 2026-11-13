@@ -2,9 +2,11 @@ import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import {
   QueueBase,
   QueueSetup,
+  type FailedJob,
   type JobInfo,
   type JobState,
   type QueueSettings,
+  type WireFlowJob,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
@@ -54,6 +56,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const log = logger.named('leyyo.queue.pgboss');
 
+/** The channel workers are woken on; the payload is `<schema>:<queue>`. */
+const CHANNEL = 'leyyo_queue';
+
+/** How long a lost listener waits before it listens again, in milliseconds. */
+const RELISTEN_MS = 1000;
+
+/** A failed job as the table of pg-boss keeps it. */
+interface FailedRow {
+  readonly id: string;
+  readonly retry_count: number;
+  readonly completed_on: Date | null;
+  readonly output: unknown;
+}
+
+/** The client of the pool that listens for added jobs: what of pg's `PoolClient` it uses. */
+interface Listener {
+  query(text: string): Promise<unknown>;
+  on(event: 'notification' | 'error', listener: (value: never) => void): unknown;
+  release(destroy?: boolean): void;
+}
+
 /** The polling option of a worker, when one is given. */
 const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: number } =>
   seconds === undefined ? {} : { pollingIntervalSeconds: seconds };
@@ -74,6 +97,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private _isOwned = false;
   private _boss: PgBoss | undefined;
   private readonly _created = new Set<string>();
+  private readonly _workers = new Map<string, Set<string>>();
+  private _listener: Listener | undefined;
 
   /** The setup of a pg-boss queue connection. */
   static create(name?: string): QueuePgbossSetup {
@@ -95,6 +120,13 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
 
   /** pg-boss keeps no progress. */
   override readonly hasProgress: boolean = false;
+  /** pg-boss throttles keys in clock slots (`sendThrottled`). */
+  override readonly hasKeyWindows: boolean = true;
+  /** pg-boss limits the jobs of a group over every worker (`groupConcurrency`). */
+  override readonly hasGroups: boolean = true;
+  override readonly hasFailedJobs: boolean = true;
+  /** pg-boss runs a job once the jobs it depends on completed (`flow`). */
+  override readonly hasFlows: boolean = true;
 
   /**
    * The pg-boss instance.
@@ -144,6 +176,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     await boss.start();
     this._database = database;
     this._boss = boss;
+    if (this.resolved().isListening !== false) {
+      await this._listen();
+    }
   }
 
   protected async disconnect(): Promise<void> {
@@ -154,6 +189,10 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._database = undefined;
     this._isOwned = false;
     this._created.clear();
+    this._workers.clear();
+    const listener = this._listener;
+    this._listener = undefined;
+    listener?.release(true);
     // pg-boss stops without closing the pool; a shared connection belongs to its own host.
     await boss?.stop({ graceful: true, close: false });
     if (isOwned) {
@@ -170,7 +209,10 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     const boss = this._ready();
     await this._ensure(queue);
     const ids: string[] = [];
-    if (jobs.some((j) => j.key !== undefined) && this._policyOf(queue) !== 'exclusive') {
+    if (
+      jobs.some((j) => j.key !== undefined && j.throttleMs === undefined) &&
+      this._policyOf(queue) !== 'exclusive'
+    ) {
       throw new DeveloperError(
         'leyyo.queue.pgboss.key-needs-exclusive',
         'Jobs with a key go to a queue whose policy is exclusive (.configure({ policies }))',
@@ -184,10 +226,116 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     for (const job of jobs) {
       const envelope: Envelope = { h: { ...job.headers }, v: job.value };
+      if (job.throttleMs !== undefined && job.key !== undefined) {
+        // The key goes as an argument of its own; as `singletonKey` it would hold until finished.
+        const options = this._options(job, false);
+        const seconds = Math.max(1, Math.ceil(job.throttleMs / 1000));
+        const id = await boss.sendThrottled(queue, envelope, options, seconds, job.key);
+        ids.push(id ?? (await this._holder(queue, job.key, true)));
+        continue;
+      }
       const id = await boss.send(queue, envelope, this._options(job));
       ids.push(id ?? (job.key === undefined ? '' : await this._holder(queue, job.key)));
     }
+    await this._notify([queue]);
     return ids;
+  }
+
+  protected override async enqueueFlow(
+    jobs: readonly WireFlowJob[],
+  ): Promise<Record<string, string>> {
+    const boss = this._ready();
+    const queues = [...new Set(jobs.map((j) => j.queue))];
+    for (const queue of queues) {
+      await this._ensure(queue);
+    }
+    const ids = await boss.flow(
+      jobs.map((j) => ({
+        ref: j.ref,
+        name: j.queue,
+        data: { h: { ...j.headers }, v: j.value } satisfies Envelope,
+        options: this._options(j),
+        ...(j.dependsOn.length === 0 ? {} : { dependsOn: [...j.dependsOn] }),
+      })),
+    );
+    await this._notify(queues);
+    return ids;
+  }
+
+  protected override async findFailedJobs(
+    queue: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ readonly items: readonly FailedJob[]; readonly total: number }> {
+    this._ready();
+    await this._ensure(queue);
+    const database = this._database;
+    if (database === undefined) {
+      return { items: [], total: 0 };
+    }
+    const table = this._table();
+    const rows = await database.native.query<FailedRow>(
+      `SELECT id, retry_count, completed_on, output FROM ${table}
+        WHERE name = $1 AND state IN ('failed', 'cancelled')
+        ORDER BY completed_on DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3`,
+      [queue, limit, offset],
+    );
+    const counted = await database.native.query<{ readonly total: string }>(
+      `SELECT count(*) AS total FROM ${table} WHERE name = $1 AND state IN ('failed', 'cancelled')`,
+      [queue],
+    );
+    return {
+      items: rows.rows.map((r) => {
+        const reason = this._reasonOf(r.output);
+        return {
+          queue,
+          id: r.id,
+          attempts: r.retry_count + 1,
+          ...(reason === undefined ? {} : { reason }),
+          ...(r.completed_on === null ? {} : { failedAt: r.completed_on.toISOString() }),
+        };
+      }),
+      total: Number(counted.rows[0]?.total ?? 0),
+    };
+  }
+
+  protected override async retryFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    this._ready();
+    await this._ensure(queue);
+    const known = ids.filter((i) => UUID.test(i));
+    if (known.length === 0 || this._database === undefined) {
+      return;
+    }
+    // pg-boss's own retry gives a failed job one more try and leaves a cancelled one; this one
+    // gives both the tries they had at first, as on the other drivers.
+    await this._database.native.query(
+      `UPDATE ${this._table()}
+        SET state = 'retry', retry_count = 0, completed_on = NULL, output = NULL,
+          start_after = now()
+        WHERE name = $1 AND id = ANY($2::uuid[]) AND state IN ('failed', 'cancelled')`,
+      [queue, known],
+    );
+    await this._notify([queue]);
+  }
+
+  protected override async removeFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    const boss = this._ready();
+    await this._ensure(queue);
+    const known = ids.filter((i) => UUID.test(i));
+    if (known.length === 0 || this._database === undefined) {
+      return;
+    }
+    const failed = await this._database.native.query<{ readonly id: string }>(
+      `SELECT id FROM ${this._table()}
+        WHERE name = $1 AND id = ANY($2::uuid[]) AND state IN ('failed', 'cancelled')`,
+      [queue, known],
+    );
+    if (failed.rows.length > 0) {
+      await boss.deleteJob(
+        queue,
+        failed.rows.map((r) => r.id),
+      );
+    }
   }
 
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
@@ -210,6 +358,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         batchSize: 1,
         includeMetadata: true,
         localConcurrency: options.concurrency,
+        ...(options.groupConcurrency === undefined
+          ? {}
+          : { groupConcurrency: options.groupConcurrency }),
         ...pollingOf(this._pollingSeconds()),
       },
       async ([job]) => {
@@ -234,8 +385,12 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         throw outcome.error instanceof Error ? outcome.error : BaseError.from(outcome.error);
       },
     );
+    const ids = this._workers.get(options.queue) ?? new Set<string>();
+    ids.add(id);
+    this._workers.set(options.queue, ids);
     return {
       stop: async () => {
+        ids.delete(id);
         if (this._boss === boss) {
           await boss.offWork(options.queue, { id, wait: true });
         }
@@ -243,14 +398,85 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     };
   }
 
+  /** Listens for added jobs on a client of its own, and wakes the workers of their queues. */
+  private async _listen(): Promise<void> {
+    const database = this._database;
+    if (database === undefined || this._listener !== undefined) {
+      return;
+    }
+    const schema = this._schema();
+    const listener: Listener = await database.native.connect();
+    listener.on(
+      'notification',
+      (message: { readonly channel: string; readonly payload?: string }) => {
+        const [from, queue] = (message.payload ?? '').split(/:(.*)/s);
+        if (message.channel === CHANNEL && from === schema && queue !== undefined) {
+          for (const worker of this._workers.get(queue) ?? []) {
+            this._boss?.notifyWorker(worker);
+          }
+        }
+      },
+    );
+    listener.on('error', (e: Error) => {
+      log.warn('the pg-boss listener was lost; workers poll until it is back', e, {
+        queue: this.name,
+      });
+      if (this._listener === listener) {
+        this._listener = undefined;
+        listener.release(true);
+        setTimeout(() => {
+          this._listen().catch((again: unknown) => {
+            log.warn('listening again failed', again, { queue: this.name });
+          });
+        }, RELISTEN_MS).unref();
+      }
+    });
+    await listener.query(`LISTEN ${CHANNEL}`);
+    this._listener = listener;
+  }
+
+  /** Tells the listeners of every process that jobs were added to the queues. */
+  private async _notify(queues: readonly string[]): Promise<void> {
+    if (this.resolved().isListening === false || this._database === undefined) {
+      return;
+    }
+    const schema = this._schema();
+    for (const queue of queues) {
+      await this._database.native.query('SELECT pg_notify($1, $2)', [
+        CHANNEL,
+        `${schema}:${queue}`,
+      ]);
+    }
+  }
+
+  /** The schema of pg-boss. */
+  private _schema(): string {
+    return this.resolved().schema ?? 'pgboss';
+  }
+
+  /** The job table of pg-boss, quoted. */
+  private _table(): string {
+    return `"${this._schema().replaceAll('"', '""')}".job`;
+  }
+
+  /** The message of the error a failed job keeps in its output. */
+  private _reasonOf(output: unknown): string | undefined {
+    if (typeof output === 'object' && output !== null && 'message' in output) {
+      const message = (output as { readonly message: unknown }).message;
+      return typeof message === 'string' ? message : undefined;
+    }
+    return undefined;
+  }
+
   /** The pg-boss options of a job: tries, waits and priority. */
-  private _options(job: WireJob): SendOptions {
+  private _options(job: WireJob, isKeyed = true): SendOptions {
     return {
       retryLimit: job.retries,
       retryDelay: Math.ceil(job.retryDelayMs / 1000),
       retryBackoff: job.isBackoff,
       priority: job.priority,
-      ...(job.key === undefined ? {} : { singletonKey: job.key }),
+      ...(job.key === undefined || !isKeyed ? {} : { singletonKey: job.key }),
+      ...(job.group === undefined ? {} : { group: { id: job.group } }),
       ...(job.delayMs === 0 ? {} : { startAfter: new Date(Date.now() + job.delayMs) }),
     };
   }
@@ -312,11 +538,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   }
 
   /** The id of the unfinished job that holds a key; pg-boss answers no id for a job it drops. */
-  private async _holder(queue: string, key: string): Promise<string> {
+  private async _holder(queue: string, key: string, isThrottle = false): Promise<string> {
     const jobs = await this._ready().findJobs<Envelope>(queue, { key });
-    const holder = jobs
-      .filter((j) => j.state === 'created' || j.state === 'retry' || j.state === 'active')
-      .at(-1);
+    // A throttle holds the key also after its job finished: the latest job holds it.
+    const holder = isThrottle
+      ? jobs.toSorted((a, b) => a.createdOn.getTime() - b.createdOn.getTime()).at(-1)
+      : jobs
+          .filter((j) => j.state === 'created' || j.state === 'retry' || j.state === 'active')
+          .at(-1);
     return holder?.id ?? '';
   }
 

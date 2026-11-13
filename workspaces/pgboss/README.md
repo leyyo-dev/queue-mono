@@ -55,6 +55,10 @@ QueuePgboss.create('jobs')
   answered). There every job should carry a key: pg-boss lets one unkeyed job wait or run at a
   time. A queue that exists with another policy is refused; pg-boss cannot change it.
 - Workers look for jobs every `pollingIntervalSeconds` (2 by default, at least 0.5).
+- A worker wakes as soon as a job is added to its queue, by any process: adding sends a
+  `NOTIFY leyyo_queue` and every connection listens on one client of its pool (`isListening`,
+  `QUEUE_PGBOSS_IS_LISTENING`, `true` by default; with `false` workers wait for their next poll). A
+  lost listener is opened again after a second; meanwhile workers poll.
 - Retry waits are whole seconds, rounded up; with `isBackoff` pg-boss adds some jitter.
 - A job that fails at once (`ValidationError`) is cancelled; `getJob` reports a cancelled job as
   `failed`. pg-boss keeps no progress (`hasProgress` is `false`).
@@ -80,6 +84,7 @@ QueuePgboss.create('jobs')
 | `QUEUE_PGBOSS_SSL`                      | boolean \| undefined | (optional), else `SQL_POSTGRES_SSL`                  |        |              |
 | `QUEUE_PGBOSS_SCHEMA`                   | text \| undefined    | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_POLLING_INTERVAL_SECONDS` | number \| undefined  | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_IS_LISTENING`             | boolean \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_RETRIES`                  | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_RETRY_DELAY_MS`           | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_IS_BACKOFF`               | boolean \| undefined | (optional)                                           |        |              |

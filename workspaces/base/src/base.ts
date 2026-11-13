@@ -106,6 +106,57 @@ export interface AddInput<D = unknown> {
    * answered. Once it completes or fails, the key can be added again.
    */
   readonly key?: string;
+  /**
+   * With `key`, a throttle instead: once a job with the key is added, adds of the key within this
+   * many milliseconds add nothing and answer the id of that job, also after it finished. pg-boss
+   * counts the window in clock slots of whole seconds (a slot starts at a multiple of its length),
+   * so a second job may come sooner there. Needs `hasKeyWindows`.
+   */
+  readonly throttleMs?: number;
+  /**
+   * The group of the job (a tenant, a customer): a worker with `groupConcurrency` runs at most that
+   * many jobs of one group at a time. Needs `hasGroups`.
+   */
+  readonly group?: string;
+}
+
+/** A job of a flow (`addFlow`): a job that may wait for other jobs of the flow. */
+export interface FlowJobInput<D = unknown> extends Omit<AddInput<D>, 'key' | 'throttleMs'> {
+  /** The queue of the job, by name or by its policy. */
+  readonly queue: MessagingTarget;
+  /** The name of the job in the flow, unique in it; `dependsOn` and the answer use it. */
+  readonly ref: string;
+  /**
+   * The refs of the jobs that must complete before this one runs. A job is waited for by one job
+   * at most (a flow is a tree); when it fails for good, the job waiting for it never runs.
+   */
+  readonly dependsOn?: readonly string[];
+}
+
+/** What `listFailed` reads: a page of the failed jobs, the latest first. */
+export interface FailedJobQuery {
+  /** How many jobs at most, 1 to 100; 20 by default, corrected into the range. */
+  readonly limit?: number;
+  /** How many jobs to skip; 0 by default, never below. */
+  readonly offset?: number;
+}
+
+/** A job that failed for good. */
+export interface FailedJob {
+  readonly queue: string;
+  readonly id: string;
+  /** The tries made. */
+  readonly attempts: number;
+  /** The message of the error of its last try, when the system keeps one. */
+  readonly reason?: string;
+  /** When it failed, an ISO 8601 time in UTC, when the system keeps it. */
+  readonly failedAt?: string;
+}
+
+/** A page of failed jobs, in the shape of the leyyo lists (`pag`). */
+export interface FailedJobPage {
+  readonly items: readonly FailedJob[];
+  readonly pagination: { readonly limit: number; readonly offset: number; readonly total: number };
 }
 
 /** A job a worker runs. */
@@ -152,6 +203,16 @@ export interface ProcessOptions<D = unknown> {
   readonly handler: (job: Job<D>) => Promise<void>;
   /** How many jobs this process runs at once; 1 by default. */
   readonly concurrency?: number;
+  /**
+   * At most this many jobs of one `group` run at a time, over every worker of the queue. Needs
+   * `hasGroups`.
+   */
+  readonly groupConcurrency?: number;
+  /**
+   * At most `max` jobs start in `durationMs`, over every worker of the queue. Needs
+   * `hasRateLimit`.
+   */
+  readonly rateLimit?: { readonly max: number; readonly durationMs: number };
   /** Why the worker is there, in a few words; it goes to the central application with it. */
   readonly reason?: string;
 }
@@ -176,6 +237,18 @@ export interface WireJob {
   readonly isBackoff: boolean;
   /** The unique key, when one is given. */
   readonly key?: string;
+  /** The throttle of the key, in milliseconds, when one is given. */
+  readonly throttleMs?: number;
+  /** The group, when one is given. */
+  readonly group?: string;
+}
+
+/** A job of a flow as the driver adds it. */
+export interface WireFlowJob extends WireJob {
+  readonly queue: string;
+  readonly ref: string;
+  /** The refs it waits for; every ref is in one `dependsOn` at most. */
+  readonly dependsOn: readonly string[];
 }
 
 /** A job as the driver takes it from the queue. */
@@ -208,6 +281,10 @@ export type JobOutcome =
 export interface WireProcessOptions {
   readonly queue: string;
   readonly concurrency: number;
+  /** At most this many jobs of one group at a time, when given. */
+  readonly groupConcurrency?: number;
+  /** At most `max` jobs start in `durationMs`, when given. */
+  readonly rateLimit?: { readonly max: number; readonly durationMs: number };
   /** Runs one job; never rejects. */
   readonly onJob: (job: WireReceived) => Promise<JobOutcome>;
 }
@@ -223,6 +300,13 @@ export const MAX_PRIORITY = 1000;
 
 /** The longest unique key of a job. */
 export const MAX_KEY_LENGTH = 255;
+
+/** The most jobs of one flow. */
+export const MAX_FLOW_JOBS = 100;
+
+const MAX_FAILED_PAGE = 100;
+const DEFAULT_FAILED_PAGE = 20;
+const MAX_FAILED_IDS = 1000;
 
 /** Headers the connection writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
@@ -303,6 +387,16 @@ export abstract class QueueBase<
   readonly hasJobState: boolean = true;
   /** Whether jobs may carry a unique `key`; a key is refused without it. */
   readonly hasUniqueKey: boolean = true;
+  /** Whether a key may hold a throttle (`throttleMs`); `false` by default. */
+  readonly hasKeyWindows: boolean = false;
+  /** Whether jobs may carry a `group` and workers a `groupConcurrency`; `false` by default. */
+  readonly hasGroups: boolean = false;
+  /** Whether workers may have a `rateLimit`; `false` by default. */
+  readonly hasRateLimit: boolean = false;
+  /** Whether the failed jobs can be listed, tried again and removed; `false` by default. */
+  readonly hasFailedJobs: boolean = false;
+  /** Whether jobs may wait for other jobs (`addFlow`); `false` by default. */
+  readonly hasFlows: boolean = false;
   private readonly _queueSettings: QueueSettings<O, C>;
   private readonly _queueLibrary: unknown;
   private _queueResolved: O | undefined;
@@ -542,6 +636,196 @@ export abstract class QueueBase<
   }
 
   /**
+   * Adds jobs that wait for other jobs: each runs once the jobs of its `dependsOn` completed. The
+   * jobs may be in several queues. Answers the id of every job by its `ref`.
+   * @throws {DeveloperError} `leyyo.queue.no-flows` on a driver without flows,
+   * `leyyo.queue.invalid-flow` for refs that are not a tree, and the errors of `add`.
+   * @throws {QueueUnavailableError} When the server does not take them.
+   */
+  async addFlow(jobs: readonly FlowJobInput[]): Promise<Record<string, string>> {
+    if (!this.hasFlows) {
+      throw this._queueUnsupported(
+        'flows',
+        'hasFlows',
+        'add the jobs one by one, adding the next from the handler of the one before',
+      );
+    }
+    if (jobs.length === 0) {
+      return {};
+    }
+    const wire = this._queueFlowOf(jobs);
+    const ids = await this._queueRun('addFlow', () => this.enqueueFlow(wire));
+    const counts = new Map<string, number>();
+    for (const job of wire) {
+      counts.set(job.queue, (counts.get(job.queue) ?? 0) + 1);
+    }
+    for (const [queue, count] of counts) {
+      queueMetrics.added(this.name, queue, count);
+    }
+    for (const job of jobs) {
+      const queue = messagingPolicyTool.nameOf(job.queue);
+      this._queueWriterOf(queue, messagingPolicyTool.policyOf(job.queue))();
+    }
+    return ids;
+  }
+
+  /**
+   * A page of the failed jobs of a queue, the latest first.
+   * @throws {DeveloperError} `leyyo.queue.no-failed-jobs` on a driver that cannot list them.
+   */
+  async listFailed(target: MessagingTarget, query: FailedJobQuery = {}): Promise<FailedJobPage> {
+    const queue = this._queueFailedOf(target);
+    // Out-of-range values are corrected, never refused (`pag.2.7`).
+    const limit = Math.min(
+      MAX_FAILED_PAGE,
+      Math.max(
+        1,
+        Math.trunc(Number.isFinite(query.limit) ? (query.limit ?? 0) : DEFAULT_FAILED_PAGE),
+      ),
+    );
+    const offset = Math.max(0, Math.trunc(Number.isFinite(query.offset) ? (query.offset ?? 0) : 0));
+    const found = await this._queueRun('listFailed', () =>
+      this.findFailedJobs(queue, limit, offset),
+    );
+    return { items: found.items, pagination: { limit, offset, total: found.total } };
+  }
+
+  /**
+   * Tries failed jobs of a queue again, from their first try; an id that is not a failed job of
+   * the queue is skipped.
+   * @throws {DeveloperError} `leyyo.queue.no-failed-jobs`, `leyyo.queue.invalid-options`.
+   */
+  async retryFailed(target: MessagingTarget, ids: readonly string[]): Promise<void> {
+    const queue = this._queueFailedOf(target);
+    this._queueCheckIds(ids);
+    if (ids.length > 0) {
+      await this._queueRun('retryFailed', () => this.retryFailedJobs(queue, ids));
+    }
+  }
+
+  /**
+   * Removes failed jobs of a queue; an id that is not a failed job of the queue is skipped.
+   * @throws {DeveloperError} `leyyo.queue.no-failed-jobs`, `leyyo.queue.invalid-options`.
+   */
+  async removeFailed(target: MessagingTarget, ids: readonly string[]): Promise<void> {
+    const queue = this._queueFailedOf(target);
+    this._queueCheckIds(ids);
+    if (ids.length > 0) {
+      await this._queueRun('removeFailed', () => this.removeFailedJobs(queue, ids));
+    }
+  }
+
+  /** The queue of a call on failed jobs, on a driver that has them. */
+  private _queueFailedOf(target: MessagingTarget): string {
+    const queue = messagingPolicyTool.nameOf(target);
+    this._queueCheckName(queue);
+    if (!this.hasFailedJobs) {
+      throw this._queueUnsupported(
+        'failed-jobs',
+        'hasFailedJobs',
+        'read the failed jobs in the system itself',
+      );
+    }
+    return queue;
+  }
+
+  /** Checks the ids of a call on failed jobs. */
+  private _queueCheckIds(ids: readonly string[]): void {
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_FAILED_IDS ||
+      !ids.every((i) => typeof i === 'string' && i.length > 0)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        `ids are a list of at most ${String(MAX_FAILED_IDS)} job ids`,
+        {
+          option: 'ids',
+          hint: 'Failed jobs are tried again or removed by their ids, as listFailed(...) answers them.',
+          fix: `Pass the ids of listFailed(...) items, at most ${String(MAX_FAILED_IDS)} at a time.`,
+        },
+      );
+    }
+  }
+
+  /**
+   * The wire jobs of a flow.
+   * @throws {DeveloperError} `leyyo.queue.invalid-flow`.
+   */
+  private _queueFlowOf(jobs: readonly FlowJobInput[]): WireFlowJob[] {
+    const invalid = (reason: string): DeveloperError =>
+      new DeveloperError('leyyo.queue.invalid-flow', `Invalid flow: ${reason}`, {
+        queue: this.name,
+        hint: 'A flow is a tree: each job has a ref of its own and is waited for by one job at most, so every driver can run it.',
+        fix: "Give each job a unique ref and list in dependsOn only refs of the same flow, each in one dependsOn: addFlow([{ queue: 'reports.build', ref: 'report', data, dependsOn: ['a', 'b'] }, { queue: 'reports.fetch', ref: 'a', data }, { queue: 'reports.fetch', ref: 'b', data }]).",
+      });
+    if (jobs.length > MAX_FLOW_JOBS) {
+      throw invalid(`a flow has at most ${String(MAX_FLOW_JOBS)} jobs`);
+    }
+    const refs = new Set<string>();
+    for (const job of jobs) {
+      if (typeof job.ref !== 'string' || job.ref.length === 0 || job.ref.length > MAX_KEY_LENGTH) {
+        throw invalid(`a ref is 1 to ${String(MAX_KEY_LENGTH)} characters`);
+      }
+      if (refs.has(job.ref)) {
+        throw invalid(`the ref ${job.ref} is given twice`);
+      }
+      refs.add(job.ref);
+    }
+    const waitedBy = new Map<string, string>();
+    for (const job of jobs) {
+      for (const ref of job.dependsOn ?? []) {
+        if (!refs.has(ref) || ref === job.ref) {
+          throw invalid(`${job.ref} depends on ${ref}, which is not another job of the flow`);
+        }
+        const other = waitedBy.get(ref);
+        if (other !== undefined) {
+          throw invalid(`${ref} is waited for by ${other} and ${job.ref}; a job by one at most`);
+        }
+        waitedBy.set(ref, job.ref);
+      }
+    }
+    // Every job leads up to a root through the jobs waiting for it; a cycle never does.
+    for (const ref of refs) {
+      const seen = new Set<string>();
+      for (let at: string | undefined = ref; at !== undefined; at = waitedBy.get(at)) {
+        if (seen.has(at)) {
+          throw invalid(`the jobs of ${ref} wait for each other`);
+        }
+        seen.add(at);
+      }
+    }
+    return jobs.map((job) => {
+      const queue = messagingPolicyTool.nameOf(job.queue);
+      this._queueCheckName(queue);
+      messagingPolicyTool.warnUsed('queue', job.queue, 'writer');
+      const rest = { ...job } as Partial<FlowJobInput> & { key?: unknown; throttleMs?: unknown };
+      if (rest.key !== undefined || rest.throttleMs !== undefined) {
+        throw invalid(`${job.ref} has a key; jobs of a flow have none`);
+      }
+      return {
+        ...this._queueWire(job),
+        queue,
+        ref: job.ref,
+        dependsOn: [...(job.dependsOn ?? [])],
+      };
+    });
+  }
+
+  /** The developer error of a feature the driver has not. */
+  private _queueUnsupported(feature: string, flag: string, instead: string): DeveloperError {
+    return new DeveloperError(
+      `leyyo.queue.no-${feature}`,
+      `The ${this.tech} driver has no ${feature.replaceAll('-', ' ')}`,
+      {
+        queue: this.name,
+        hint: `The ${this.tech} system cannot do it (${flag} is false); it is refused rather than ignored.`,
+        fix: `Check ${flag} first and ${instead}, or use a driver that has it.`,
+      },
+    );
+  }
+
+  /**
    * Declares that the service adds jobs to the queue, before its first job: the central
    * application learns of the producer at start (`@Enqueue` does it at bootstrap).
    * @throws {DeveloperError} `leyyo.queue.invalid-queue`, and `leyyo.core.messaging.not-allowed`
@@ -639,12 +923,14 @@ export abstract class QueueBase<
       own: this._queueOwnHooks,
     };
     messagingHookTool.declared(queueHooks, endpoint);
+    const limits = this._queueLimitsOf(queue, options);
     const observe = messagingHookTool.observer(queueHooks, endpoint);
     const start = (): Promise<WireProcessor> =>
       this._queueRun('process', () =>
         this.work({
           queue,
           concurrency,
+          ...limits,
           onJob: (job) => {
             observe();
             return this._queueHandle(queue, job, options.handler);
@@ -673,6 +959,47 @@ export abstract class QueueBase<
           await processor.stop();
         }
       },
+    };
+  }
+
+  /**
+   * The group concurrency and the rate limit of a worker.
+   * @throws {DeveloperError} `leyyo.queue.no-groups`, `leyyo.queue.no-rate-limit`,
+   * `leyyo.queue.invalid-options`.
+   */
+  private _queueLimitsOf(
+    queue: string,
+    options: ProcessOptions<never>,
+  ): Pick<WireProcessOptions, 'groupConcurrency' | 'rateLimit'> {
+    const { groupConcurrency, rateLimit } = options;
+    if (groupConcurrency !== undefined) {
+      if (!this.hasGroups) {
+        throw this._queueUnsupported('groups', 'hasGroups', 'leave groupConcurrency out');
+      }
+      this._queueCheckCount('groupConcurrency', groupConcurrency);
+    }
+    if (rateLimit !== undefined) {
+      if (!this.hasRateLimit) {
+        throw this._queueUnsupported('rate-limit', 'hasRateLimit', 'leave rateLimit out');
+      }
+      this._queueCheckCount('rateLimit.max', rateLimit.max);
+      this._queueCheckCount('rateLimit.durationMs', rateLimit.durationMs);
+    }
+    if (
+      (groupConcurrency ?? 1) < 1 ||
+      (rateLimit !== undefined && (rateLimit.max < 1 || rateLimit.durationMs < 1))
+    ) {
+      throw new DeveloperError('leyyo.queue.invalid-options', 'Limits of a worker are at least 1', {
+        option: groupConcurrency === undefined ? 'rateLimit' : 'groupConcurrency',
+        hint: 'A limit of 0 would never run a job.',
+        fix: `Give at least 1: process({ queue: '${queue}', groupConcurrency: 2, rateLimit: { max: 10, durationMs: 1000 }, handler }).`,
+      });
+    }
+    return {
+      ...(groupConcurrency === undefined ? {} : { groupConcurrency }),
+      ...(rateLimit === undefined
+        ? {}
+        : { rateLimit: { max: rateLimit.max, durationMs: rateLimit.durationMs } }),
     };
   }
 
@@ -743,6 +1070,42 @@ export abstract class QueueBase<
   /** Closes the connection; workers are stopped already. */
   protected abstract disconnect(): Promise<void>;
 
+  /** Adds the jobs of a flow; a driver with `hasFlows` overrides it. */
+  protected enqueueFlow(jobs: readonly WireFlowJob[]): Promise<Record<string, string>> {
+    return Promise.reject(
+      this._queueUnsupported('flows', 'hasFlows', `skip ${String(jobs.length)} jobs`),
+    );
+  }
+
+  /** A page of failed jobs and their total; a driver with `hasFailedJobs` overrides it. */
+  protected findFailedJobs(
+    queue: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ readonly items: readonly FailedJob[]; readonly total: number }> {
+    return Promise.reject(
+      this._queueUnsupported(
+        'failed-jobs',
+        'hasFailedJobs',
+        `skip ${queue} ${String(limit + offset)}`,
+      ),
+    );
+  }
+
+  /** Tries failed jobs again; a driver with `hasFailedJobs` overrides it. */
+  protected retryFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    return Promise.reject(
+      this._queueUnsupported('failed-jobs', 'hasFailedJobs', `skip ${queue} ${String(ids.length)}`),
+    );
+  }
+
+  /** Removes failed jobs; a driver with `hasFailedJobs` overrides it. */
+  protected removeFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
+    return Promise.reject(
+      this._queueUnsupported('failed-jobs', 'hasFailedJobs', `skip ${queue} ${String(ids.length)}`),
+    );
+  }
+
   private _queueWire<D>(input: AddInput<D>): WireJob {
     const own = input.headers ?? {};
     for (const name of Object.keys(own)) {
@@ -786,6 +1149,39 @@ export abstract class QueueBase<
         },
       );
     }
+    if (input.throttleMs !== undefined) {
+      this._queueCheckCount('throttleMs', input.throttleMs);
+      if (!this.hasKeyWindows) {
+        throw this._queueUnsupported('key-windows', 'hasKeyWindows', 'leave throttleMs out');
+      }
+      if (input.key === undefined || input.throttleMs < 1) {
+        throw new DeveloperError(
+          'leyyo.queue.invalid-options',
+          'A throttle needs a key and a window',
+          {
+            option: 'throttleMs',
+            hint: 'A throttle holds the key of a job for a while; without a key there is nothing to hold.',
+            fix: 'Give the key with it: add(queue, { data, key: `digest-${userId}`, throttleMs: 60_000 }).',
+          },
+        );
+      }
+    }
+    if (input.group !== undefined) {
+      if (!this.hasGroups) {
+        throw this._queueUnsupported('groups', 'hasGroups', 'leave group out');
+      }
+      if (input.group.length === 0 || input.group.length > MAX_KEY_LENGTH) {
+        throw new DeveloperError(
+          'leyyo.queue.invalid-options',
+          `A group is from 1 to ${String(MAX_KEY_LENGTH)} characters`,
+          {
+            option: 'group',
+            hint: 'A group names the jobs a worker limits together (a tenant, a customer).',
+            fix: 'Give a short non-empty group, e.g. the tenant id.',
+          },
+        );
+      }
+    }
     if (!this.hasPriority && (input.priority ?? 0) > 0) {
       throw new DeveloperError(
         'leyyo.queue.no-priority',
@@ -814,6 +1210,8 @@ export abstract class QueueBase<
       retryDelayMs: input.retryDelayMs ?? defaults.retryDelayMs ?? 1000,
       isBackoff: input.isBackoff ?? defaults.isBackoff ?? false,
       ...(input.key === undefined ? {} : { key: input.key }),
+      ...(input.throttleMs === undefined ? {} : { throttleMs: input.throttleMs }),
+      ...(input.group === undefined ? {} : { group: input.group }),
     };
   }
 

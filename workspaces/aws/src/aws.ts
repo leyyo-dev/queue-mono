@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DeveloperError, logger } from '@leyyo/core';
 import {
   QueueBase,
@@ -75,6 +76,8 @@ const MAX_NAME = 80;
 /** SQS sends at most 10 messages in one call. */
 const BATCH = 10;
 const FAILED = '--failed';
+/** The suffix SQS gives the name of a FIFO queue. */
+const FIFO = '.fifo';
 
 const log = logger.named('leyyo.queue.aws');
 
@@ -88,7 +91,8 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
  * `<name>--failed`. Retries and their waits are kept in the message and done by hiding it again;
  * a running job stays hidden while it runs. SQS has no priorities, no progress and no way to read
  * a job, delays are whole seconds up to 15 minutes, and a job may now and then run twice (standard
- * queues deliver at least once).
+ * queues deliver at least once). A queue of `fifoQueues` is a FIFO queue (`<name>.fifo`): its jobs
+ * come in the order they were added, each once, and none is delayed.
  */
 export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   private readonly _library: QueueAwsNative;
@@ -179,9 +183,10 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
-    const delays = jobs.map((j) => this._delayOf(j));
+    const isFifo = this._isFifo(queue);
+    const delays = jobs.map((j) => this._delayOf(j, isFifo));
     const client = this._ready();
-    const url = await this._url(this._wireName(queue));
+    const url = await this._url(this._mainName(queue));
     const ids: string[] = [];
     for (let from = 0; from < jobs.length; from += BATCH) {
       const part = jobs.slice(from, from + BATCH);
@@ -192,6 +197,9 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             Id: String(index),
             MessageBody: JSON.stringify(this._envelope(j)),
             DelaySeconds: delays[from + index] ?? 0,
+            // One group per queue keeps the order of the whole queue; a new id per job keeps SQS
+            // from dropping a job as a duplicate of one with the same body.
+            ...(isFifo ? { MessageGroupId: queue, MessageDeduplicationId: randomUUID() } : {}),
           })),
         }),
       );
@@ -220,7 +228,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   protected async work(options: WireProcessOptions): Promise<WireProcessor> {
     const client = this._ready();
     const wireName = this._wireName(options.queue);
-    const url = await this._url(wireName);
+    const url = await this._url(this._mainName(options.queue));
     await this._url(wireName + FAILED);
     const abort = new AbortController();
     const running = new Set<Promise<void>>();
@@ -368,8 +376,20 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   /** @throws {DeveloperError} `leyyo.queue.aws.delay-too-long` above 15 minutes. */
-  private _delayOf(job: WireJob): number {
+  private _delayOf(job: WireJob, isFifo: boolean): number {
     const seconds = Math.ceil(job.delayMs / 1000);
+    if (isFifo && seconds > 0) {
+      throw new DeveloperError(
+        'leyyo.queue.aws.fifo-delay',
+        'An SQS FIFO queue delays no single job',
+        {
+          queue: this.name,
+          delayMs: job.delayMs,
+          hint: 'SQS FIFO queues take a delay for the whole queue only, never per message, so a delayed job would break their order.',
+          fix: 'Leave delayMs out for this queue, or take the queue out of fifoQueues.',
+        },
+      );
+    }
     if (seconds > MAX_DELAY_SECONDS) {
       throw new DeveloperError(
         'leyyo.queue.aws.delay-too-long',
@@ -389,6 +409,16 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
    * The SQS name of a queue: dots become `_`, which Leyyo names never have.
    * @throws {DeveloperError} `leyyo.queue.aws.name-too-long` above 80 characters with `--failed`.
    */
+  /** Whether the queue is a FIFO queue of the options. */
+  private _isFifo(queue: string): boolean {
+    return this.resolved().fifoQueues?.includes(queue) === true;
+  }
+
+  /** The SQS name of the queue jobs are added to; `.fifo` at the end for a FIFO queue. */
+  private _mainName(queue: string): string {
+    return this._wireName(queue) + (this._isFifo(queue) ? FIFO : '');
+  }
+
   private _wireName(queue: string): string {
     const wireName = queue.replaceAll('.', '_');
     if (wireName.length + FAILED.length > MAX_NAME) {
@@ -410,7 +440,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   private async _url(wireName: string): Promise<string> {
     let url = this._urls.get(wireName);
     if (url === undefined) {
-      const result = await this._ready().send(new CreateQueueCommand({ QueueName: wireName }));
+      const result = await this._ready().send(
+        new CreateQueueCommand({
+          QueueName: wireName,
+          ...(wireName.endsWith(FIFO) ? { Attributes: { FifoQueue: 'true' } } : {}),
+        }),
+      );
       url = result.QueueUrl ?? '';
       this._urls.set(wireName, url);
     }

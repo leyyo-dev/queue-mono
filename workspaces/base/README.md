@@ -75,6 +75,31 @@ await queues.get().getJob('emails.send-welcome', id); // { state, attempts, prog
   `hasUniqueKey`; a priority above 0, `job.progress`, `getJob` and a `key` are refused there.
 - A rejection is a failed try. A `ValidationError` fails the job at once; after its last try a job
   stays `failed` (`JobState`: `waiting`, `delayed`, `active`, `completed`, `failed`).
+- `throttleMs` with a `key` is a throttle: once a job with the key is added, adds of the key within
+  the window add nothing and answer its id, also after it finished (`hasKeyWindows`: BullMQ counts
+  the window from the first add; pg-boss in clock slots of whole seconds, so a second job may come
+  sooner there). A debounce stays each library's own (their meanings differ).
+- `group` on a job and `groupConcurrency` on a worker: at most that many jobs of one group run at
+  a time, over every worker (`hasGroups`: pg-boss; BullMQ has groups only in its paid version).
+- `rateLimit: { max, durationMs }` on a worker: at most `max` jobs start in `durationMs`, over every
+  worker of the queue (`hasRateLimit`: BullMQ's limiter).
+- `listFailed(queue, { limit, offset })` answers `{ items, pagination }` of the failed jobs, the
+  latest first (`id`, `attempts`, `reason`, `failedAt`); `retryFailed(queue, ids)` runs them again
+  with all their tries, `removeFailed(queue, ids)` deletes them; other ids are skipped
+  (`hasFailedJobs`: BullMQ, pg-boss; SQS keeps them in `<name>--failed`).
+- `addFlow([...])` adds jobs that wait for others: each runs once the jobs of its `dependsOn`
+  completed, in any queues, and the ids come back by `ref`. A flow is a tree (a job is waited for
+  by one job at most); a job whose dependency failed for good never runs (`hasFlows`: BullMQ
+  flows, pg-boss `flow`; on a Redis Cluster a BullMQ flow keeps its jobs in one queue, and pg-boss
+  releases a job at its next flow check, 5 seconds by default).
+
+  ```ts
+  const ids = await queue.addFlow([
+    { queue: 'reports.build', ref: 'report', data: { id }, dependsOn: ['sales', 'stock'] },
+    { queue: 'reports.fetch', ref: 'sales', data: { id, part: 'sales' } },
+    { queue: 'reports.fetch', ref: 'stock', data: { id, part: 'stock' } },
+  ]);
+  ```
 
 ## Workers and dispatchers
 
@@ -246,6 +271,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.attached`             | This queue setup is already attached; create a new one           |
 | `leyyo.queue.duplicate-name`       | A queue connection of this name is already attached              |
 | `leyyo.queue.duplicate-queue`      | ${name} is run by both ${other} and ${target}                    |
+| `leyyo.queue.invalid-flow`         | Invalid flow: ${reason}                                          |
 | `leyyo.queue.invalid-data-version` | A data version is a positive integer                             |
 | `leyyo.queue.invalid-name`         | A queue connection name is kebab-case                            |
 | `leyyo.queue.invalid-options`      | concurrency is a positive integer                                |
@@ -253,9 +279,14 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.invalid-queue`        | A queue is <domain>.<command> in kebab-case                      |
 | `leyyo.queue.missing-options`      | A queue setup needs .configure(...) before .attach()             |
 | `leyyo.queue.no-enqueue`           | @Dispatcher ${cls.name} has no @Enqueue methods                  |
+| `leyyo.queue.no-failed-jobs`       | The ${this.tech} driver has no failed jobs                       |
+| `leyyo.queue.no-flows`             | The ${this.tech} driver has no flows                             |
+| `leyyo.queue.no-groups`            | The ${this.tech} driver has no groups                            |
+| `leyyo.queue.no-key-windows`       | The ${this.tech} driver has no key windows                       |
 | `leyyo.queue.no-job-state`         | The ${this.tech} driver cannot tell where a job is               |
 | `leyyo.queue.no-priority`          | The ${this.tech} driver takes jobs in the order they come        |
 | `leyyo.queue.no-progress`          | The ${this.tech} driver keeps no progress                        |
+| `leyyo.queue.no-rate-limit`        | The ${this.tech} driver has no rate limit                        |
 | `leyyo.queue.no-unique-key`        | The ${this.tech} driver keeps no unique keys                     |
 | `leyyo.queue.not-a-dispatcher`     | An @Enqueue method runs only in a @Dispatcher class              |
 | `leyyo.queue.not-found`            | No queue connection of this name                                 |

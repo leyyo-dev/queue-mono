@@ -15,6 +15,11 @@ export interface QueuePgbossConf extends SqlPostgresOptions, QueueOptions {
   readonly schema?: string | undefined;
   /** Seconds between two looks for new jobs, at least 0.5; 2 when missing. */
   readonly pollingIntervalSeconds?: number | undefined;
+  /**
+   * Whether a worker of this process is woken as soon as a job is added to its queue (LISTEN /
+   * NOTIFY on one client of the pool) instead of at its next poll; `true` by default.
+   */
+  readonly isListening?: boolean | undefined;
 }
 
 /** The options of a pg-boss queue connection: those of the config and the queue policies. */
@@ -40,6 +45,7 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   @Field('text | undefined') schema: string | undefined;
   /** `QUEUE_PGBOSS_POLLING_INTERVAL_SECONDS`: seconds between two looks for jobs; 2 when missing. */
   @Field('number | undefined') pollingIntervalSeconds: number | undefined;
+  @Field('boolean | undefined') isListening: boolean | undefined;
   /** `QUEUE_PGBOSS_RETRIES`: tries of a failed job after the first; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `QUEUE_PGBOSS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */

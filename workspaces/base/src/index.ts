@@ -20,12 +20,17 @@ export type { JobState } from './job-state.ts';
 export { queueMetrics, type JobResult, type MetricFactory, type QueueMetrics } from './metrics.ts';
 export { queues, type QueuePool } from './pool.ts';
 export {
+  MAX_FLOW_JOBS,
   MAX_KEY_LENGTH,
   MAX_PRIORITY,
   QUEUE_DEFAULT_NAME,
   QueueBase,
   RESERVED_HEADERS,
   type AddInput,
+  type FailedJob,
+  type FailedJobPage,
+  type FailedJobQuery,
+  type FlowJobInput,
   type Job,
   type JobInfo,
   type JobOutcome,
@@ -35,6 +40,7 @@ export {
   type QueueOptions,
   type QueueRoot,
   type QueueSettings,
+  type WireFlowJob,
   type WireJob,
   type WireProcessOptions,
   type WireProcessor,

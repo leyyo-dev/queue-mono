@@ -324,4 +324,187 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
   });
+
+  describe(`[${n}.6] throttles`, () => {
+    it(`[${n}.6.1] a throttled key adds one job for its window, also after it finished, or the driver refuses windows`, async () => {
+      const queueName = name('send-digest');
+      if (!queue.hasKeyWindows) {
+        await expect(
+          queue.add(queueName, { data: 1, key: 'user-1', throttleMs: 10_000 }),
+        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-key-windows' }));
+        return;
+      }
+      // A window counted in clock slots may start any moment; begin early in one.
+      if (Date.now() % 10_000 > 6_000) {
+        await pause(10_000 - (Date.now() % 10_000) + 100);
+      }
+      const first = await queue.add(queueName, { data: 1, key: 'user-1', throttleMs: 10_000 });
+      const runs: number[] = [];
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: (job) => {
+          runs.push(job.data);
+          return Promise.resolve();
+        },
+      });
+      await until(() => runs.length === 1, waitMs);
+      await settled(queueName, first, 'completed');
+      const again = await queue.add(queueName, { data: 2, key: 'user-1', throttleMs: 10_000 });
+      expect(again).toBe(first);
+      await pause(500);
+      expect(runs).toEqual([1]);
+      await processor.stop();
+    }, 60_000);
+  });
+
+  describe(`[${n}.7] groups`, () => {
+    it(`[${n}.7.1] a worker runs at most groupConcurrency jobs of one group, or the driver refuses groups`, async () => {
+      const queueName = name('sync-tenant');
+      if (!queue.hasGroups) {
+        await expect(queue.add(queueName, { data: 'a', group: 'a' })).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-groups' }),
+        );
+        await expect(
+          queue.process({
+            queue: queueName,
+            groupConcurrency: 1,
+            handler: () => Promise.resolve(),
+          }),
+        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-groups' }));
+        return;
+      }
+      const active = new Map<string, number>();
+      const most = new Map<string, number>();
+      let done = 0;
+      const processor = await queue.process<string>({
+        queue: queueName,
+        concurrency: 4,
+        groupConcurrency: 1,
+        handler: async (job) => {
+          const now = (active.get(job.data) ?? 0) + 1;
+          active.set(job.data, now);
+          most.set(job.data, Math.max(most.get(job.data) ?? 0, now));
+          await pause(300);
+          active.set(job.data, now - 1);
+          done++;
+        },
+      });
+      await queue.addMany(queueName, [
+        { data: 'a', group: 'a' },
+        { data: 'a', group: 'a' },
+        { data: 'a', group: 'a' },
+        { data: 'b', group: 'b' },
+      ]);
+      await until(() => done === 4, waitMs * 2);
+      expect(most.get('a')).toBe(1);
+      await processor.stop();
+    }, 60_000);
+  });
+
+  describe(`[${n}.8] rate limits`, () => {
+    it(`[${n}.8.1] a worker starts at most max jobs in durationMs, or the driver refuses rate limits`, async () => {
+      const queueName = name('call-api');
+      const rateLimit = { max: 2, durationMs: 1000 };
+      if (!queue.hasRateLimit) {
+        await expect(
+          queue.process({ queue: queueName, rateLimit, handler: () => Promise.resolve() }),
+        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-rate-limit' }));
+        return;
+      }
+      const startedAt: number[] = [];
+      await queue.addMany(queueName, [{ data: 1 }, { data: 2 }, { data: 3 }, { data: 4 }]);
+      const processor = await queue.process({
+        queue: queueName,
+        concurrency: 4,
+        rateLimit,
+        handler: () => {
+          startedAt.push(Date.now());
+          return Promise.resolve();
+        },
+      });
+      await until(() => startedAt.length === 4, waitMs);
+      expect((startedAt[2] ?? 0) - (startedAt[0] ?? 0)).toBeGreaterThanOrEqual(900);
+      await processor.stop();
+    }, 60_000);
+  });
+
+  describe(`[${n}.9] failed jobs`, () => {
+    it(`[${n}.9.1] failed jobs are listed, tried again and removed, or the driver refuses them`, async () => {
+      const queueName = name('render-pdf');
+      if (!queue.hasFailedJobs) {
+        await expect(queue.listFailed(queueName)).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-failed-jobs' }),
+        );
+        return;
+      }
+      let isFailing = true;
+      const runs: number[] = [];
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: (job) => {
+          runs.push(job.data);
+          return isFailing ? Promise.reject(new Error('broken')) : Promise.resolve();
+        },
+      });
+      const [first = '', second = ''] = await queue.addMany(queueName, [
+        { data: 1, retries: 0 },
+        { data: 2, retries: 0 },
+      ]);
+      await until(async () => (await queue.listFailed(queueName)).pagination.total === 2, waitMs);
+      const page = await queue.listFailed(queueName, { limit: 1, offset: 0 });
+      expect(page.pagination).toEqual({ limit: 1, offset: 0, total: 2 });
+      expect(page.items).toHaveLength(1);
+      const all = await queue.listFailed(queueName, { limit: 500, offset: -3 });
+      expect(all.pagination).toEqual({ limit: 100, offset: 0, total: 2 });
+      expect(all.items.map((i) => i.id).sort()).toEqual([first, second].sort());
+      expect(all.items.every((i) => i.queue === queueName && i.attempts === 1)).toBe(true);
+      isFailing = false;
+      await queue.retryFailed(queueName, [first, 'no-such-job']);
+      await until(() => runs.filter((r) => r === 1).length === 2, waitMs);
+      await settled(queueName, first, 'completed');
+      await queue.removeFailed(queueName, [second]);
+      await until(async () => (await queue.listFailed(queueName)).pagination.total === 0, waitMs);
+      expect(runs.filter((r) => r === 2)).toHaveLength(1);
+      await processor.stop();
+    }, 60_000);
+  });
+
+  describe(`[${n}.10] flows`, () => {
+    it(`[${n}.10.1] a job of a flow runs after the jobs it depends on, or the driver refuses flows`, async () => {
+      const queueName = name('build-bundle');
+      const report = { queue: queueName, ref: 'report', data: 'report', dependsOn: ['a', 'b'] };
+      const parts = [
+        { queue: queueName, ref: 'a', data: 'a' },
+        { queue: queueName, ref: 'b', data: 'b' },
+      ];
+      if (!queue.hasFlows) {
+        await expect(queue.addFlow([report, ...parts])).rejects.toThrow(
+          expect.objectContaining({ code: 'leyyo.queue.no-flows' }),
+        );
+        return;
+      }
+      await expect(
+        queue.addFlow([
+          report,
+          ...parts,
+          { queue: queueName, ref: 'c', data: 'c', dependsOn: ['a'] },
+        ]),
+      ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.invalid-flow' }));
+      const order: string[] = [];
+      const processor = await queue.process<string>({
+        queue: queueName,
+        concurrency: 2,
+        handler: (job) => {
+          order.push(job.data);
+          return Promise.resolve();
+        },
+      });
+      const ids = await queue.addFlow([report, ...parts]);
+      expect(Object.keys(ids).sort()).toEqual(['a', 'b', 'report']);
+      await until(() => order.length === 3, waitMs * 2);
+      expect(order[2]).toBe('report');
+      await settled(queueName, ids['report'] ?? '', 'completed');
+      await processor.stop();
+    }, 60_000);
+  });
 }
