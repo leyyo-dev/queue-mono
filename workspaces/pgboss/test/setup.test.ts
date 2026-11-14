@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeveloperError } from '@leyyo/core';
-import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
+import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import {
   QueueAuthenticationError,
   queues,
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
-import { QUEUE_PGBOSS_CONFIG, QueuePgboss } from '@leyyo/queue-pgboss';
+import { QUEUE_PGBOSS_CONFIG, QueuePgboss, QueuePgbossConfig } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 
@@ -73,6 +73,25 @@ describe('[3.1] setup without a server', () => {
     expect(map('42501')).toBeInstanceOf(QueueAuthenticationError);
     expect(map('57014')).toBeInstanceOf(QueueTimeoutError);
     expect(map('08006')).toBeInstanceOf(QueueUnavailableError);
+  });
+
+  it('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+    const sealed = registry.get(Sealed);
+    const fields: (keyof QueuePgbossConfig)[] = [
+      'schema',
+      'isBaggageTrusted',
+      'pollingIntervalSeconds',
+      'isListening',
+      'retries',
+      'retryDelayMs',
+      'isBackoff',
+      'jobTimeoutMs',
+      'heartbeatSeconds',
+    ];
+    expect(fields.filter((f) => registry.has(QueuePgbossConfig, sealed, f))).toEqual([
+      'schema',
+      'isBaggageTrusted',
+    ]);
   });
 });
 

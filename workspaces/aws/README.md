@@ -50,9 +50,12 @@ QueueAws.create('local')
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
   (`hasUniqueKey`), no debounce (`hasDebounce`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
-- Jobs are sent in batches of 10. When a batch fails after others went, the
-  `QueueUnavailableError` carries `ids`: the id of every job sent, by its place, `''` for those
-  not sent, so a caller adds only the rest again.
+- Jobs are sent in batches of 10. When a batch fails after others went, the error carries `ids`:
+  the id of every job sent, by its place, `''` for those not sent, so a caller adds only the rest
+  again. A batch SQS answers with failed entries fails with their codes in `reasons`:
+  `QueueJobRejectedError` (400) when one of them is the sender's fault (`SenderFault`: too large,
+  an invalid body or attribute), sent again as it is it fails again; `QueueBatchError` (500) when
+  SQS failed them on its side. Neither marks the connection down.
 - A receive that fails is logged, reports the connection down and is tried again after a
   growing wait (1 s doubled up to 30 s); the first that works reports it up. When SQS answers that
   the queue does not exist, its URL is looked up (and the queue made) again.

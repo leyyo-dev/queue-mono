@@ -8,6 +8,8 @@
   },
   "leyyo.queue.error": {
     "QueueAuthenticationError": "Queue connection {{queue}} refused the credentials or a grant ({{op}})",
+    "QueueBatchError": "Queue connection {{queue}} failed some jobs of a batch ({{op}})",
+    "QueueJobRejectedError": "Queue connection {{queue}} refused jobs as they were sent ({{op}})",
     "QueueTimeoutError": "Queue connection {{queue}} did not finish the call in time ({{op}})",
     "QueueUnavailableError": "Queue connection {{queue}} is unavailable ({{op}})"
   }

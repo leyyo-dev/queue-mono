@@ -1,4 +1,4 @@
-import { Config, Field } from '@leyyo/core';
+import { Config, Field, Sealed } from '@leyyo/core';
 import { CacheIoredisConfig, type CacheIoredisOptions } from '@leyyo/cache-ioredis';
 import type { QueueOptions } from '@leyyo/queue';
 
@@ -34,7 +34,7 @@ export interface QueueBullmqOptions extends CacheIoredisOptions, QueueOptions {
 @Config(QUEUE_BULLMQ_CONFIG, { prefix: 'QUEUE_BULLMQ', onDemand: true, fallback: 'CACHE_IOREDIS' })
 export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmqOptions {
   /** `QUEUE_BULLMQ_KEY_PREFIX`: the prefix of BullMQ's keys; `bull` when missing. */
-  @Field('text | undefined') keyPrefix: string | undefined;
+  @Field('text | undefined') @Sealed() keyPrefix: string | undefined;
   /** `QUEUE_BULLMQ_RETRIES`: tries of a failed job after the first; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `QUEUE_BULLMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
@@ -42,7 +42,7 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   /** `QUEUE_BULLMQ_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
   /** `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('integer | undefined') jobTimeoutMs: number | undefined;
   /** `QUEUE_BULLMQ_LOCK_DURATION_MS`: the lock of a running job; 30000 when missing. */

@@ -291,9 +291,11 @@ The error classes the package defines.
 | `QueueUnavailableError`    | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}})                     |
 | `QueueAuthenticationError` | `BaseError`               | Queue connection {{queue}} refused the credentials or a grant ({{op}}) |
 | `QueueTimeoutError`        | `GatewayTimeoutError`     | Queue connection {{queue}} did not finish the call in time ({{op}})    |
+| `QueueJobRejectedError`    | `BadRequestError`         | Queue connection {{queue}} refused jobs as they were sent ({{op}})     |
+| `QueueBatchError`          | `BaseError`               | Queue connection {{queue}} failed some jobs of a batch ({{op}})        |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
-(`QueueAuthenticationError`, 500) and a call that timed out or was throttled (`QueueTimeoutError`, 504) fail that call only; each driver maps its library's errors to them (`errorClassOf`).
+(`QueueAuthenticationError`, 500), a call that timed out or was throttled (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`).
 
 ## Developer error codes
 

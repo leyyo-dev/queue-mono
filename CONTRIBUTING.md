@@ -55,6 +55,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `.native(...)`, `.attach()`); its config `Queue{Driver}Config` (`QUEUE_{DRIVER}_*`) is on
   demand. `.attach()` adds the connection to the pool (`queues.get(name)`, `main` by default), and
   `QueueHost` opens and closes them with the lifecycle.
+- The fields of a config that name, reach or authenticate the server, or say where it keeps the
+  jobs or whom it trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, and the root's
+  connection fields) are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job
+  timeouts, locks, polling) are not. Each driver's setup test checks which.
 - BullMQ and pg-boss build on `@leyyo/cache-ioredis` and `@leyyo/sql-postgres` (`dsr.5`): their
   configs extend the root's under their own prefix with a `fallback`, and `QueueBase.shareOf`
   finds an attached root connection with the same parameters to share.

@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { connections, DeveloperError, logger } from '@leyyo/core';
 import {
   QueueAuthenticationError,
+  QueueBatchError,
   QueueBase,
+  QueueJobRejectedError,
   QueueSetup,
   QueueTimeoutError,
-  QueueUnavailableError,
   type JobInfo,
   type JobOutcome,
   type QueueSettings,
@@ -264,7 +265,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       }
       const failed = result.Failed ?? [];
       if (failed.length > 0) {
-        throw new QueueUnavailableError({
+        // Entries SQS refused as they were sent fail again as they are (400); entries it failed on
+        // its side fail this call only: neither marks the connection down.
+        const cls = failed.some((f) => f.SenderFault === true)
+          ? QueueJobRejectedError
+          : QueueBatchError;
+        throw new cls({
           queue: this.name,
           op: 'add',
           name: queue,

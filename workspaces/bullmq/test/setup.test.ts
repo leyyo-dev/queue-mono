@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeveloperError } from '@leyyo/core';
-import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
+import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import {
@@ -9,7 +9,7 @@ import {
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
-import { QUEUE_BULLMQ_CONFIG, QueueBullmq } from '@leyyo/queue-bullmq';
+import { QUEUE_BULLMQ_CONFIG, QueueBullmq, QueueBullmqConfig } from '@leyyo/queue-bullmq';
 
 // Nothing listens here, so a connection the queue opens itself fails.
 const NOWHERE = 'redis://127.0.0.1:1/0';
@@ -64,6 +64,24 @@ describe('[3.1] setup without a server', () => {
     );
     expect(map(new Error('Command timed out'))).toBeInstanceOf(QueueTimeoutError);
     expect(map(new Error('Connection is closed.'))).toBeInstanceOf(QueueUnavailableError);
+  });
+
+  it('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+    const sealed = registry.get(Sealed);
+    const fields: (keyof QueueBullmqConfig)[] = [
+      'keyPrefix',
+      'isBaggageTrusted',
+      'retries',
+      'retryDelayMs',
+      'isBackoff',
+      'jobTimeoutMs',
+      'lockDurationMs',
+      'maxStalledCount',
+    ];
+    expect(fields.filter((f) => registry.has(QueueBullmqConfig, sealed, f))).toEqual([
+      'keyPrefix',
+      'isBaggageTrusted',
+    ]);
   });
 });
 

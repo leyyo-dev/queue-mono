@@ -1,12 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import {
+  BadRequestError,
+  config,
+  DeveloperError,
+  envSource,
+  registry,
+  Sealed,
+  ServiceUnavailableError,
+  stereotypes,
+} from '@leyyo/core';
 import {
   QueueAuthenticationError,
+  QueueBatchError,
+  QueueJobRejectedError,
   queues,
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
-import { QUEUE_AWS_CONFIG, QueueAws } from '@leyyo/queue-aws';
+import { QUEUE_AWS_CONFIG, QueueAws, QueueAwsConfig } from '@leyyo/queue-aws';
 
 afterEach(() => {
   config.$testReset();
@@ -47,6 +58,23 @@ describe('[3.2] config', () => {
       retries: 5,
     });
     expect(jobs.$leyyo.options()).toMatchObject({ region: 'eu-central-1' });
+  });
+
+  it('[3.2.2] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+    const sealed = registry.get(Sealed);
+    const fields: (keyof QueueAwsConfig)[] = [
+      'region',
+      'endpoint',
+      'isBaggageTrusted',
+      'retries',
+      'retryDelayMs',
+      'isBackoff',
+    ];
+    expect(fields.filter((f) => registry.has(QueueAwsConfig, sealed, f))).toEqual([
+      'region',
+      'endpoint',
+      'isBaggageTrusted',
+    ]);
   });
 });
 
@@ -168,6 +196,51 @@ describe('[3.3] failures of SQS', () => {
     expect(await add('InvalidClientTokenId')).toBeInstanceOf(QueueAuthenticationError);
     expect(await add('ThrottlingException')).toBeInstanceOf(QueueTimeoutError);
     expect(await add('InternalError')).toBeInstanceOf(QueueUnavailableError);
+    inner._client = undefined;
+  });
+
+  it('[3.3.4] entries SQS refused as sent are QueueJobRejectedError (400), entries it failed on its side QueueBatchError; neither marks the connection down', async () => {
+    const queue = QueueAws.create('partial').configure({ region: 'us-east-1' }).attach();
+    let failure: { Id: string; Code: string; SenderFault: boolean } = {
+      Id: '1',
+      Code: 'x',
+      SenderFault: false,
+    };
+    const fake = fakeSqs((name) => {
+      if (name === 'CreateQueueCommand') {
+        return { QueueUrl: 'https://sqs/q' };
+      }
+      return { Successful: [{ Id: '0', MessageId: 'm0' }], Failed: [failure] };
+    });
+    const inner = queue as unknown as {
+      _client: unknown;
+      enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
+    };
+    inner._client = fake;
+    const job = {
+      value: '{}',
+      headers: {},
+      delayMs: 0,
+      priority: 0,
+      retries: 0,
+      retryDelayMs: 0,
+      isBackoff: false,
+    };
+    const add = (code: string, isSender: boolean): Promise<unknown> => {
+      failure = { Id: '1', Code: code, SenderFault: isSender };
+      return inner.enqueue('emails.send-two', [job, job]).catch((e: unknown) => e);
+    };
+    const rejected = await add('InvalidParameterValue', true);
+    expect(rejected).toBeInstanceOf(QueueJobRejectedError);
+    expect(rejected).toBeInstanceOf(BadRequestError);
+    expect((rejected as QueueJobRejectedError).params).toMatchObject({
+      reasons: ['InvalidParameterValue'],
+      ids: ['m0', ''],
+    });
+    const failed = await add('InternalError', false);
+    expect(failed).toBeInstanceOf(QueueBatchError);
+    expect(failed).not.toBeInstanceOf(ServiceUnavailableError);
+    expect((failed as QueueBatchError).params).toMatchObject({ ids: ['m0', ''] });
     inner._client = undefined;
   });
 });

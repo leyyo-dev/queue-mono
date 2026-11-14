@@ -1,4 +1,4 @@
-import { Alias, Config, Field } from '@leyyo/core';
+import { Alias, Config, Field, Sealed } from '@leyyo/core';
 import type { QueueOptions } from '@leyyo/queue';
 
 /** The FQN of `QueueAwsConfig`, its token in `.configure(...)`. */
@@ -29,9 +29,9 @@ export interface QueueAwsOptions extends QueueOptions {
 @Config(QUEUE_AWS_CONFIG, { prefix: 'QUEUE_AWS', onDemand: true })
 export class QueueAwsConfig implements QueueAwsOptions {
   /** `QUEUE_AWS_REGION`, or `AWS_REGION`. */
-  @Field('text | undefined') @Alias('AWS_REGION') region: string | undefined;
+  @Field('text | undefined') @Alias('AWS_REGION') @Sealed() region: string | undefined;
   /** `QUEUE_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL`. */
-  @Field('text | undefined') @Alias('AWS_ENDPOINT_URL_SQS', 'AWS_ENDPOINT_URL') endpoint:
+  @Field('text | undefined') @Alias('AWS_ENDPOINT_URL_SQS', 'AWS_ENDPOINT_URL') @Sealed() endpoint:
     string | undefined;
   /** `QUEUE_AWS_RETRIES`: tries of a failed job after the first; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
@@ -40,5 +40,5 @@ export class QueueAwsConfig implements QueueAwsOptions {
   /** `QUEUE_AWS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
   /** `QUEUE_AWS_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
 }

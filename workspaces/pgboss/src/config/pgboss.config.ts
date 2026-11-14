@@ -1,4 +1,4 @@
-import { Config, Field } from '@leyyo/core';
+import { Config, Field, Sealed } from '@leyyo/core';
 import { SqlPostgresConfig, type SqlPostgresOptions } from '@leyyo/sql-postgres';
 import type { QueueOptions } from '@leyyo/queue';
 import type { QueuePolicy } from 'pg-boss';
@@ -48,7 +48,7 @@ export interface QueuePgbossOptions extends QueuePgbossConf {
 @Config(QUEUE_PGBOSS_CONFIG, { prefix: 'QUEUE_PGBOSS', onDemand: true, fallback: 'SQL_POSTGRES' })
 export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossConf {
   /** `QUEUE_PGBOSS_SCHEMA`: the schema of pg-boss's tables; `pgboss` when missing. */
-  @Field('text | undefined') schema: string | undefined;
+  @Field('text | undefined') @Sealed() schema: string | undefined;
   /** `QUEUE_PGBOSS_POLLING_INTERVAL_SECONDS`: seconds between two looks for jobs; 2 when missing. */
   @Field('number | undefined') pollingIntervalSeconds: number | undefined;
   @Field('boolean | undefined') isListening: boolean | undefined;
@@ -59,7 +59,7 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   /** `QUEUE_PGBOSS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
   /** `QUEUE_PGBOSS_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_PGBOSS_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('integer | undefined') jobTimeoutMs: number | undefined;
   /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */

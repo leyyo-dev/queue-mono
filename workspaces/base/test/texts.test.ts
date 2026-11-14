@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   JobStateItems,
   QueueAuthenticationError,
+  QueueBatchError,
+  QueueJobRejectedError,
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
@@ -13,7 +15,13 @@ const texts = en as Record<string, Record<string, string> | undefined>;
 describe('[4.1] en texts', () => {
   it('[4.1.1] every error class has a text', () => {
     const errors = texts['leyyo.queue.error'] ?? {};
-    for (const cls of [QueueUnavailableError, QueueAuthenticationError, QueueTimeoutError]) {
+    for (const cls of [
+      QueueUnavailableError,
+      QueueAuthenticationError,
+      QueueTimeoutError,
+      QueueJobRejectedError,
+      QueueBatchError,
+    ]) {
       expect(errors[cls.name], cls.name).toBeTypeOf('string');
     }
   });
