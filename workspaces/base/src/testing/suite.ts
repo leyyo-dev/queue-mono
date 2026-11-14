@@ -467,6 +467,29 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       expect(runs.filter((r) => r === 2)).toHaveLength(1);
       await processor.stop();
     }, 60_000);
+
+    it(`[${n}.9.2] a failed job keeps only the name of its error, also after a try again`, async () => {
+      const queueName = name('render-invoice');
+      if (!queue.hasFailedJobs) {
+        return;
+      }
+      let tries = 0;
+      const processor = await queue.process({
+        queue: queueName,
+        handler: () => {
+          tries++;
+          return Promise.reject(new Error('token s3cr3t-value of the job'));
+        },
+      });
+      const id = await queue.add(queueName, { data: 1, retries: 1, retryDelayMs: 0 });
+      await until(async () => (await queue.listFailed(queueName)).pagination.total === 1, waitMs);
+      const { items } = await queue.listFailed(queueName);
+      expect(tries).toBe(2);
+      expect(items.map((i) => ({ id: i.id, attempts: i.attempts, reason: i.reason }))).toEqual([
+        { id, attempts: 2, reason: 'Error' },
+      ]);
+      await processor.stop();
+    }, 60_000);
   });
 
   describe(`[${n}.10] flows`, () => {

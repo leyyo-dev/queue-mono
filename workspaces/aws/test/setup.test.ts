@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
-import { queues } from '@leyyo/queue';
+import {
+  QueueAuthenticationError,
+  queues,
+  QueueTimeoutError,
+  QueueUnavailableError,
+} from '@leyyo/queue';
 import { QUEUE_AWS_CONFIG, QueueAws } from '@leyyo/queue-aws';
 
 afterEach(() => {
@@ -42,5 +47,127 @@ describe('[3.2] config', () => {
       retries: 5,
     });
     expect(jobs.$leyyo.options()).toMatchObject({ region: 'eu-central-1' });
+  });
+});
+
+/** A fake SQS client: answers by the name of the command, counting the calls. */
+function fakeSqs(answer: (name: string, input: Record<string, unknown>) => unknown): {
+  readonly calls: string[];
+  send: (command: { constructor: { name: string }; input: Record<string, unknown> }) => unknown;
+} {
+  const calls: string[] = [];
+  return {
+    calls,
+    send: (command) => {
+      calls.push(command.constructor.name);
+      try {
+        return Promise.resolve(answer(command.constructor.name, command.input));
+      } catch (e) {
+        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    },
+  };
+}
+
+describe('[3.3] failures of SQS', () => {
+  it('[3.3.1] a batch that fails after others were sent says which jobs are in the queue', async () => {
+    const queue = QueueAws.create('batches').configure({ region: 'us-east-1' }).attach();
+    let batch = 0;
+    const fake = fakeSqs((name, input) => {
+      if (name === 'CreateQueueCommand') {
+        return { QueueUrl: 'https://sqs/q' };
+      }
+      batch++;
+      if (batch === 2) {
+        throw new Error('throttled');
+      }
+      const entries = input['Entries'] as { Id: string }[];
+      return { Successful: entries.map((e) => ({ Id: e.Id, MessageId: `m${e.Id}` })) };
+    });
+    const inner = queue as unknown as {
+      _client: unknown;
+      enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
+    };
+    inner._client = fake;
+    const jobs = Array.from({ length: 12 }, () => ({
+      value: '{}',
+      headers: {},
+      delayMs: 0,
+      priority: 0,
+      retries: 0,
+      retryDelayMs: 0,
+      isBackoff: false,
+    }));
+    const error = await inner.enqueue('emails.send-many', jobs).catch((e: unknown) => e);
+    inner._client = undefined;
+    const ids = (error as { params: { ids: string[] } }).params.ids;
+    expect(ids.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `m${String(i)}`));
+    expect(ids.slice(10)).toEqual(['', '']);
+  });
+
+  it('[3.3.2] a receive that fails waits longer each time, and a missing queue is looked up again', async () => {
+    const queue = QueueAws.create('receiving').configure({ region: 'us-east-1' }).attach();
+    let receives = 0;
+    const fake = fakeSqs((name) => {
+      if (name === 'CreateQueueCommand') {
+        return { QueueUrl: 'https://sqs/q' };
+      }
+      receives++;
+      if (receives <= 2) {
+        throw Object.assign(new Error('gone'), { name: 'QueueDoesNotExist' });
+      }
+      return { Messages: [] };
+    });
+    const inner = queue as unknown as {
+      _client: unknown;
+      work: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = fake;
+    const processor = await inner.work({
+      queue: 'emails.send-later',
+      concurrency: 1,
+      onJob: () => Promise.resolve({ isOk: true }),
+    });
+    const created = fake.calls.filter((c) => c === 'CreateQueueCommand').length;
+    // 1 s after the first failure, 2 s after the second: two receives in 1.5 s.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(receives).toBe(2);
+    expect(fake.calls.filter((c) => c === 'CreateQueueCommand').length).toBeGreaterThan(created);
+    await processor.stop();
+    inner._client = undefined;
+  });
+
+  it('[3.3.3] refused credentials and throttled calls fail the call only, not the connection', async () => {
+    const queue = QueueAws.create('refusing').configure({ region: 'us-east-1' }).attach();
+    let failure: Error = new Error('nothing');
+    const fake = fakeSqs((name) => {
+      if (name === 'CreateQueueCommand') {
+        return { QueueUrl: 'https://sqs/q' };
+      }
+      throw failure;
+    });
+    const inner = queue as unknown as {
+      _client: unknown;
+      enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
+    };
+    inner._client = fake;
+    const job = {
+      value: '{}',
+      headers: {},
+      delayMs: 0,
+      priority: 0,
+      retries: 0,
+      retryDelayMs: 0,
+      isBackoff: false,
+    };
+    const add = (name: string): Promise<unknown> => {
+      failure = Object.assign(new Error(name), { name });
+      return inner.enqueue('emails.send-one', [job]).catch((e: unknown) => e);
+    };
+    expect(await add('AccessDeniedException')).toBeInstanceOf(QueueAuthenticationError);
+    expect(await add('InvalidClientTokenId')).toBeInstanceOf(QueueAuthenticationError);
+    expect(await add('ThrottlingException')).toBeInstanceOf(QueueTimeoutError);
+    expect(await add('InternalError')).toBeInstanceOf(QueueUnavailableError);
+    inner._client = undefined;
   });
 });

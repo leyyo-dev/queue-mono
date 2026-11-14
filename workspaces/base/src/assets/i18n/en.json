@@ -7,6 +7,8 @@
     "failed": "Failed"
   },
   "leyyo.queue.error": {
+    "QueueAuthenticationError": "Queue connection {{queue}} refused the credentials or a grant ({{op}})",
+    "QueueTimeoutError": "Queue connection {{queue}} did not finish the call in time ({{op}})",
     "QueueUnavailableError": "Queue connection {{queue}} is unavailable ({{op}})"
   }
 }

@@ -372,4 +372,32 @@ describe('[10.2] endpoints', () => {
     await item.close();
     messagingHookTool.$testReset();
   });
+
+  it('[10.2.5] a resume whose worker cannot start keeps it paused, and a later resume starts it', async () => {
+    messagingHookTool.$testReset();
+    messagingCommandTool.$testReset();
+    const item = QueueMemory.create('failing-resume').configure({}).attach();
+    await item.connect();
+    const got: number[] = [];
+    const processor = await item.process({
+      queue: 'emails.send-welcome',
+      handler: (job) => {
+        got.push((job.data as { id: number }).id);
+        return Promise.resolve();
+      },
+    });
+    await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
+    // The worker cannot start once: the driver refuses it.
+    const inner = item as unknown as { work: (options: unknown) => Promise<unknown> };
+    const work = inner.work.bind(item);
+    inner.work = () => Promise.reject(new Error('down'));
+    await expect(item.$leyyo.resumeReaders({ target: 'emails.send-welcome' })).rejects.toThrow();
+    inner.work = work;
+    await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
+    await item.add('emails.send-welcome', { data: { id: 1 } });
+    await expect.poll(() => got, { timeout: 2000 }).toEqual([1]);
+    await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
+  });
 });

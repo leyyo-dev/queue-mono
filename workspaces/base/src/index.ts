@@ -11,6 +11,8 @@ export {
   type DispatchOptions,
   type EnqueueSpec,
 } from './dispatcher.ts';
+export { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
+export { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 export { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 export type { SecretDigest, SourceClosed, SourceOpened } from '@leyyo/core';
 export type { QueueHook } from './hooks.ts';
@@ -37,6 +39,7 @@ export {
   type ProcessOptions,
   type Processor,
   type QueueBaseLeyyo,
+  type QueueErrorClass,
   type QueueOptions,
   type QueueRoot,
   type QueueSettings,

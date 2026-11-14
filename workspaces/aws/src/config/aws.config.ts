@@ -39,4 +39,6 @@ export class QueueAwsConfig implements QueueAwsOptions {
   @Field('integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_AWS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
+  /** `QUEUE_AWS_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

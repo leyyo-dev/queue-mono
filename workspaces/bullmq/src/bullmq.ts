@@ -3,8 +3,10 @@ import { cache } from '@leyyo/cache';
 import { CacheIoredis, Redis, type RedisOptions } from '@leyyo/cache-ioredis';
 import {
   MAX_PRIORITY,
+  QueueAuthenticationError,
   QueueBase,
   QueueSetup,
+  QueueTimeoutError,
   type FailedJob,
   type JobInfo,
   type JobState,
@@ -49,6 +51,11 @@ interface Running {
 }
 
 const log = logger.named('leyyo.queue.bullmq');
+
+/** The start of a Redis reply that refuses the credentials or a command of the user (ACL). */
+const AUTH_REPLY = /^(NOAUTH|WRONGPASS|NOPERM)\b/;
+/** The message of ioredis when a command outlived `commandTimeout`. */
+const TIMED_OUT = 'Command timed out';
 
 /** How long before a debounced job is due its key is freed, at most, in milliseconds. */
 const DEBOUNCE_MARGIN_MS = 100;
@@ -291,6 +298,17 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     return found;
   }
 
+  protected override errorClassOf(
+    e: unknown,
+  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+    const message = e instanceof Error ? e.message : '';
+    return AUTH_REPLY.test(message)
+      ? QueueAuthenticationError
+      : message === TIMED_OUT
+        ? QueueTimeoutError
+        : undefined;
+  }
+
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
     const job = await this._queue(queue).getJob(id);
     if (job === undefined) {
@@ -335,15 +353,18 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         if (outcome.isOk) {
           return;
         }
+        // BullMQ keeps the message as the failed reason; only the error's name is kept, never the
+        // handler's message, which may hold the job's data (the stack is never kept, _opts).
         if (outcome.isFinal) {
           throw new UnrecoverableError(this._nameOf(outcome.error));
         }
-        throw outcome.error instanceof Error ? outcome.error : BaseError.from(outcome.error);
+        throw new BaseError(this._nameOf(outcome.error));
       },
       {
         ...this._prefix(),
         connection: client,
         concurrency: options.concurrency,
+        ...this._stalls(),
         ...(options.rateLimit === undefined
           ? {}
           : { limiter: { max: options.rateLimit.max, duration: options.rateLimit.durationMs } }),
@@ -371,6 +392,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _opts(job: WireJob): JobsOptions {
     return {
       attempts: job.retries + 1,
+      // No stack of a failed try is kept in Redis; the reason is the error's name only.
+      stackTraceLimit: 0,
       backoff: { type: job.isBackoff ? 'exponential' : 'fixed', delay: job.retryDelayMs },
       // BullMQ runs a lower number first and a job without one before every prioritized job, so
       // every job gets one: 1 for the highest Leyyo priority, MAX_PRIORITY + 1 for 0.
@@ -430,6 +453,35 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
    * BullMQ sees it; errors, logs, metrics, hooks and jobs keep the plain name. The base refuses a
    * name with braces (`leyyo.queue.invalid-queue`) before it gets here.
    */
+  /**
+   * The lock and the stalls of a worker (`lockDurationMs`, `maxStalledCount`).
+   * @throws {DeveloperError} `leyyo.queue.invalid-options` for a value out of its range.
+   */
+  private _stalls(): { lockDuration?: number; maxStalledCount?: number } {
+    const { lockDurationMs, maxStalledCount } = this.resolved();
+    for (const [option, value, least] of [
+      ['lockDurationMs', lockDurationMs, 1000],
+      ['maxStalledCount', maxStalledCount, 0],
+    ] as const) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < least)) {
+        throw new DeveloperError(
+          'leyyo.queue.invalid-options',
+          `${option} is an integer of at least ${String(least)}`,
+          {
+            option,
+            value,
+            hint: 'lockDurationMs is how long the lock of a running job lasts (at least a second); maxStalledCount how often a job may stall before it fails.',
+            fix: `Give ${option} a whole number of ${String(least)} or more, e.g. .configure({ ..., lockDurationMs: 30000, maxStalledCount: 1 }), or leave it out.`,
+          },
+        );
+      }
+    }
+    return {
+      ...(lockDurationMs === undefined ? {} : { lockDuration: lockDurationMs }),
+      ...(maxStalledCount === undefined ? {} : { maxStalledCount }),
+    };
+  }
+
   private _bullName(queue: string): string {
     return `{${queue}}`;
   }
@@ -445,17 +497,6 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   }
 
   private _ready(): CacheIoredis {
-    if (this._connection === undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.not-open',
-        'The BullMQ queue works once it is connected',
-        {
-          queue: this.name,
-          hint: 'The Redis connection exists only while the queue connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
-          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
-        },
-      );
-    }
-    return this._connection;
+    return this.assertOpen(this._connection, 'BullMQ');
   }
 }

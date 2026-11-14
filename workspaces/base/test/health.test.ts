@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, connections, tasks } from '@leyyo/core';
+import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -7,14 +7,18 @@ import {
   Enqueue,
   enqueued,
   OnJob,
+  QueueAuthenticationError,
+  type QueueErrorClass,
   QueueHost,
   queues,
   QueueSetup,
+  QueueTimeoutError,
   QueueUnavailableError,
   Worker,
   workers,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
+import type { WireJob } from '@leyyo/queue';
 
 /** A memory queue whose open fails while `failOpen` is set. */
 class FlakyQueue extends QueueMemory {
@@ -31,6 +35,33 @@ class FlakyQueue extends QueueMemory {
 
   protected override open(): Promise<void> {
     return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+}
+
+/** A memory queue whose adds fail with `failAdd`, mapped by the codes a driver would read. */
+class RefusingQueue extends QueueMemory {
+  failAdd: Error | undefined;
+
+  /** The setup of a refusing queue. */
+  static refusing(name: string): QueueSetup<RefusingQueue, QueueMemoryOptions> {
+    return new QueueSetup<RefusingQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new RefusingQueue(n, settings),
+      undefined,
+    );
+  }
+
+  protected override enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
+    return this.failAdd === undefined ? super.enqueue(queue, jobs) : Promise.reject(this.failAdd);
+  }
+
+  protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
+    const code = (e as { code?: unknown }).code;
+    return code === 'auth'
+      ? QueueAuthenticationError
+      : code === 'timeout'
+        ? QueueTimeoutError
+        : undefined;
   }
 }
 
@@ -139,5 +170,30 @@ describe('[8.2] tasks of leyyo run', () => {
     } finally {
       tasks.$testReset();
     }
+  });
+});
+
+describe('[8.3] what a failed call tells of the connection', () => {
+  // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
+  it('[8.3.1] a refused grant or a timed-out call fails that call only; the connection stays up', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const jobs = RefusingQueue.refusing('jobs').configure({}).optional().attach();
+    const host = new QueueHost();
+    await host.connect();
+    jobs.failAdd = Object.assign(new Error('permission denied'), { code: 'auth' });
+    const denied = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
+    expect(denied).toBeInstanceOf(QueueAuthenticationError);
+    expect(denied).not.toBeInstanceOf(ServiceUnavailableError);
+    jobs.failAdd = Object.assign(new Error('statement timeout'), { code: 'timeout' });
+    const late = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
+    expect(late).toBeInstanceOf(QueueTimeoutError);
+    expect((late as QueueTimeoutError).params['$status']).toBe(504);
+    expect(connections.find('queue', 'jobs')?.isUp).toBe(true);
+    jobs.failAdd = new Error('connection reset');
+    await expect(jobs.add('mails.send-mail', { data: 1 })).rejects.toBeInstanceOf(
+      QueueUnavailableError,
+    );
+    expect(connections.find('queue', 'jobs')?.isUp).toBe(false);
+    await host.close();
   });
 });

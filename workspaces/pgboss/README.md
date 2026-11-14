@@ -65,7 +65,14 @@ QueuePgboss.create('jobs')
 - A worker wakes as soon as a job is added to its queue, by any process: adding sends a
   `NOTIFY leyyo_queue` and every connection listens on one client of its pool (`isListening`,
   `QUEUE_PGBOSS_IS_LISTENING`, `true` by default; with `false` workers wait for their next poll). A
-  lost listener is opened again after a second; meanwhile workers poll.
+  listener that breaks, ends or cannot start is given back to the pool and opened again after a
+  growing wait (1 s doubled up to 30 s), as often as it takes; meanwhile workers poll. Listening
+  never fails the open.
+- A running job is taken as lost and tried again a minute after `jobTimeoutMs` (pg-boss's
+  `expireInSeconds` of the queue), so a try the base still runs is never given to another worker.
+  `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, off by default) finds a dead
+  worker sooner: its job is lost when no beat came in time. A queue made with other limits is
+  updated to the current ones.
 - Retry waits are whole seconds, rounded up; with `isBackoff` pg-boss adds some jitter.
 - A job that fails at once (`ValidationError`) is cancelled; `getJob` reports a cancelled job as
   `failed`. pg-boss keeps no progress (`hasProgress` is `false`).
@@ -95,6 +102,7 @@ QueuePgboss.create('jobs')
 | `QUEUE_PGBOSS_RETRIES`                  | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_RETRY_DELAY_MS`           | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_IS_BACKOFF`               | boolean \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_IS_BAGGAGE_TRUSTED`       | boolean \| undefined | (optional)                                           |        |              |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

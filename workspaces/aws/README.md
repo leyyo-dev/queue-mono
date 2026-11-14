@@ -50,6 +50,15 @@ QueueAws.create('local')
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
   (`hasUniqueKey`), no debounce (`hasDebounce`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
+- Jobs are sent in batches of 10. When a batch fails after others went, the
+  `QueueUnavailableError` carries `ids`: the id of every job sent, by its place, `''` for those
+  not sent, so a caller adds only the rest again.
+- A receive that fails is logged, reports the connection down and is tried again after a
+  growing wait (1 s doubled up to 30 s); the first that works reports it up. When SQS answers that
+  the queue does not exist, its URL is looked up (and the queue made) again.
+- Refused credentials, signatures or grants (`AccessDenied…`, `InvalidClientTokenId`, …) are
+  `QueueAuthenticationError`, throttling and request timeouts `QueueTimeoutError`; neither marks
+  the connection down.
 - `fifoQueues: ['orders.settle']` in the options makes those queues SQS FIFO queues
   (`orders_settle.fifo`, made so when first used; an existing standard queue stays standard): the
   jobs come in the order they were added, one group per queue, each delivered once (a new
@@ -62,13 +71,14 @@ QueueAws.create('local')
 
 ## Environment variables
 
-| Key                        | Type                 | Default    | Secret | Aliases                                    |
-| -------------------------- | -------------------- | ---------- | ------ | ------------------------------------------ |
-| `QUEUE_AWS_REGION`         | text \| undefined    | (optional) |        | `AWS_REGION`                               |
-| `QUEUE_AWS_ENDPOINT`       | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` |
-| `QUEUE_AWS_RETRIES`        | integer \| undefined | (optional) |        |                                            |
-| `QUEUE_AWS_RETRY_DELAY_MS` | integer \| undefined | (optional) |        |                                            |
-| `QUEUE_AWS_IS_BACKOFF`     | boolean \| undefined | (optional) |        |                                            |
+| Key                            | Type                 | Default    | Secret | Aliases                                    |
+| ------------------------------ | -------------------- | ---------- | ------ | ------------------------------------------ |
+| `QUEUE_AWS_REGION`             | text \| undefined    | (optional) |        | `AWS_REGION`                               |
+| `QUEUE_AWS_ENDPOINT`           | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` |
+| `QUEUE_AWS_RETRIES`            | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_IS_BACKOFF`         | boolean \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_IS_BAGGAGE_TRUSTED` | boolean \| undefined | (optional) |        |                                            |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

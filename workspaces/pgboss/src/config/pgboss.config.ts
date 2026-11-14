@@ -20,6 +20,12 @@ export interface QueuePgbossConf extends SqlPostgresOptions, QueueOptions {
    * NOTIFY on one client of the pool) instead of at its next poll; `true` by default.
    */
   readonly isListening?: boolean | undefined;
+  /**
+   * Seconds within which a worker of pg-boss must beat for its running job (at least 10); a job
+   * without a beat in time is taken as lost and tried again, sooner than its expiry. Off by default:
+   * a lost job then waits for its expiry (`jobTimeoutMs` plus a minute).
+   */
+  readonly heartbeatSeconds?: number | undefined;
 }
 
 /** The options of a pg-boss queue connection: those of the config and the queue policies. */
@@ -52,4 +58,10 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   @Field('integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_PGBOSS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
+  /** `QUEUE_PGBOSS_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  /** `QUEUE_PGBOSS_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
+  @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */
+  @Field('integer | undefined') heartbeatSeconds: number | undefined;
 }

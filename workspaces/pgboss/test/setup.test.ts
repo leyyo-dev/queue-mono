@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeveloperError } from '@leyyo/core';
 import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
-import { queues } from '@leyyo/queue';
+import {
+  QueueAuthenticationError,
+  queues,
+  QueueTimeoutError,
+  QueueUnavailableError,
+} from '@leyyo/queue';
 import { QUEUE_PGBOSS_CONFIG, QueuePgboss } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
@@ -55,6 +60,19 @@ describe('[3.1] setup without a server', () => {
     const options = boss.$leyyo.options();
     expect(options).toMatchObject({ host: 'db', database: 'jobs', user: 'app', schema: 'jobs' });
     expect(options.password).toBeUndefined();
+  });
+
+  it('[3.1.4] refused credentials or grants and timed-out statements do not mark the connection down', () => {
+    const boss = QueuePgboss.create('errors').configure(NOWHERE).attach();
+    const map = (code: string): unknown =>
+      (boss as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(
+        Object.assign(new Error(code), { code }),
+        'add',
+      );
+    expect(map('28P01')).toBeInstanceOf(QueueAuthenticationError);
+    expect(map('42501')).toBeInstanceOf(QueueAuthenticationError);
+    expect(map('57014')).toBeInstanceOf(QueueTimeoutError);
+    expect(map('08006')).toBeInstanceOf(QueueUnavailableError);
   });
 });
 

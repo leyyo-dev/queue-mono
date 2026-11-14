@@ -49,6 +49,11 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
 - Adding and reading jobs use that connection; every worker gets a copy of it that waits for jobs
   without a retry limit, and BullMQ copies that once more for its blocking reads.
 - `keyPrefix` is the first part of every BullMQ key (`bull` by default).
+- A running job holds a lock for `lockDurationMs` (30000 by default, at least 1000,
+  `QUEUE_BULLMQ_LOCK_DURATION_MS`), renewed at half of it while its worker lives. A job whose lock
+  ran out (the worker died or blocked its event loop that long) stalls and goes back to the queue,
+  at most `maxStalledCount` times (1 by default, `QUEUE_BULLMQ_MAX_STALLED_COUNT`), then fails:
+  delivery is at least once.
 - Retries, waits, delays and priorities are BullMQ's own. BullMQ runs a lower priority number
   first, so a Leyyo priority `p` is sent as `MAX_PRIORITY + 1 - p`.
 - A unique `key` is BullMQ's simple deduplication (`deduplication: { id: key }`), held until the
@@ -83,14 +88,15 @@ spread over the shards. Errors, logs, metrics, hooks and jobs keep the plain nam
 
 ## Environment variables
 
-| Key                           | Type                 | Default                                 | Secret | Aliases |
-| ----------------------------- | -------------------- | --------------------------------------- | ------ | ------- |
-| `QUEUE_BULLMQ_URL`            | text                 | (required)                              | secret |         |
-| `QUEUE_BULLMQ_PREFIX`         | text \| undefined    | (optional), else `CACHE_IOREDIS_PREFIX` |        |         |
-| `QUEUE_BULLMQ_KEY_PREFIX`     | text \| undefined    | (optional)                              |        |         |
-| `QUEUE_BULLMQ_RETRIES`        | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_RETRY_DELAY_MS` | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_IS_BACKOFF`     | boolean \| undefined | (optional)                              |        |         |
+| Key                               | Type                 | Default                                 | Secret | Aliases |
+| --------------------------------- | -------------------- | --------------------------------------- | ------ | ------- |
+| `QUEUE_BULLMQ_URL`                | text                 | (required)                              | secret |         |
+| `QUEUE_BULLMQ_PREFIX`             | text \| undefined    | (optional), else `CACHE_IOREDIS_PREFIX` |        |         |
+| `QUEUE_BULLMQ_KEY_PREFIX`         | text \| undefined    | (optional)                              |        |         |
+| `QUEUE_BULLMQ_RETRIES`            | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_RETRY_DELAY_MS`     | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_IS_BACKOFF`         | boolean \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED` | boolean \| undefined | (optional)                              |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

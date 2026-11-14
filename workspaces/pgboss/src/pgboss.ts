@@ -1,7 +1,9 @@
-import { BaseError, DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger } from '@leyyo/core';
 import {
+  QueueAuthenticationError,
   QueueBase,
   QueueSetup,
+  QueueTimeoutError,
   type FailedJob,
   type JobInfo,
   type JobState,
@@ -56,11 +58,21 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const log = logger.named('leyyo.queue.pgboss');
 
+/**
+ * SQLSTATEs of refused credentials or grants: invalid authorization (28000), a wrong password
+ * (28P01), insufficient privilege (42501).
+ */
+const AUTH_STATES = new Set(['28000', '28P01', '42501']);
+/** SQLSTATEs of a statement that ran out of time: canceled (57014), a lock not available (55P03). */
+const TIMEOUT_STATES = new Set(['57014', '55P03']);
+
 /** The channel workers are woken on; the payload is `<schema>:<queue>`. */
 const CHANNEL = 'leyyo_queue';
 
-/** How long a lost listener waits before it listens again, in milliseconds. */
+/** How long a lost listener waits before it listens again, in milliseconds; doubled each time. */
 const RELISTEN_MS = 1000;
+/** The longest wait before listening again. */
+const MAX_RELISTEN_MS = 30_000;
 
 /** A failed job as the table of pg-boss keeps it. */
 interface FailedRow {
@@ -73,13 +85,16 @@ interface FailedRow {
 /** The client of the pool that listens for added jobs: what of pg's `PoolClient` it uses. */
 interface Listener {
   query(text: string): Promise<unknown>;
-  on(event: 'notification' | 'error', listener: (value: never) => void): unknown;
+  on(event: 'notification' | 'error' | 'end', listener: (value: never) => void): unknown;
   release(destroy?: boolean): void;
 }
 
 /** The polling option of a worker, when one is given. */
 const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: number } =>
   seconds === undefined ? {} : { pollingIntervalSeconds: seconds };
+
+/** How long after `jobTimeoutMs` pg-boss takes a running job as lost. */
+const EXPIRY_MARGIN_SECONDS = 60;
 
 /**
  * A job queue on pg-boss, in PostgreSQL, over a connection of `@leyyo/sql-postgres`:
@@ -89,7 +104,9 @@ const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: numb
  * connection parameters (and no `.native(...)`), or opens one of its own with the code of
  * `@leyyo/sql-postgres`. pg-boss runs its statements through that pool and keeps its tables in its own
  * schema; workers look for jobs every `pollingIntervalSeconds`. Retry waits are whole seconds
- * (rounded up), and pg-boss keeps no progress.
+ * (rounded up), and pg-boss keeps no progress. A running job is taken as lost (and tried again) a
+ * minute after `jobTimeoutMs` (pg-boss's `expireInSeconds`), or sooner with `heartbeatSeconds`
+ * when its worker stops beating: delivery is at least once.
  */
 export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbossConf> {
   private readonly _library: QueuePgbossNative;
@@ -99,6 +116,10 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private readonly _created = new Set<string>();
   private readonly _workers = new Map<string, Set<string>>();
   private _listener: Listener | undefined;
+  /** The next try to listen again, while one waits. */
+  private _relisten: NodeJS.Timeout | undefined;
+  /** Tries to listen that failed in a row: the wait before the next one grows with them. */
+  private _listenFailures = 0;
 
   /** The setup of a pg-boss queue connection. */
   static create(name?: string): QueuePgbossSetup {
@@ -179,7 +200,13 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._database = database;
     this._boss = boss;
     if (this.resolved().isListening !== false) {
-      await this._listen();
+      // Listening only wakes the workers sooner; they poll without it. A failure never fails the
+      // open, which is done: listening is tried again in the background.
+      try {
+        await this._listen();
+      } catch (e) {
+        this._listenLost(e);
+      }
     }
   }
 
@@ -192,9 +219,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._isOwned = false;
     this._created.clear();
     this._workers.clear();
+    clearTimeout(this._relisten);
+    this._relisten = undefined;
+    this._listenFailures = 0;
     const listener = this._listener;
     this._listener = undefined;
-    listener?.release(true);
+    if (listener !== undefined) {
+      this._release(listener);
+    }
     // pg-boss stops without closing the pool; a shared connection belongs to its own host.
     await boss?.stop({ graceful: true, close: false });
     if (isOwned) {
@@ -359,6 +391,20 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
   }
 
+  protected override errorClassOf(
+    e: unknown,
+  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+    const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
+    if (typeof code !== 'string') {
+      return undefined;
+    }
+    return AUTH_STATES.has(code)
+      ? QueueAuthenticationError
+      : TIMEOUT_STATES.has(code)
+        ? QueueTimeoutError
+        : undefined;
+  }
+
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
     // pg-boss ids are UUIDs; anything else is a job it never had.
     if (!UUID.test(id)) {
@@ -403,7 +449,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
           await boss.cancel(options.queue, { id: job.id, retryCount: job.retryCount });
           return;
         }
-        throw outcome.error instanceof Error ? outcome.error : BaseError.from(outcome.error);
+        // pg-boss keeps what a handler throws (its message and stack) as the output of the job; it
+        // is failed here with the error's name only, never the handler's message, which may hold
+        // the job's data. Fenced to this attempt like the cancel, and tried again while tries are left.
+        await boss.fail(
+          options.queue,
+          { id: job.id, retryCount: job.retryCount },
+          { name: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error },
+        );
       },
     );
     const ids = this._workers.get(options.queue) ?? new Set<string>();
@@ -419,7 +472,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     };
   }
 
-  /** Listens for added jobs on a client of its own, and wakes the workers of their queues. */
+  /**
+   * Listens for added jobs on a client of its own, and wakes the workers of their queues. A client
+   * that fails to listen goes back to the pool; one that breaks or ends later is replaced
+   * (`_listenLost`).
+   */
   private async _listen(): Promise<void> {
     const database = this._database;
     if (database === undefined || this._listener !== undefined) {
@@ -427,6 +484,13 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     const schema = this._schema();
     const listener: Listener = await database.native.connect();
+    const lost = (e: unknown): void => {
+      if (this._listener === listener) {
+        this._listener = undefined;
+        this._release(listener);
+        this._listenLost(e);
+      }
+    };
     listener.on(
       'notification',
       (message: { readonly channel: string; readonly payload?: string }) => {
@@ -439,21 +503,56 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       },
     );
     listener.on('error', (e: Error) => {
-      log.warn('the pg-boss listener was lost; workers poll until it is back', e, {
-        queue: this.name,
-      });
-      if (this._listener === listener) {
-        this._listener = undefined;
-        listener.release(true);
-        setTimeout(() => {
-          this._listen().catch((again: unknown) => {
-            log.warn('listening again failed', again, { queue: this.name });
-          });
-        }, RELISTEN_MS).unref();
-      }
+      lost(e);
     });
-    await listener.query(`LISTEN ${CHANNEL}`);
+    listener.on('end', () => {
+      lost(undefined);
+    });
+    try {
+      await listener.query(`LISTEN ${CHANNEL}`);
+    } catch (e) {
+      this._release(listener);
+      throw e;
+    }
+    if (this._database !== database) {
+      // Closed while it started to listen.
+      this._release(listener);
+      return;
+    }
     this._listener = listener;
+    this._listenFailures = 0;
+  }
+
+  /** The listener broke, ended or could not start: listen again after a growing wait. */
+  private _listenLost(e: unknown): void {
+    log.warn('the pg-boss listener was lost; workers poll until it is back', e, {
+      queue: this.name,
+    });
+    if (this._database === undefined || this._relisten !== undefined) {
+      return;
+    }
+    this._listenFailures++;
+    const delayMs = Math.min(
+      RELISTEN_MS * 2 ** Math.min(this._listenFailures - 1, 5),
+      MAX_RELISTEN_MS,
+    );
+    this._relisten = setTimeout(() => {
+      this._relisten = undefined;
+      this._listen().catch((again: unknown) => {
+        this._listenLost(again);
+      });
+    }, delayMs);
+    // A wait for the database never keeps the process alive.
+    this._relisten.unref();
+  }
+
+  /** Gives a client back to the pool, destroyed; one given back already is left alone. */
+  private _release(listener: Listener): void {
+    try {
+      listener.release(true);
+    } catch {
+      // Released once already, e.g. after it broke.
+    }
   }
 
   /** Tells the listeners of every process that jobs were added to the queues. */
@@ -480,11 +579,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     return `"${this._schema().replaceAll('"', '""')}".job`;
   }
 
-  /** The message of the error a failed job keeps in its output. */
+  /** The name of the error a failed job keeps in its output. */
   private _reasonOf(output: unknown): string | undefined {
-    if (typeof output === 'object' && output !== null && 'message' in output) {
-      const message = (output as { readonly message: unknown }).message;
-      return typeof message === 'string' ? message : undefined;
+    if (typeof output === 'object' && output !== null && 'name' in output) {
+      const name = (output as { readonly name: unknown }).name;
+      return typeof name === 'string' ? name : undefined;
     }
     return undefined;
   }
@@ -526,10 +625,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     const boss = this._ready();
     const policy = this._policyOf(queue);
+    const limits = this._limits();
     let found = await boss.getQueue(queue);
     if (found === null) {
       try {
-        await boss.createQueue(queue, { policy });
+        await boss.createQueue(queue, { policy, ...limits });
       } catch (e) {
         if ((await boss.getQueue(queue)) === null) {
           throw e;
@@ -551,7 +651,47 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         },
       );
     }
+    if (
+      found !== null &&
+      (found.expireInSeconds !== limits.expireInSeconds ||
+        (found.heartbeatSeconds ?? null) !== (limits.heartbeatSeconds ?? null))
+    ) {
+      // A queue made with other limits takes the current ones; its jobs inherit them.
+      await boss.updateQueue(queue, {
+        expireInSeconds: limits.expireInSeconds,
+        heartbeatSeconds: limits.heartbeatSeconds ?? null,
+      });
+    }
     this._created.add(queue);
+  }
+
+  /**
+   * The expiry and the heartbeat of the queues: a job is taken as lost a minute after its
+   * `jobTimeoutMs`, so the base fails a try that runs too long before pg-boss gives it to another
+   * worker.
+   * @throws {DeveloperError} `leyyo.queue.invalid-options` for a heartbeat under 10 seconds.
+   */
+  private _limits(): { expireInSeconds: number; heartbeatSeconds?: number } {
+    const heartbeatSeconds = this.resolved().heartbeatSeconds;
+    if (
+      heartbeatSeconds !== undefined &&
+      (!Number.isSafeInteger(heartbeatSeconds) || heartbeatSeconds < 10)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        'heartbeatSeconds is an integer of at least 10',
+        {
+          option: 'heartbeatSeconds',
+          value: heartbeatSeconds,
+          hint: 'pg-boss takes a heartbeat of at least 10 seconds; a worker beats at half of it.',
+          fix: 'Give heartbeatSeconds a whole number of 10 or more, e.g. .configure({ ..., heartbeatSeconds: 30 }), or leave it out.',
+        },
+      );
+    }
+    return {
+      expireInSeconds: Math.ceil(this.jobTimeoutMs() / 1000) + EXPIRY_MARGIN_SECONDS,
+      ...(heartbeatSeconds === undefined ? {} : { heartbeatSeconds }),
+    };
   }
 
   private _policyOf(queue: string): QueuePolicy {
@@ -617,17 +757,6 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   }
 
   private _ready(): PgBoss {
-    if (this._boss === undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.not-open',
-        'The pg-boss queue works once it is connected',
-        {
-          queue: this.name,
-          hint: 'The pg-boss client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
-          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
-        },
-      );
-    }
-    return this._boss;
+    return this.assertOpen(this._boss, 'pg-boss');
   }
 }

@@ -62,7 +62,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `nam.9.5` (`emails.send-welcome`); no version in the name (`dataVersion` travels in a header).
 - Every job runs in an `event` context (`ctx.9.3`): `messaging` holds the driver as `system`, the
   queue as `destination`, the job id as `messageId` and the try as `attempt`. The correlation id
-  travels in `correlation-id`, the fields marked `propagate` in `baggage`, as in the broker.
+  travels in `correlation-id`, the fields marked `propagate` in `baggage`, as in the broker; a
+  worker reads the baggage only when the connection trusts it (`isBaggageTrusted`, off by
+  default). A job that is not JSON is logged with its size and the error's name, never the parse
+  error's text, which quotes the payload.
+- A failed job keeps only the name of its error (the `reason` of `listFailed`), in every driver:
+  never the handler's message or stack, which may hold the job's data.
 - The base owns the meaning of the options; a driver maps them to its library: tries are
   `retries + 1`, the wait doubles with `isBackoff`, a higher `priority` (0 to `MAX_PRIORITY`) is
   taken first, a `ValidationError` or data that is not JSON fails a job at once.

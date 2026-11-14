@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { DeveloperError, logger } from '@leyyo/core';
+import { connections, DeveloperError, logger } from '@leyyo/core';
 import {
+  QueueAuthenticationError,
   QueueBase,
   QueueSetup,
+  QueueTimeoutError,
   QueueUnavailableError,
   type JobInfo,
   type JobOutcome,
@@ -81,7 +83,54 @@ const FIFO = '.fifo';
 
 const log = logger.named('leyyo.queue.aws');
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** The longest wait between two receives that failed. */
+const MAX_BACKOFF_MS = 30_000;
+
+/** Waits `ms`, or less when `signal` aborts meanwhile. */
+const wait = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, signal.aborted ? 0 : ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+
+/** The wait after the `failures`-th failed receive in a row: 1 s, doubled every time, up to 30 s. */
+const backoff = (failures: number): number =>
+  Math.min(1000 * 2 ** Math.min(failures - 1, 5), MAX_BACKOFF_MS);
+
+/** Whether SQS answered that the queue does not exist (it was deleted, or its URL is stale). */
+const isMissingQueue = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'QueueDoesNotExist';
+
+/** The names of the SDK's errors for refused credentials, signatures or grants. */
+const AUTH_NAMES = new Set([
+  'AccessDenied',
+  'AccessDeniedException',
+  'ExpiredToken',
+  'ExpiredTokenException',
+  'IncompleteSignature',
+  'InvalidClientTokenId',
+  'InvalidSecurity',
+  'InvalidSecurityToken',
+  'MissingAuthenticationToken',
+  'NotAuthorized',
+  'SignatureDoesNotMatch',
+  'UnrecognizedClientException',
+]);
+
+/** The names of the SDK's errors for a call that ran out of time or was throttled. */
+const TIMEOUT_NAMES = new Set([
+  'RequestThrottled',
+  'RequestTimeout',
+  'RequestTimeoutException',
+  'ThrottlingException',
+  'Throttling',
+  'TimeoutError',
+]);
 
 /**
  * A job queue on Amazon SQS: `QueueAws.create().configure(QUEUE_AWS_CONFIG).attach()` reads `QUEUE_AWS_*`,
@@ -187,22 +236,32 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     const delays = jobs.map((j) => this._delayOf(j, isFifo));
     const client = this._ready();
     const url = await this._url(this._mainName(queue));
-    const ids: string[] = [];
+    // The id of every job sent so far by its place, '' for one not sent: a failed batch says which
+    // jobs are in the queue already, so a caller never adds them twice.
+    const ids: string[] = jobs.map(() => '');
     for (let from = 0; from < jobs.length; from += BATCH) {
       const part = jobs.slice(from, from + BATCH);
-      const result = await client.send(
-        new SendMessageBatchCommand({
-          QueueUrl: url,
-          Entries: part.map((j, index) => ({
-            Id: String(index),
-            MessageBody: JSON.stringify(this._envelope(j)),
-            DelaySeconds: delays[from + index] ?? 0,
-            // One group per queue keeps the order of the whole queue; a new id per job keeps SQS
-            // from dropping a job as a duplicate of one with the same body.
-            ...(isFifo ? { MessageGroupId: queue, MessageDeduplicationId: randomUUID() } : {}),
-          })),
-        }),
-      );
+      let result;
+      try {
+        result = await client.send(
+          new SendMessageBatchCommand({
+            QueueUrl: url,
+            Entries: part.map((j, index) => ({
+              Id: String(index),
+              MessageBody: JSON.stringify(this._envelope(j)),
+              DelaySeconds: delays[from + index] ?? 0,
+              // One group per queue keeps the order of the whole queue; a new id per job keeps SQS
+              // from dropping a job as a duplicate of one with the same body.
+              ...(isFifo ? { MessageGroupId: queue, MessageDeduplicationId: randomUUID() } : {}),
+            })),
+          }),
+        );
+      } catch (e) {
+        throw this.mapError(e, 'add', { name: queue, ids });
+      }
+      for (const sent of result.Successful ?? []) {
+        ids[from + Number(sent.Id)] = sent.MessageId ?? '';
+      }
       const failed = result.Failed ?? [];
       if (failed.length > 0) {
         throw new QueueUnavailableError({
@@ -210,14 +269,25 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           op: 'add',
           name: queue,
           reasons: failed.map((f) => f.Code ?? ''),
+          ids,
         });
       }
-      const byId = new Map((result.Successful ?? []).map((s) => [s.Id, s.MessageId ?? '']));
-      part.forEach((_job, index) => {
-        ids.push(byId.get(String(index)) ?? '');
-      });
     }
     return ids;
+  }
+
+  protected override errorClassOf(
+    e: unknown,
+  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+    const name = typeof e === 'object' && e !== null ? (e as { name?: unknown }).name : undefined;
+    if (typeof name !== 'string') {
+      return undefined;
+    }
+    return AUTH_NAMES.has(name)
+      ? QueueAuthenticationError
+      : TIMEOUT_NAMES.has(name)
+        ? QueueTimeoutError
+        : undefined;
   }
 
   protected findJob(): Promise<JobInfo | undefined> {
@@ -228,13 +298,16 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   protected async work(options: WireProcessOptions): Promise<WireProcessor> {
     const client = this._ready();
     const wireName = this._wireName(options.queue);
-    const url = await this._url(this._mainName(options.queue));
+    const mainName = this._mainName(options.queue);
+    let url = await this._url(mainName);
     await this._url(wireName + FAILED);
     const abort = new AbortController();
     const running = new Set<Promise<void>>();
     // An object, so the loop reads the value stop() writes.
     const state = { isStopped: false };
     const isStopped = (): boolean => state.isStopped;
+    // Failed receives in a row: the wait before the next one grows with them.
+    let failures = 0;
     const loop = async (): Promise<void> => {
       while (!isStopped()) {
         const free = options.concurrency - running.size;
@@ -255,12 +328,33 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             { abortSignal: abort.signal },
           );
           messages = result.Messages ?? [];
+          if (failures > 0) {
+            failures = 0;
+            connections.find('queue', this.name)?.report();
+          }
         } catch (e) {
           if (isStopped()) {
             return;
           }
-          log.warn('receiving from sqs failed', e, { queue: this.name, name: options.queue });
-          await wait(1000);
+          failures++;
+          const error = this.mapError(e, 'receive');
+          log.warn('receiving from sqs failed', error, { queue: this.name, name: options.queue });
+          connections.find('queue', this.name)?.report(error);
+          await wait(backoff(failures), abort.signal);
+          if (isMissingQueue(e) && !isStopped()) {
+            // Deleted, or the URL is stale: the queue is looked up (and made) again.
+            this._urls.delete(mainName);
+            this._urls.delete(wireName + FAILED);
+            try {
+              url = await this._url(mainName);
+              await this._url(wireName + FAILED);
+            } catch (lookup) {
+              log.warn('the sqs queue could not be found again', lookup, {
+                queue: this.name,
+                name: options.queue,
+              });
+            }
+          }
           continue;
         }
         for (const message of messages) {
@@ -453,13 +547,6 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   private _ready(): SQSClient {
-    if (this._client === undefined) {
-      throw new DeveloperError('leyyo.queue.not-open', 'The SQS queue works once it is connected', {
-        queue: this.name,
-        hint: 'The SQS client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.',
-        fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
-      });
-    }
-    return this._client;
+    return this.assertOpen(this._client, 'SQS');
   }
 }

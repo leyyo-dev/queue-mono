@@ -39,6 +39,20 @@ queues.get(); // the `main` connection
   `.attach()`. The name is `main` without one; another name reads `QUEUE_{DRIVER}_{NAME}_*`.
 - `retries` (3), `retryDelayMs` (1000) and `isBackoff` (the wait doubles before each further try)
   are options of every driver (`QUEUE_{DRIVER}_RETRIES`, ...). A job may give its own.
+- `jobTimeoutMs` (900000, 15 minutes; 1000 to 86400000, `QUEUE_{DRIVER}_JOB_TIMEOUT_MS`) is how
+  long one try may run: a longer try fails with `HandlerTimeoutError` of `@leyyo/core` and is
+  tried again like any failure. Its handler is not stopped (a promise cannot be cancelled).
+- Delivery is at least once on every driver: a job whose worker died (or stalled, or ran past
+  the system's own limit) is run again, so a handler must be safe to run twice. pg-boss takes a
+  running job as lost a minute after `jobTimeoutMs` (or sooner with `heartbeatSeconds`), BullMQ
+  when its lock ran out (`lockDurationMs`, `maxStalledCount`), SQS when the message shows again.
+- The context fields marked `propagate` travel in the W3C `baggage` header, which the connection
+  always writes when it adds a job. A worker takes them only when the connection trusts it:
+  `isBaggageTrusted: true` (`QUEUE_{DRIVER}_IS_BAGGAGE_TRUSTED`), off by default, since whoever can
+  add a job could set them otherwise. A queue inside the platform, where every producer is a
+  service of it, turns it on.
+- A job that is not JSON fails at once and is logged with its queue, id, the error's name and its
+  size; never with the parse error's own text, which quotes the payload.
 - BullMQ and pg-boss run on a connection of `@leyyo/cache-ioredis` and `@leyyo/sql-postgres`
   (`dsr.5`): their configs fall back to `CACHE_IOREDIS_*` and `SQL_POSTGRES_*` (secrets excepted),
   and an attached connection with the same parameters is shared instead of opening another.
@@ -97,7 +111,8 @@ await queues.get().getJob('emails.send-welcome', id); // { state, attempts, prog
 - `rateLimit: { max, durationMs }` on a worker: at most `max` jobs start in `durationMs`, over every
   worker of the queue (`hasRateLimit`: BullMQ's limiter).
 - `listFailed(queue, { limit, offset })` answers `{ items, pagination }` of the failed jobs, the
-  latest first (`id`, `attempts`, `reason`, `failedAt`); `retryFailed(queue, ids)` runs them again
+  latest first (`id`, `attempts`, `reason`, `failedAt`; `reason` is the name of the error of the
+  last try, never its message or stack, which no driver keeps); `retryFailed(queue, ids)` runs them again
   with all their tries, `removeFailed(queue, ids)` deletes them; other ids are skipped
   (`hasFailedJobs`: BullMQ, pg-boss; SQS keeps them in `<name>--failed`).
 - `addFlow([...])` adds jobs that wait for others: each runs once the jobs of its `dependsOn`
@@ -252,7 +267,8 @@ With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
 command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
 paused worker is stopped, after its running jobs, and starts again on a resume. Its jobs keep
 waiting in the queue meanwhile, so none is lost. A pod takes the pauses that hold when it starts,
-and a worker started later starts paused when one holds. The new state goes up as
+and a worker started later starts paused when one holds. A resume whose worker cannot start
+rejects and leaves it paused, so the next resume tries again. The new state goes up as
 `queue.endpoint-paused` and `queue.endpoint-resumed`, with the command's `reason` and `by`.
 
 ## Tests
@@ -270,9 +286,14 @@ None: the package reads no environment variable.
 
 The error classes the package defines.
 
-| Error                   | Extends                   | Message                                            |
-| ----------------------- | ------------------------- | -------------------------------------------------- |
-| `QueueUnavailableError` | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}}) |
+| Error                      | Extends                   | Message                                                                |
+| -------------------------- | ------------------------- | ---------------------------------------------------------------------- |
+| `QueueUnavailableError`    | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}})                     |
+| `QueueAuthenticationError` | `BaseError`               | Queue connection {{queue}} refused the credentials or a grant ({{op}}) |
+| `QueueTimeoutError`        | `GatewayTimeoutError`     | Queue connection {{queue}} did not finish the call in time ({{op}})    |
+
+Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
+(`QueueAuthenticationError`, 500) and a call that timed out or was throttled (`QueueTimeoutError`, 504) fail that call only; each driver maps its library's errors to them (`errorClassOf`).
 
 ## Developer error codes
 

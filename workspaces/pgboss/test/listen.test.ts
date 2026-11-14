@@ -1,0 +1,98 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { queues } from '@leyyo/queue';
+import { QueuePgboss } from '@leyyo/queue-pgboss';
+import { sqls } from '@leyyo/sql';
+import { SqlPostgres } from '@leyyo/sql-postgres';
+import { server } from './server.ts';
+
+// Runs against a real server when QUEUE_PGBOSS_HOST is set; skipped otherwise. Every test keeps
+// its tables in a schema of its own and drops it at the end.
+
+/** The listening client of a queue, as pg gives it. */
+interface Listening {
+  readonly processID: number;
+}
+
+const listenerOf = (queue: QueuePgboss): Listening | undefined =>
+  (queue as unknown as { _listener: Listening | undefined })._listener;
+
+const poolOf = (queue: QueuePgboss): { connect: (...args: unknown[]) => Promise<unknown> } =>
+  (
+    queue as unknown as {
+      _database: { native: { connect: (...args: unknown[]) => Promise<unknown> } };
+    }
+  )._database.native;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  queues.$testReset();
+  sqls.$testReset();
+});
+
+describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => {
+  const options = server ?? { host: '', database: '', user: '' };
+
+  /** Runs a test on a queue in a schema of its own, dropped at the end. */
+  async function withQueue(
+    name: string,
+    test: (queue: QueuePgboss, admin: SqlPostgres) => Promise<void>,
+    beforeOpen?: (queue: QueuePgboss) => void,
+  ): Promise<void> {
+    const schema = `${name}${String(process.pid)}x${String(Date.now())}`;
+    const admin = SqlPostgres.create(`${schema}-admin`).configure(options).$leyyo.build();
+    await admin.connect();
+    const queue = QueuePgboss.create(schema)
+      .configure({ ...options, schema, pollingIntervalSeconds: 0.5 })
+      .attach();
+    beforeOpen?.(queue);
+    try {
+      await queue.connect();
+      await test(queue, admin);
+    } finally {
+      await queue.close();
+      await admin.native.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.close();
+    }
+  }
+
+  it('[6.1.1] a listener that breaks, and cannot be taken again at once, comes back later', async () => {
+    await withQueue('l', async (queue, admin) => {
+      const first = listenerOf(queue);
+      expect(first).toBeDefined();
+      // The first try to listen again fails: the pool gives no client. Only a call without a
+      // callback is the listener's; the queries of pg-boss pass one.
+      const pool = poolOf(queue);
+      const take = pool.connect.bind(pool);
+      let isFailing = true;
+      pool.connect = (...args: unknown[]) => {
+        if (isFailing && args.length === 0) {
+          isFailing = false;
+          return Promise.reject(new Error('pool exhausted'));
+        }
+        return take(...args);
+      };
+      await admin.native.query('SELECT pg_terminate_backend($1)', [first?.processID]);
+      // Another client listens: the old one broke, the first new one could not be taken.
+      await expect
+        .poll(
+          () => {
+            const id = listenerOf(queue)?.processID;
+            return id !== undefined && id !== first?.processID;
+          },
+          { timeout: 15_000, interval: 100 },
+        )
+        .toBe(true);
+    });
+  }, 60_000);
+
+  it('[6.1.2] a listener that cannot start never fails the open; it listens later', async () => {
+    const listen = vi
+      .spyOn(QueuePgboss.prototype as unknown as { _listen: () => Promise<void> }, '_listen')
+      .mockRejectedValueOnce(new Error('pool exhausted'));
+    await withQueue('o', async (queue) => {
+      expect(queue.isConnected).toBe(true);
+      await expect.poll(() => listenerOf(queue), { timeout: 15_000, interval: 100 }).toBeDefined();
+      expect(listen.mock.calls.length).toBeGreaterThan(1);
+    });
+  }, 60_000);
+});

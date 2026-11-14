@@ -3,7 +3,12 @@ import type { DeveloperError } from '@leyyo/core';
 import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
-import { queues } from '@leyyo/queue';
+import {
+  QueueAuthenticationError,
+  queues,
+  QueueTimeoutError,
+  QueueUnavailableError,
+} from '@leyyo/queue';
 import { QUEUE_BULLMQ_CONFIG, QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Nothing listens here, so a connection the queue opens itself fails.
@@ -45,6 +50,20 @@ describe('[3.1] setup without a server', () => {
       prefix: 'svc',
       keyPrefix: 'jobs',
     });
+  });
+
+  it('[3.1.4] refused credentials and timed-out commands do not mark the connection down', () => {
+    const bull = QueueBullmq.create('errors').configure({ url: NOWHERE }).attach();
+    const map = (e: unknown): unknown =>
+      (bull as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(e, 'add');
+    expect(map(new Error('WRONGPASS invalid username-password pair'))).toBeInstanceOf(
+      QueueAuthenticationError,
+    );
+    expect(map(new Error('NOPERM this user has no permissions'))).toBeInstanceOf(
+      QueueAuthenticationError,
+    );
+    expect(map(new Error('Command timed out'))).toBeInstanceOf(QueueTimeoutError);
+    expect(map(new Error('Connection is closed.'))).toBeInstanceOf(QueueUnavailableError);
   });
 });
 
@@ -105,5 +124,21 @@ describe('[3.3] queue names (hash tags)', () => {
       );
     }
     expect(bull.isConnected).toBe(false);
+  });
+});
+
+describe('[3.4] stalled jobs', () => {
+  it('[3.4.1] lockDurationMs and maxStalledCount reach the worker; values out of range are refused', () => {
+    const bull = QueueBullmq.create('stalls')
+      .configure({ url: NOWHERE, lockDurationMs: 60_000, maxStalledCount: 2 })
+      .attach();
+    const stalls = (bull as unknown as { _stalls: () => object })._stalls.bind(bull);
+    expect(stalls()).toEqual({ lockDuration: 60_000, maxStalledCount: 2 });
+    const bad = QueueBullmq.create('bad-stalls')
+      .configure({ url: NOWHERE, lockDurationMs: 10 })
+      .attach();
+    expect(() => (bad as unknown as { _stalls: () => object })._stalls()).toThrow(
+      expect.objectContaining({ code: 'leyyo.queue.invalid-options' }) as DeveloperError,
+    );
   });
 });

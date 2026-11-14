@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError } from '@leyyo/core';
+import { asl, defineAslRules, DeveloperError, logger } from '@leyyo/core';
 import { MAX_PRIORITY, queues, QueueSetup, QueueUnavailableError } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
@@ -219,3 +219,115 @@ describe('[5.5] debounce', () => {
     ).toBe('leyyo.queue.no-debounce');
   });
 });
+
+describe('[5.6] what a worker takes from a job', () => {
+  const tenant = defineAslRules<{ tenantId: string }>('test.queue.Tenant', {
+    tenantId: { type: 'text', propagate: true },
+  });
+
+  /** The tenant a worker sees for a job added in a context with `t-7`. */
+  async function seenTenant(isBaggageTrusted?: boolean): Promise<(string | undefined)[]> {
+    const queue = QueueMemory.create('main')
+      .configure(isBaggageTrusted === undefined ? {} : { isBaggageTrusted })
+      .attach();
+    await queue.connect();
+    const seen: (string | undefined)[] = [];
+    let isDone = false;
+    const processor = await queue.process({
+      queue: 'emails.send-welcome',
+      handler: () => {
+        seen.push(tenant.tenantId);
+        isDone = true;
+        return Promise.resolve();
+      },
+    });
+    await asl.run('test', async () => {
+      tenant.set('tenantId', 't-7');
+      await queue.add('emails.send-welcome', { data: {} });
+    });
+    await until(() => isDone);
+    await processor.stop();
+    const [job] = queue.native.values();
+    expect(job?.wire.headers['baggage']).toBe('test.queue.Tenant.tenantId=%22t-7%22');
+    return seen;
+  }
+
+  it('[5.6.1] with isBaggageTrusted the propagated context fields reach the worker', async () => {
+    expect(await seenTenant(true)).toEqual(['t-7']);
+  });
+
+  it('[5.6.2] without isBaggageTrusted the baggage header is written but never read', async () => {
+    expect(await seenTenant()).toEqual([undefined]);
+    queues.$testReset();
+    expect(await seenTenant(false)).toEqual([undefined]);
+  });
+
+  it('[5.6.3] a job that is not JSON is logged with its size, never its payload', async () => {
+    logger.$testReset();
+    const lines = logger.$testCapture();
+    const queue = await open();
+    const id = await queue.add('emails.send-welcome', { data: {}, retries: 0 });
+    const value = '{"token":"s3cr3t-value"';
+    const job = queue.native.get(id) as unknown as { wire: object };
+    job.wire = { ...job.wire, value };
+    let calls = 0;
+    const processor = await queue.process({
+      queue: 'emails.send-welcome',
+      handler: () => {
+        calls++;
+        return Promise.resolve();
+      },
+    });
+    await until(() => queue.native.get(id)?.state === 'failed');
+    await processor.stop();
+    expect(calls).toBe(0);
+    const line = lines.find((l) => l.message === 'a job is not JSON');
+    expect(line?.fields).toEqual({
+      queue: 'emails.send-welcome',
+      jobId: id,
+      error: 'SyntaxError',
+      sizeBytes: value.length,
+    });
+    expect(JSON.stringify(lines)).not.toContain('s3cr3t');
+    logger.$testReset();
+  });
+});
+
+describe('[5.7] job timeout', () => {
+  it('[5.7.1] a try that runs longer than jobTimeoutMs fails with HandlerTimeoutError', async () => {
+    logger.$testReset();
+    const lines = logger.$testCapture();
+    const queue = QueueMemory.create('slow').configure({ jobTimeoutMs: 1000 }).attach();
+    await queue.connect();
+    const id = await queue.add('emails.send-slow', { data: {}, retries: 0 });
+    const processor = await queue.process({
+      queue: 'emails.send-slow',
+      handler: () => new Promise<void>(() => undefined),
+    });
+    for (let tries = 0; tries < 300 && queue.native.get(id)?.state !== 'failed'; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(queue.native.get(id)?.state).toBe('failed');
+    const line = lines.find((l) => l.message === 'a job failed');
+    expect(JSON.stringify(line)).toContain('HandlerTimeoutError');
+    await processor.stop();
+    logger.$testReset();
+  });
+
+  it('[5.7.2] a jobTimeoutMs under a second or over a day is refused', () => {
+    for (const jobTimeoutMs of [999, 86_400_001, 1.5]) {
+      expect(() => QueueMemory.create('bad').configure({ jobTimeoutMs }).attach()).toThrow(
+        DeveloperError,
+      );
+      queues.$testReset();
+    }
+  });
+});
+
+/** Waits until `check` holds, at most a second. */
+async function until(check: () => boolean): Promise<void> {
+  for (let tries = 0; tries < 100 && !check(); tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(check()).toBe(true);
+}

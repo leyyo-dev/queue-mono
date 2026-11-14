@@ -12,6 +12,17 @@ export const QUEUE_BULLMQ_CONFIG = 'leyyo.queue.bullmq.QueueBullmqConfig';
 export interface QueueBullmqOptions extends CacheIoredisOptions, QueueOptions {
   /** The prefix of BullMQ's keys; `bull` when missing. */
   readonly keyPrefix?: string | undefined;
+  /**
+   * How long the lock of a running job lasts, in milliseconds (renewed at half of it while the
+   * worker lives); 30000 when missing. A job whose lock ran out (its worker died or blocked the event
+   * loop that long) is stalled and goes back to the queue.
+   */
+  readonly lockDurationMs?: number | undefined;
+  /**
+   * How often a job may stall and go back to the queue before it fails; 1 when missing. Each
+   * stall runs the job again: delivery is at least once.
+   */
+  readonly maxStalledCount?: number | undefined;
 }
 
 /**
@@ -30,4 +41,12 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   @Field('integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_BULLMQ_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
+  /** `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
+  @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  /** `QUEUE_BULLMQ_LOCK_DURATION_MS`: the lock of a running job; 30000 when missing. */
+  @Field('integer | undefined') lockDurationMs: number | undefined;
+  /** `QUEUE_BULLMQ_MAX_STALLED_COUNT`: stalls of a job before it fails; 1 when missing. */
+  @Field('integer | undefined') maxStalledCount: number | undefined;
 }

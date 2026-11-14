@@ -5,6 +5,7 @@ import {
   connections,
   correlation,
   DeveloperError,
+  HandlerTimeoutError,
   logger,
   messaging,
   propagation,
@@ -21,10 +22,16 @@ import {
   ValidationError,
   type SourceSettings,
 } from '@leyyo/core';
+import type { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
+import type { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import type { JobState } from './job-state.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
+
+/** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
+export type QueueErrorClass =
+  typeof QueueUnavailableError | typeof QueueAuthenticationError | typeof QueueTimeoutError;
 
 /** The options every queue driver's options extend: how failed jobs are tried again. */
 export interface QueueOptions {
@@ -34,6 +41,22 @@ export interface QueueOptions {
   readonly retryDelayMs?: number | undefined;
   /** Doubles the wait before each further try; off by default (the wait stays the same). */
   readonly isBackoff?: boolean | undefined;
+  /**
+   * How long one try of a job may run, in milliseconds; 900000 (15 minutes) by default, from 1000
+   * to 86400000. A longer try fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again
+   * like any failure; its handler is not stopped (a promise cannot be cancelled). A driver that
+   * takes a job as lost after a while (pg-boss's expiry) waits a minute longer, so it never gives a
+   * running try to another worker. Delivery is at least once: a job whose worker died is run
+   * again, so a handler must be safe to run twice.
+   */
+  readonly jobTimeoutMs?: number | undefined;
+  /**
+   * Whether a worker takes the context fields of a job's W3C `baggage` header (the fields marked
+   * `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can add a job cannot
+   * set them. Turn it on only for a queue inside the platform, where every producer is a service
+   * of it. The connection writes the header when it adds a job either way.
+   */
+  readonly isBaggageTrusted?: boolean | undefined;
 }
 
 /** A connection of another repo's driver that a queue driver builds on (`dsr.5`). */
@@ -160,7 +183,10 @@ export interface FailedJob {
   readonly id: string;
   /** The tries made. */
   readonly attempts: number;
-  /** The message of the error of its last try, when the system keeps one. */
+  /**
+   * The name of the error of its last try (`RecordNotFoundError`), when the system keeps one;
+   * never its message or stack, which may hold the job's data.
+   */
   readonly reason?: string;
   /** When it failed, an ISO 8601 time in UTC, when the system keeps it. */
   readonly failedAt?: string;
@@ -309,6 +335,11 @@ export interface WireProcessor {
   /** Takes no more jobs, then waits for the ones running. */
   stop(): Promise<void>;
 }
+
+/** How long one try of a job may run by default: 15 minutes, pg-boss's own expiry. */
+const DEFAULT_JOB_TIMEOUT_MS = 900_000;
+const MIN_JOB_TIMEOUT_MS = 1000;
+const MAX_JOB_TIMEOUT_MS = 86_400_000;
 
 /** The highest priority of a job. */
 export const MAX_PRIORITY = 1000;
@@ -1055,9 +1086,16 @@ export abstract class QueueBase<
         continue;
       }
       reader.isPaused = false;
-      const processor = await reader.start();
-      // Stopped meanwhile: the worker or the connection was closed while it started.
-      if (!this._queueReaders.has(reader)) {
+      let processor: WireProcessor;
+      try {
+        processor = await reader.start();
+      } catch (e) {
+        // Still paused: a later resume tries again; never a worker lost between the two states.
+        reader.isPaused = true;
+        throw e;
+      }
+      // Stopped or paused again meanwhile: the worker, the connection or a pause came first.
+      if (!this._queueIsWanted(reader)) {
         await processor.stop();
         continue;
       }
@@ -1065,6 +1103,11 @@ export abstract class QueueBase<
       this._queueProcessors.add(processor);
       this._queueTellPaused(reader, command, false);
     }
+  }
+
+  /** Whether a worker still runs and is not paused; read anew after an await. */
+  private _queueIsWanted(reader: QueueReader): boolean {
+    return this._queueReaders.has(reader) && !reader.isPaused;
   }
 
   /** Reports the new state of a worker. */
@@ -1094,6 +1137,46 @@ export abstract class QueueBase<
   protected abstract work(options: WireProcessOptions): Promise<WireProcessor>;
   /** Closes the connection; workers are stopped already. */
   protected abstract disconnect(): Promise<void>;
+
+  /**
+   * The client of the driver's library while the connection is open.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before it is open; `tech` names the system in
+   * the message (`The SQS queue works once it is connected`).
+   */
+  protected assertOpen<T>(client: T | undefined, tech: string): T {
+    if (client === undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.not-open',
+        `The ${tech} queue works once it is connected`,
+        {
+          queue: this.name,
+          hint: `The ${tech} client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.`,
+          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
+        },
+      );
+    }
+    return client;
+  }
+
+  /**
+   * The error class of an error of the library: `QueueAuthenticationError` for refused
+   * credentials or grants, `QueueTimeoutError` for a call that ran out of time or was throttled.
+   * `undefined` (and a driver without it) is `QueueUnavailableError`, the only class that marks an optional
+   * connection down.
+   */
+  protected errorClassOf?(e: unknown): QueueErrorClass | undefined;
+
+  /**
+   * The error of the connection for an error of `op`: an error of the org stays as it is, any other
+   * becomes the class of `errorClassOf`, with the error as its cause.
+   */
+  protected mapError(e: unknown, op: string, params: Record<string, unknown> = {}): BaseError {
+    if (e instanceof BaseError) {
+      return e;
+    }
+    const cls = this.errorClassOf?.(e) ?? QueueUnavailableError;
+    return cls.from(e, { ...params, queue: this.name, op });
+  }
 
   /** Adds the jobs of a flow; a driver with `hasFlows` overrides it. */
   protected enqueueFlow(jobs: readonly WireFlowJob[]): Promise<Record<string, string>> {
@@ -1322,7 +1405,13 @@ export abstract class QueueBase<
     try {
       data = JSON.parse(wire.value) as D;
     } catch (e) {
-      log.error('a job is not JSON', e, { queue, jobId: wire.id });
+      // The native message of a parse error quotes the payload; only its name and the size go out.
+      log.error('a job is not JSON', {
+        queue,
+        jobId: wire.id,
+        error: e instanceof Error ? e.name : typeof e,
+        sizeBytes: Buffer.byteLength(wire.value),
+      });
       return { isOk: false, error: e, isFinal: true };
     }
     const job: Job<D> = {
@@ -1335,6 +1424,8 @@ export abstract class QueueBase<
       progress: (percent) => this._queueProgress(wire, percent),
     };
     const correlationId = correlation.fromEvent(wire.headers);
+    const isBaggageTrusted = this.resolved().isBaggageTrusted === true;
+    const timeoutMs = this.jobTimeoutMs();
     try {
       await asl.run(
         'event',
@@ -1345,9 +1436,11 @@ export abstract class QueueBase<
             messageId: wire.id,
             attempt: wire.attempt,
           });
-          propagation.fromHeaders(wire.headers);
+          if (isBaggageTrusted) {
+            propagation.fromHeaders(wire.headers);
+          }
           wire.writeCallFields?.();
-          return handler(job);
+          return this._queueTimed(handler(job), timeoutMs);
         },
         correlationId === undefined ? {} : { correlationId },
       );
@@ -1386,6 +1479,46 @@ export abstract class QueueBase<
   private _queueCheckOptions(options: O): void {
     this._queueCheckCount('retries', options.retries);
     this._queueCheckCount('retryDelayMs', options.retryDelayMs);
+    const timeoutMs = options.jobTimeoutMs;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isSafeInteger(timeoutMs) ||
+        timeoutMs < MIN_JOB_TIMEOUT_MS ||
+        timeoutMs > MAX_JOB_TIMEOUT_MS)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        `jobTimeoutMs is an integer from ${String(MIN_JOB_TIMEOUT_MS)} to ${String(MAX_JOB_TIMEOUT_MS)}`,
+        {
+          option: 'jobTimeoutMs',
+          value: timeoutMs,
+          hint: 'jobTimeoutMs is how long one try of a job may run, in whole milliseconds: at least a second, at most a day.',
+          fix: 'Give jobTimeoutMs a whole number from 1000 to 86400000, e.g. .configure({ ..., jobTimeoutMs: 600000 }), or leave it out for 15 minutes.',
+        },
+      );
+    }
+  }
+
+  /** How long one try of a job may run (`jobTimeoutMs`). */
+  protected jobTimeoutMs(): number {
+    return this.resolved().jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
+  }
+
+  /** Fails a try that runs longer than `ms` with `HandlerTimeoutError`. */
+  private async _queueTimed(work: Promise<void>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new HandlerTimeoutError({ timeoutMs: ms }));
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** @throws {DeveloperError} `leyyo.queue.invalid-options` for a value that is not a count. */
@@ -1445,8 +1578,7 @@ export abstract class QueueBase<
       connection?.report();
       return result;
     } catch (e) {
-      const error =
-        e instanceof BaseError ? e : QueueUnavailableError.from(e, { queue: this.name, op });
+      const error = this.mapError(e, op);
       connection?.report(error);
       throw error;
     }
