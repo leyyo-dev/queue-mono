@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { sourceHookTool } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { queues, type QueueSettings, type SourceOpened } from '@leyyo/queue';
 import {
   QueuePgboss,
@@ -36,9 +37,6 @@ class OfflinePgboss extends QueuePgboss {
   }
 }
 
-/** Waits until the hooks' calls, which are not awaited, ran. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-
 const KEY = { id: 'k1', secret: 'queue-hook-key' };
 
 afterEach(() => {
@@ -59,7 +57,7 @@ describe('[5.1] hooks', () => {
       })
       .attach();
     await queue.connect();
-    await settle();
+    await testTool.settle();
     expect(got[0]).toMatchObject({
       area: 'queue',
       tech: 'pgboss',

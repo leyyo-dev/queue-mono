@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeveloperError } from '@leyyo/core';
 import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import {
@@ -33,7 +34,7 @@ describe('[3.1] setup without a server', () => {
   });
 
   it('[3.1.2] connecting without the URL of the config fails on the config', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const bull = QueueBullmq.create('none').configure(QUEUE_BULLMQ_CONFIG).attach();
     await expect(bull.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });
@@ -114,10 +115,7 @@ describe('[3.2] sharing (dsr.5.5)', () => {
     const root = CacheIoredis.create('twem').configure({ url: NOWHERE }).proxy().attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
-    const error = await bull.connect().then(
-      () => undefined,
-      (e: unknown) => e,
-    );
+    const error = await testTool.rejectionOf(bull.connect());
     expect(error).toMatchObject({
       code: 'leyyo.queue.bullmq.proxy',
       params: expect.objectContaining({ connection: 'twem' }) as unknown,

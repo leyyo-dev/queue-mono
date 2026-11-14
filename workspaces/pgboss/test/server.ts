@@ -1,10 +1,13 @@
+import { testTool } from '@leyyo/core/testing';
 import type { SqlPostgresOptions } from '@leyyo/sql-postgres';
 
-/** A key of the tests: `QUEUE_PGBOSS_*`, else `SQL_POSTGRES_*`, as the config falls back. */
-const key = (field: string): string | undefined =>
-  process.env[`QUEUE_PGBOSS_${field}`] ?? process.env[`SQL_POSTGRES_${field}`];
+const env = testTool.envOf('QUEUE_PGBOSS');
+const fallback = testTool.envOf('SQL_POSTGRES');
 
-const host = key('HOST');
+/** A key of the tests: `QUEUE_PGBOSS_*`, else `SQL_POSTGRES_*`, as the config falls back. */
+const key = (field: string): string | undefined => env[field] ?? fallback[field];
+
+const host = key('host');
 
 /**
  * The server of the tests, from `QUEUE_PGBOSS_*` (`dsr.7.1`) with the fallback of the config to
@@ -16,8 +19,8 @@ export const server: SqlPostgresOptions | undefined =
     ? undefined
     : {
         host,
-        port: Number(key('PORT') ?? '5432'),
-        database: key('DATABASE') ?? 'postgres',
-        user: key('USER') ?? 'postgres',
-        password: process.env['QUEUE_PGBOSS_PASSWORD'],
+        port: Number(key('port') ?? '5432'),
+        database: key('database') ?? 'postgres',
+        user: key('user') ?? 'postgres',
+        password: env['password'],
       };

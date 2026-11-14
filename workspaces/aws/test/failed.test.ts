@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { queues } from '@leyyo/queue';
 import { QueueAws, sqs } from '@leyyo/queue-aws';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set; skipped otherwise.
-const endpoint = process.env['QUEUE_AWS_ENDPOINT'];
+const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 const prefix = `f${String(process.pid)}x${String(Date.now())}`;
 
 describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {

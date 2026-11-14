@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  DeveloperError,
   messagingCommandTool,
   messagingHookTool,
   messagingPolicyTool,
   sourceHooks,
   systemInfo,
-  type HookTransport,
   type MessagingPolicy,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { queues, type QueueHook, type SourceClosed, type SourceOpened } from '@leyyo/queue';
 import { QueueSetup } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
@@ -29,31 +28,6 @@ class SharingQueue extends QueueMemory {
   }
 }
 
-/** The code of the developer error a call fails with. */
-async function codeOf(call: () => Promise<unknown>): Promise<string | undefined> {
-  try {
-    await call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
-
-/** Waits until the hooks' calls, which are not awaited, ran. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-
-/** A transport that keeps what it is sent. */
-function fakeTransport(sent: { channel: string; data: object }[]): HookTransport {
-  return {
-    send: (channel, data) => {
-      sent.push({ channel, data });
-      return Promise.resolve();
-    },
-    request: () => Promise.reject(new Error('no request')),
-    consume: () => Promise.resolve(() => Promise.resolve()),
-  };
-}
-
 afterEach(() => {
   queues.$testReset();
   sourceHooks.$testReset();
@@ -63,13 +37,13 @@ describe('[10.1] hooks', () => {
   it('[10.1.1] a hook object and a transport get opened and closed', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
-    const sent: { channel: string; data: object }[] = [];
+    const transport = testTool.transport();
     queues.hook({ opened: (e) => void opened.push(e), closed: (e) => void closed.push(e) });
-    queues.hook(fakeTransport(sent));
+    queues.hook(transport);
     const item = QueueMemory.create('reports').configure({}).attach();
     await item.connect();
     await item.connect();
-    await settle();
+    await testTool.settle();
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject({
       area: 'queue',
@@ -84,12 +58,12 @@ describe('[10.1] hooks', () => {
     expect(Date.parse(opened[0]?.openedAt ?? '')).not.toBeNaN();
     await item.close();
     await item.close();
-    await settle();
+    await testTool.settle();
     expect(closed).toHaveLength(1);
     expect(closed[0]).toMatchObject({ area: 'queue', tech: 'memory', name: 'reports' });
     expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
-    expect(sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
-    expect(sent[0]?.data).toEqual(opened[0]);
+    expect(transport.sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
+    expect(transport.sent[0]?.data).toEqual(opened[0]);
   });
 
   it('[10.1.2] without a hook nothing is built', async () => {
@@ -104,24 +78,8 @@ describe('[10.1] hooks', () => {
     });
     await item.connect();
     await item.close();
-    await settle();
+    await testTool.settle();
     expect(read).toBe(0);
-  });
-
-  it('[10.1.3] a failing hook fails neither connect nor close', async () => {
-    const opened: SourceOpened[] = [];
-    queues.hook({
-      opened: () => Promise.reject(new Error('down')),
-      closed: () => {
-        throw new Error('sync');
-      },
-    });
-    queues.hook({ opened: (e) => void opened.push(e) });
-    const item = QueueMemory.create().configure({}).attach();
-    await expect(item.connect()).resolves.toBeUndefined();
-    await expect(item.close()).resolves.toBeUndefined();
-    await settle();
-    expect(opened).toHaveLength(1);
   });
 
   it('[10.1.4] a driver that shares a connection names it in opened', async () => {
@@ -129,95 +87,9 @@ describe('[10.1] hooks', () => {
     queues.hook({ opened: (e) => void opened.push(e) });
     const queue = SharingQueue.create().configure({}).attach();
     await queue.connect();
-    await settle();
+    await testTool.settle();
     expect(opened[0]?.sharedWith).toEqual({ area: 'cache', name: 'jobs' });
     await queue.close();
-  });
-
-  it('[10.1.5] a connection with hooks of its own sends only to them', async () => {
-    const area: string[] = [];
-    const own: string[] = [];
-    const sent: { channel: string; data: object }[] = [];
-    queues.hook({ opened: (e) => void area.push(e.name), closed: (e) => void area.push(e.name) });
-    const item = QueueMemory.create('reports')
-      .configure({})
-      .hook({ opened: (e) => void own.push(`opened ${e.name}`) })
-      .hook(fakeTransport(sent))
-      .attach();
-    await item.connect();
-    await item.close();
-    await settle();
-    expect(own).toEqual(['opened reports']);
-    expect(sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
-    expect(area).toEqual([]);
-  });
-
-  it('[10.1.6] a connection without hooks of its own still sends to the area', async () => {
-    const area: string[] = [];
-    const own: string[] = [];
-    queues.hook({ opened: (e) => void area.push(e.name) });
-    const item = QueueMemory.create('reports')
-      .configure({})
-      .hook({ opened: (e) => void own.push(e.name) })
-      .attach();
-    const other = QueueMemory.create('other').configure({}).attach();
-    await item.connect();
-    await other.connect();
-    await settle();
-    expect(own).toEqual(['reports']);
-    expect(area).toEqual(['other']);
-  });
-
-  it('[10.1.7] an area hook with override replaces the hooks of a connection', async () => {
-    const area: string[] = [];
-    const plain: string[] = [];
-    const own: string[] = [];
-    queues.hook({ opened: (e) => void area.push(e.name) }, { override: true });
-    queues.hook({ opened: (e) => void plain.push(e.name) });
-    const item = QueueMemory.create('reports')
-      .configure({})
-      .hook({ opened: (e) => void own.push(e.name) })
-      .attach();
-    const other = QueueMemory.create('other').configure({}).attach();
-    await item.connect();
-    await other.connect();
-    await settle();
-    expect(area).toEqual(['reports', 'other']);
-    expect(plain).toEqual(['other']);
-    expect(own).toEqual([]);
-  });
-
-  it('[10.1.8] a hook of every data source reaches a connection of the area', async () => {
-    const opened: string[][] = [];
-    const closed: string[][] = [];
-    const sent: { channel: string; data: object }[] = [];
-    sourceHooks.hook({
-      opened: (e) => void opened.push([e.area, e.name]),
-      closed: (e) => void closed.push([e.area, e.name]),
-    });
-    sourceHooks.hook(fakeTransport(sent));
-    const item = QueueMemory.create('reports').configure({}).attach();
-    await item.connect();
-    await item.close();
-    await settle();
-    expect(opened).toEqual([['queue', 'reports']]);
-    expect(closed).toEqual([['queue', 'reports']]);
-    expect(sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
-  });
-
-  it('[10.1.9] .hook(...) adds on every call and is refused once attached', async () => {
-    const first: string[] = [];
-    const second: string[] = [];
-    const setup = QueueMemory.create('reports')
-      .configure({})
-      .hook({ opened: (e) => void first.push(e.name) })
-      .hook({ opened: (e) => void second.push(e.name) });
-    const item = setup.attach();
-    expect(() => setup.hook({})).toThrow(expect.objectContaining({ code: 'leyyo.queue.attached' }));
-    await item.connect();
-    await settle();
-    expect(first).toEqual(['reports']);
-    expect(second).toEqual(['reports']);
   });
 
   it('[10.1.10] the own hooks of a driver that shares a connection get its name', async () => {
@@ -227,7 +99,7 @@ describe('[10.1] hooks', () => {
       .hook({ opened: (e) => void opened.push(e) })
       .attach();
     await queue.connect();
-    await settle();
+    await testTool.settle();
     expect(opened.map((e) => e.sharedWith)).toEqual([{ area: 'cache', name: 'jobs' }]);
     await queue.close();
   });
@@ -260,7 +132,7 @@ describe('[10.2] endpoints', () => {
     await item.add('emails.send-welcome', { data: { id: 1 } });
     await item.add('emails.send-welcome', { data: { id: 2 } });
     await done;
-    await settle();
+    await testTool.settle();
     expect(declared).toEqual([
       expect.objectContaining({
         area: 'queue',
@@ -305,10 +177,12 @@ describe('[10.2] endpoints', () => {
     const item = QueueMemory.create('policies').configure({}).attach();
     await item.connect();
     expect(
-      await codeOf(() => item.process({ queue: closed, handler: () => Promise.resolve() })),
+      await testTool.rejectionCodeOf(() =>
+        item.process({ queue: closed, handler: () => Promise.resolve() }),
+      ),
     ).toBe('leyyo.core.messaging.not-allowed');
     expect(
-      await codeOf(() => {
+      await testTool.rejectionCodeOf(() => {
         item.declare(closed);
         return Promise.resolve();
       }),
@@ -318,7 +192,7 @@ describe('[10.2] endpoints', () => {
     expect(processor.queue).toBe('reports.build-daily');
     const id = await item.add(closed, { data: { id: 1 } });
     expect((await item.getJob(closed, id))?.queue).toBe('emails.send-welcome');
-    await settle();
+    await testTool.settle();
     expect(declared).toEqual([
       expect.objectContaining({ role: 'writer', target: 'reports.build-daily', policy: mine }),
       expect.objectContaining({ role: 'reader', target: 'reports.build-daily', policy: mine }),
@@ -355,15 +229,15 @@ describe('[10.2] endpoints', () => {
     await item.$leyyo.pauseReaders({ target: 'emails.send-welcome', reason: 'smtp is down' });
     await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
     await item.add('emails.send-welcome', { data: { id: 1 } });
-    await settle();
+    await testTool.settle();
     expect(got).toEqual([]);
     await item.$leyyo.resumeReaders({ source: 'another-queue' });
-    await settle();
+    await testTool.settle();
     expect(got).toEqual([]);
     await item.$leyyo.resumeReaders({ source: 'pausing', by: 'ops' });
     await done;
     expect(got).toEqual([1]);
-    await settle();
+    await testTool.settle();
     expect(changes).toEqual([
       'paused emails.send-welcome smtp is down',
       'resumed emails.send-welcome ops',

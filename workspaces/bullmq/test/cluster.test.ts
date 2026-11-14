@@ -1,4 +1,5 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue/testing';
 import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
@@ -6,7 +7,7 @@ import { QueueBullmq } from '@leyyo/queue-bullmq';
 // Runs against a Redis Cluster when QUEUE_BULLMQ_CLUSTER_URL is set (`redis://127.0.0.1:17000`);
 // skipped otherwise. The queue shares a cache connection set up with `.cluster()`; the keys of a
 // run carry a prefix of their own and are removed at the end.
-const url = process.env['QUEUE_BULLMQ_CLUSTER_URL'];
+const url = testTool.envOf('QUEUE_BULLMQ')['clusterUrl'];
 
 describe.skipIf(url === undefined)('[5] bullmq on a Redis Cluster', () => {
   queueSuite(

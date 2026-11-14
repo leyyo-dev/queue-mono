@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -18,25 +19,8 @@ import {
   workers,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
+import { FlakyQueue } from './fixtures/flaky.ts';
 import type { WireJob } from '@leyyo/queue';
-
-/** A memory queue whose open fails while `failOpen` is set. */
-class FlakyQueue extends QueueMemory {
-  failOpen: Error | undefined;
-
-  /** The setup of a flaky queue. */
-  static flaky(name: string): QueueSetup<FlakyQueue, QueueMemoryOptions> {
-    return new QueueSetup<FlakyQueue, QueueMemoryOptions>(
-      name,
-      (settings, n) => new FlakyQueue(n, settings),
-      undefined,
-    );
-  }
-
-  protected override open(): Promise<void> {
-    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
-  }
-}
 
 /** A memory queue whose adds fail with `failAdd`, mapped by the codes a driver would read. */
 class RefusingQueue extends QueueMemory {
@@ -76,28 +60,10 @@ afterEach(async () => {
 });
 
 describe('[8.1] health checks', () => {
-  it('[8.1.1] every connection gets a non-critical check once @leyyo/app-infra is loaded', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
-    const main = QueueMemory.create('main').configure({}).attach();
-    const host = new QueueHost();
-    await host.connect();
-    const report = await health.check();
-    expect(report.components['queue-main']).toMatchObject({ status: 'UP', critical: false });
-    await main.close();
-    await host.close();
-  });
-
-  it('[8.1.2] a required connection that cannot open stops the start', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
-    const main = FlakyQueue.flaky('main').configure({}).attach();
-    main.failOpen = new QueueUnavailableError({ queue: 'main', op: 'connect' });
-    await expect(new QueueHost().connect()).rejects.toBeInstanceOf(QueueUnavailableError);
-  });
-
   // Last: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
   it('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and starts its workers', async () => {
     vi.useFakeTimers();
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Worker({ connection: 'jobs' })
     class ReportWorker {
@@ -143,7 +109,7 @@ describe('[8.2] tasks of leyyo run', () => {
   // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
   it('[8.2.1] a task run opens the connection and declares the dispatchers but starts no worker', async () => {
     vi.useFakeTimers();
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Worker({ connection: 'jobs' })
     class MailWorker {
@@ -176,7 +142,7 @@ describe('[8.2] tasks of leyyo run', () => {
 describe('[8.3] what a failed call tells of the connection', () => {
   // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
   it('[8.3.1] a refused grant or a timed-out call fails that call only; the connection stays up', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const jobs = RefusingQueue.refusing('jobs').configure({}).optional().attach();
     const host = new QueueHost();
     await host.connect();

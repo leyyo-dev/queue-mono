@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { config } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { MetricsService } from '@leyyo/app-infra';
 import { queueMetrics, queues } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
@@ -12,7 +13,7 @@ afterEach(() => {
 
 describe('[9.1] metrics', () => {
   it('[9.1.1] added jobs are counted, and every try by how it ended', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const service = new MetricsService();
     queueMetrics.attach(service);
     queueMetrics.attach(service);
@@ -34,7 +35,7 @@ describe('[9.1] metrics', () => {
       { data: 'flaky', retries: 1, retryDelayMs: 0 },
       { data: 'broken', retries: 0 },
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await testTool.settle(50);
     expect(calls).toBe(3);
     const text = await service.render();
     const labels = 'connection="main",queue="emails.send-welcome"';

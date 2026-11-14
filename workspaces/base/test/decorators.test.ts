@@ -10,6 +10,7 @@ import {
   ValidationError,
   type HandlerContext,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   Dispatcher,
   Enqueue,
@@ -81,9 +82,6 @@ async function open(): Promise<QueueMemory> {
   return queue;
 }
 
-/** Waits a little for the memory queue to run what it has. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
-
 afterEach(async () => {
   await workers.stop();
   workers.$testReset();
@@ -101,7 +99,7 @@ describe('[7.1] worker', () => {
       () => queue.add('emails.send-welcome', { data: { to: 'a@b.c', templateId: 1 } }),
       { correlationId: 'c-1' },
     );
-    await settle();
+    await testTool.settle(20);
     expect(got).toHaveLength(1);
     expect(got[0]?.data).toBeInstanceOf(SendWelcome);
     expect(got[0]?.job).toMatchObject({ id, queue: 'emails.send-welcome', attempt: 1 });
@@ -118,7 +116,7 @@ describe('[7.1] worker', () => {
       data: { to: 'a@b.c', templateId: 'many' },
       retries: 3,
     });
-    await settle();
+    await testTool.settle(20);
     expect(got).toHaveLength(0);
     expect(await queue.getJob('emails.send-welcome', id)).toMatchObject({
       state: 'failed',

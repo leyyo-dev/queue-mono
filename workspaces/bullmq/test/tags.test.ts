@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
 import { queues } from '@leyyo/queue';
@@ -6,8 +7,9 @@ import { QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Live: the single server with QUEUE_BULLMQ_URL (`redis://:password@host:6379/1`), a Redis Cluster
 // with QUEUE_BULLMQ_CLUSTER_URL (`redis://127.0.0.1:17000`); each is skipped without its key.
-const single = process.env['QUEUE_BULLMQ_URL'];
-const clustered = process.env['QUEUE_BULLMQ_CLUSTER_URL'];
+const env = testTool.envOf('QUEUE_BULLMQ');
+const single = env['url'];
+const clustered = env['clusterUrl'];
 
 afterAll(() => {
   queues.$testReset();
@@ -57,7 +59,7 @@ function tagged(n: number, url: string, isCluster: boolean): void {
     let state: string | undefined;
     while (state !== 'completed' && Date.now() < end) {
       state = (await bull.getJob(queueName, id))?.state;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await testTool.settle(25);
     }
     expect(got).toEqual([{ queue: queueName, id }]);
     expect(await bull.getJob(queueName, id)).toMatchObject({ queue: queueName, id });

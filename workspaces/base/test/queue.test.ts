@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { asl, defineAslRules, DeveloperError, logger } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { MAX_PRIORITY, queues, QueueSetup, QueueUnavailableError } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
@@ -11,16 +12,6 @@ async function open(name = 'main', retries?: number): Promise<QueueMemory> {
   return queue;
 }
 
-/** The key of the developer error a call rejects with. */
-async function codeOf(call: () => Promise<unknown>): Promise<string | undefined> {
-  try {
-    await call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
-
 afterEach(() => {
   queues.$testReset();
 });
@@ -29,17 +20,19 @@ describe('[5.1] checks', () => {
   it('[5.1.1] a queue is <domain>.<command> in kebab-case', async () => {
     const queue = await open();
     for (const name of ['emails', 'Emails.send', 'emails.send_welcome', 'emails.*']) {
-      expect(await codeOf(() => queue.add(name, { data: {} })), name).toBe(
+      expect(await testTool.rejectionCodeOf(() => queue.add(name, { data: {} })), name).toBe(
         'leyyo.queue.invalid-queue',
       );
     }
-    expect(await codeOf(() => queue.getJob('emails', '1'))).toBe('leyyo.queue.invalid-queue');
+    expect(await testTool.rejectionCodeOf(() => queue.getJob('emails', '1'))).toBe(
+      'leyyo.queue.invalid-queue',
+    );
   });
 
   it('[5.1.2] the connection writes its own headers', async () => {
     const queue = await open();
     expect(
-      await codeOf(() =>
+      await testTool.rejectionCodeOf(() =>
         queue.add('emails.send-welcome', { data: {}, headers: { 'Correlation-Id': 'x' } }),
       ),
     ).toBe('leyyo.queue.reserved-header');
@@ -49,15 +42,23 @@ describe('[5.1] checks', () => {
     const queue = await open();
     const add = (options: object): Promise<string> =>
       queue.add('emails.send-welcome', { data: {}, ...options });
-    expect(await codeOf(() => add({ delayMs: -1 }))).toBe('leyyo.queue.invalid-options');
-    expect(await codeOf(() => add({ priority: MAX_PRIORITY + 1 }))).toBe(
+    expect(await testTool.rejectionCodeOf(() => add({ delayMs: -1 }))).toBe(
       'leyyo.queue.invalid-options',
     );
-    expect(await codeOf(() => add({ retries: 0.5 }))).toBe('leyyo.queue.invalid-options');
-    expect(await codeOf(() => add({ key: '' }))).toBe('leyyo.queue.invalid-options');
-    expect(await codeOf(() => add({ key: 'k'.repeat(256) }))).toBe('leyyo.queue.invalid-options');
+    expect(await testTool.rejectionCodeOf(() => add({ priority: MAX_PRIORITY + 1 }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(await testTool.rejectionCodeOf(() => add({ retries: 0.5 }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(await testTool.rejectionCodeOf(() => add({ key: '' }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
+    expect(await testTool.rejectionCodeOf(() => add({ key: 'k'.repeat(256) }))).toBe(
+      'leyyo.queue.invalid-options',
+    );
     expect(
-      await codeOf(() =>
+      await testTool.rejectionCodeOf(() =>
         queue.process({
           queue: 'emails.send-welcome',
           handler: () => Promise.resolve(),
@@ -91,7 +92,7 @@ describe('[5.2] retries', () => {
     });
     await queue.add('emails.send-welcome', { data: 'default' });
     await queue.add('emails.send-welcome', { data: 'own', retries: 1, retryDelayMs: 0 });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await testTool.settle(50);
     expect(runs.filter((r) => r === 'default')).toHaveLength(1);
     expect(runs.filter((r) => r === 'own')).toHaveLength(2);
   });
@@ -112,7 +113,7 @@ describe('[5.2] retries', () => {
       retryDelayMs: 60,
       isBackoff: true,
     });
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await testTool.settle(400);
     expect(queue.native.get(id)?.state).toBe('failed');
     const [first = 0, second = 0, third = 0] = times;
     expect(second - first).toBeGreaterThanOrEqual(55);
@@ -127,11 +128,11 @@ describe('[5.3] progress', () => {
     await queue.process({
       queue: 'emails.send-welcome',
       handler: async (job) => {
-        codes.push(await codeOf(() => job.progress(101)));
+        codes.push(await testTool.rejectionCodeOf(() => job.progress(101)));
       },
     });
     const id = await queue.add('emails.send-welcome', { data: {} });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await testTool.settle(20);
     expect(codes).toEqual(['leyyo.queue.invalid-progress']);
     expect((await queue.getJob('emails.send-welcome', id))?.state).toBe('completed');
   });
@@ -156,16 +157,20 @@ describe('[5.4] what a driver cannot do', () => {
   it('[5.4.1] a priority and a job state are refused', async () => {
     const queue = PlainQueue.create('plain').configure({}).attach();
     await queue.connect();
-    expect(await codeOf(() => queue.add('emails.send-welcome', { data: {}, priority: 1 }))).toBe(
-      'leyyo.queue.no-priority',
-    );
+    expect(
+      await testTool.rejectionCodeOf(() =>
+        queue.add('emails.send-welcome', { data: {}, priority: 1 }),
+      ),
+    ).toBe('leyyo.queue.no-priority');
     const id = await queue.add('emails.send-welcome', { data: {}, priority: 0 });
-    expect(await codeOf(() => queue.getJob('emails.send-welcome', id))).toBe(
+    expect(await testTool.rejectionCodeOf(() => queue.getJob('emails.send-welcome', id))).toBe(
       'leyyo.queue.no-job-state',
     );
-    expect(await codeOf(() => queue.add('emails.send-welcome', { data: {}, key: 'k' }))).toBe(
-      'leyyo.queue.no-unique-key',
-    );
+    expect(
+      await testTool.rejectionCodeOf(() =>
+        queue.add('emails.send-welcome', { data: {}, key: 'k' }),
+      ),
+    ).toBe('leyyo.queue.no-unique-key');
   });
 });
 
@@ -190,21 +195,23 @@ describe('[5.5] debounce', () => {
     await queue.connect();
     const add = (options: object): Promise<string> =>
       queue.add('products.reindex', { data: {}, ...options });
-    expect(await codeOf(() => add({ debounceMs: 100 }))).toBe('leyyo.queue.debounce-without-key');
-    expect(await codeOf(() => add({ key: 'k', debounceMs: 100, throttleMs: 100 }))).toBe(
-      'leyyo.queue.debounce-with-throttle',
+    expect(await testTool.rejectionCodeOf(() => add({ debounceMs: 100 }))).toBe(
+      'leyyo.queue.debounce-without-key',
     );
-    expect(await codeOf(() => add({ key: 'k', debounceMs: 0 }))).toBe(
+    expect(
+      await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 100, throttleMs: 100 })),
+    ).toBe('leyyo.queue.debounce-with-throttle');
+    expect(await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 0 }))).toBe(
       'leyyo.queue.invalid-options',
     );
-    expect(await codeOf(() => add({ key: 'k', debounceMs: 1.5 }))).toBe(
-      'leyyo.queue.invalid-options',
-    );
-    expect(await codeOf(() => add({ key: 'k', debounceMs: 100, delayMs: 10 }))).toBe(
+    expect(await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 1.5 }))).toBe(
       'leyyo.queue.invalid-options',
     );
     expect(
-      await codeOf(() =>
+      await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 100, delayMs: 10 })),
+    ).toBe('leyyo.queue.invalid-options');
+    expect(
+      await testTool.rejectionCodeOf(() =>
         queue.addFlow([
           { queue: 'products.reindex', ref: 'a', data: {}, debounceMs: 100 } as never,
         ]),
@@ -215,7 +222,9 @@ describe('[5.5] debounce', () => {
   it('[5.5.2] a driver without debounce refuses it', async () => {
     const queue = await open();
     expect(
-      await codeOf(() => queue.add('products.reindex', { data: {}, key: 'k', debounceMs: 100 })),
+      await testTool.rejectionCodeOf(() =>
+        queue.add('products.reindex', { data: {}, key: 'k', debounceMs: 100 }),
+      ),
     ).toBe('leyyo.queue.no-debounce');
   });
 });
@@ -305,7 +314,7 @@ describe('[5.7] job timeout', () => {
       handler: () => new Promise<void>(() => undefined),
     });
     for (let tries = 0; tries < 300 && queue.native.get(id)?.state !== 'failed'; tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await testTool.settle(10);
     }
     expect(queue.native.get(id)?.state).toBe('failed');
     const line = lines.find((l) => l.message === 'a job failed');
@@ -327,7 +336,7 @@ describe('[5.7] job timeout', () => {
 /** Waits until `check` holds, at most a second. */
 async function until(check: () => boolean): Promise<void> {
   for (let tries = 0; tries < 100 && !check(); tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await testTool.settle(10);
   }
   expect(check()).toBe(true);
 }

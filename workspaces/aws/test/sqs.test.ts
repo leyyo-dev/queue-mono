@@ -1,11 +1,12 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue/testing';
 import { QueueAws, sqs } from '@leyyo/queue-aws';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set (ElasticMQ or LocalStack,
 // `http://localhost:9324`); skipped otherwise. The queues of a run start with a prefix of their
 // own and are deleted at the end.
-const endpoint = process.env['QUEUE_AWS_ENDPOINT'];
+const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 
 describe.skipIf(endpoint === undefined)('[2] sqs', () => {
   queueSuite(

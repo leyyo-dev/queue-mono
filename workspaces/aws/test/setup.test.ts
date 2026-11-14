@@ -9,6 +9,7 @@ import {
   ServiceUnavailableError,
   stereotypes,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   QueueAuthenticationError,
   QueueBatchError,
@@ -158,7 +159,7 @@ describe('[3.3] failures of SQS', () => {
     });
     const created = fake.calls.filter((c) => c === 'CreateQueueCommand').length;
     // 1 s after the first failure, 2 s after the second: two receives in 1.5 s.
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await testTool.settle(1500);
     expect(receives).toBe(2);
     expect(fake.calls.filter((c) => c === 'CreateQueueCommand').length).toBeGreaterThan(created);
     await processor.stop();
