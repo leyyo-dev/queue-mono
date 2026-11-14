@@ -26,7 +26,7 @@ instances of a service; a failed job is tried again with a wait, and after its l
 `failed` in the queue. Jobs may be delayed and prioritized; adding writes the correlation id and
 the data version as headers, and every job runs in a context of its own. Events go through a
 broker (leyyo/broker-mono), signals every instance must see through pub/sub (leyyo/pubsub-mono).
-All workspaces share one version.
+Each workspace versions on its own.
 
 | Workspace | Folder              | Package               | What it is                                                    |
 | --------- | ------------------- | --------------------- | ------------------------------------------------------------- |
