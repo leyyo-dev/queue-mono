@@ -13,6 +13,7 @@ export {
 } from './dispatcher.ts';
 export { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
 export { QueueBatchError } from './errors/queue-batch.error.ts';
+export { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 export { QueueJobRejectedError } from './errors/queue-job-rejected.error.ts';
 export { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 export { QueueUnavailableError } from './errors/queue-unavailable.error.ts';

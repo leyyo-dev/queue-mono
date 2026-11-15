@@ -216,6 +216,10 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
       job.state = 'failed';
       this._release(job);
     }
+    if (!outcome.isOk && outcome.overrun !== undefined) {
+      // A timed-out try that still runs keeps its slot.
+      await outcome.overrun;
+    }
   }
 
   /** Frees the key of a finished job. */

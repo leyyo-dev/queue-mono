@@ -46,7 +46,11 @@ QueueAws.create('local')
   tries and waits travel in the message, since SQS keeps no options per message. A running job
   stays hidden while it runs (renewed every 10 seconds).
 - A job that fails for good is moved to `<name>--failed`, with the name of its error (`e`) and its
-  tries (`a`).
+  tries (`a`). The failed queue keeps it 14 days (`MessageRetentionPeriod`, the most SQS keeps; 4
+  days is SQS's default), set when the queue is created; a failed queue made before (SQS refuses to
+  create it again with other attributes) is given it with `SetQueueAttributes` on its first use.
+- A timed-out job is kept hidden for its grace (`jobGraceMs`); one whose handler still runs after
+  it is hidden for its next try, and its handler keeps a slot of `concurrency` until it ends.
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
   (`hasUniqueKey`), no debounce (`hasDebounce`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.

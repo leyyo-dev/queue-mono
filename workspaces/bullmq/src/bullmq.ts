@@ -50,6 +50,15 @@ interface Running {
   readonly client: RedisClient;
 }
 
+/** How long BullMQ keeps a completed job by default, in seconds: a day. */
+const COMPLETED_KEEP_SECONDS = 86_400;
+/** The most completed jobs of a queue BullMQ keeps by default. */
+const COMPLETED_KEEP_COUNT = 1000;
+/** How long BullMQ keeps a failed job by default, in seconds: 7 days. */
+const FAILED_KEEP_SECONDS = 604_800;
+/** The most failed jobs of a queue BullMQ keeps by default. */
+const FAILED_KEEP_COUNT = 10_000;
+
 const log = logger.named('leyyo.queue.bullmq');
 
 /** The start of a Redis reply that refuses the credentials or a command of the user (ACL). */
@@ -353,6 +362,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         if (outcome.isOk) {
           return;
         }
+        if (outcome.overrun !== undefined) {
+          // A timed-out try that still runs keeps its job (BullMQ renews its lock meanwhile) and
+          // its slot of the concurrency: the job fails once the try ended (or the worker stops),
+          // so it never runs twice at once. A job BullMQ moved itself would have its lock renewed
+          // without end.
+          await outcome.overrun;
+        }
         // BullMQ keeps the message as the failed reason; only the error's name is kept, never the
         // handler's message, which may hold the job's data (the stack is never kept, _opts).
         if (outcome.isFinal) {
@@ -365,6 +381,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         connection: client,
         concurrency: options.concurrency,
         ...this._stalls(),
+        // For the jobs added without them (by an older version, or another connection).
+        ...this._keeps(),
         ...(options.rateLimit === undefined
           ? {}
           : { limiter: { max: options.rateLimit.max, duration: options.rateLimit.durationMs } }),
@@ -394,6 +412,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       attempts: job.retries + 1,
       // No stack of a failed try is kept in Redis; the reason is the error's name only.
       stackTraceLimit: 0,
+      ...this._keeps(),
       backoff: { type: job.isBackoff ? 'exponential' : 'fixed', delay: job.retryDelayMs },
       // BullMQ runs a lower number first and a job without one before every prioritized job, so
       // every job gets one: 1 for the highest Leyyo priority, MAX_PRIORITY + 1 for 0.
@@ -479,6 +498,39 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     return {
       ...(lockDurationMs === undefined ? {} : { lockDuration: lockDurationMs }),
       ...(maxStalledCount === undefined ? {} : { maxStalledCount }),
+    };
+  }
+
+  /**
+   * How long BullMQ keeps finished jobs in Redis (`completedKeep*`, `failedKeep*`): completed ones
+   * a day and at most 1000, failed ones 7 days and at most 10000 per queue, so `listFailed` and
+   * `retryFailed` find them for a week. Without them every job stays forever.
+   * @throws {DeveloperError} `leyyo.queue.invalid-options` for a value out of its range.
+   */
+  private _keeps(): {
+    removeOnComplete: { age: number; count: number };
+    removeOnFail: { age: number; count: number };
+  } {
+    const own = this.resolved();
+    const values = {
+      completedKeepSeconds: own.completedKeepSeconds ?? COMPLETED_KEEP_SECONDS,
+      completedKeepCount: own.completedKeepCount ?? COMPLETED_KEEP_COUNT,
+      failedKeepSeconds: own.failedKeepSeconds ?? FAILED_KEEP_SECONDS,
+      failedKeepCount: own.failedKeepCount ?? FAILED_KEEP_COUNT,
+    };
+    for (const [option, value] of Object.entries(values)) {
+      if (!Number.isSafeInteger(value) || value < 1) {
+        throw new DeveloperError('leyyo.queue.invalid-options', `${option} is a positive integer`, {
+          option,
+          value,
+          hint: 'BullMQ keeps finished jobs in Redis for completedKeepSeconds / failedKeepSeconds and at most completedKeepCount / failedKeepCount of them per queue; without a limit Redis fills up.',
+          fix: `Give ${option} a whole number of 1 or more, e.g. .configure({ ..., failedKeepSeconds: 604800, failedKeepCount: 10000 }), or leave it out for the default.`,
+        });
+      }
+    }
+    return {
+      removeOnComplete: { age: values.completedKeepSeconds, count: values.completedKeepCount },
+      removeOnFail: { age: values.failedKeepSeconds, count: values.failedKeepCount },
     };
   }
 

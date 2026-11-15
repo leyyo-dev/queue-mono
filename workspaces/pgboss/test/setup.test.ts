@@ -116,3 +116,19 @@ describe('[3.2] sharing (dsr.5.5)', () => {
     await expect(boss.connect()).rejects.toMatchObject({ code: 'leyyo.queue.ambiguous-share' });
   });
 });
+
+describe('[3.3] expiry', () => {
+  it('[3.3.1] a running job expires a minute after its timeout and its grace', () => {
+    const limitsOf = (options: object): object => {
+      const boss = QueuePgboss.create(`expiry${String(Math.random()).slice(2, 8)}`)
+        .configure({ ...NOWHERE, ...options })
+        .attach();
+      return (boss as unknown as { _limits(): object })._limits();
+    };
+    // 15 minutes, 90 s of grace (10 %), and the minute.
+    expect(limitsOf({})).toEqual({ expireInSeconds: 900 + 90 + 60 });
+    expect(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 })).toEqual({
+      expireInSeconds: 120 + 30 + 60,
+    });
+  });
+});

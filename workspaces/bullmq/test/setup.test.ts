@@ -158,3 +158,58 @@ describe('[3.4] stalled jobs', () => {
     );
   });
 });
+
+describe('[3.5] finished jobs', () => {
+  /** The keeps of a connection and the BullMQ options of a plain job. */
+  function keepsOf(options: Record<string, unknown>): { keeps: object; opts: object } {
+    const bull = QueueBullmq.create(`keeps${String(Math.random()).slice(2, 8)}`)
+      .configure({ url: NOWHERE, ...options })
+      .attach();
+    const inner = bull as unknown as { _keeps(): object; _opts(job: object): object };
+    return {
+      keeps: inner._keeps(),
+      opts: inner._opts({
+        value: '{}',
+        headers: {},
+        delayMs: 0,
+        priority: 0,
+        retries: 0,
+        retryDelayMs: 0,
+        isBackoff: false,
+      }),
+    };
+  }
+
+  it('[3.5.1] completed jobs are kept a day (at most 1000), failed ones 7 days (at most 10000)', () => {
+    const { keeps, opts } = keepsOf({});
+    const expected = {
+      removeOnComplete: { age: 86_400, count: 1000 },
+      removeOnFail: { age: 604_800, count: 10_000 },
+    };
+    expect(keeps).toEqual(expected);
+    expect(opts).toMatchObject(expected);
+  });
+
+  it('[3.5.2] the keeps are options of the connection; values out of range are refused', () => {
+    const { keeps } = keepsOf({
+      completedKeepSeconds: 3600,
+      completedKeepCount: 10,
+      failedKeepSeconds: 30 * 86_400,
+      failedKeepCount: 50_000,
+    });
+    expect(keeps).toEqual({
+      removeOnComplete: { age: 3600, count: 10 },
+      removeOnFail: { age: 30 * 86_400, count: 50_000 },
+    });
+    for (const bad of [
+      { completedKeepSeconds: -1 },
+      { failedKeepCount: 1.5 },
+      { failedKeepSeconds: 0 },
+    ]) {
+      expect(() => keepsOf(bad)).toThrow(
+        expect.objectContaining({ code: 'leyyo.queue.invalid-options' }) as DeveloperError,
+      );
+      queues.$testReset();
+    }
+  });
+});

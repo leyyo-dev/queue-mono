@@ -68,8 +68,10 @@ QueuePgboss.create('jobs')
   listener that breaks, ends or cannot start is given back to the pool and opened again after a
   growing wait (1 s doubled up to 30 s), as often as it takes; meanwhile workers poll. Listening
   never fails the open.
-- A running job is taken as lost and tried again a minute after `jobTimeoutMs` (pg-boss's
-  `expireInSeconds` of the queue), so a try the base still runs is never given to another worker.
+- A running job is taken as lost and tried again a minute after `jobTimeoutMs` and `jobGraceMs`
+  (pg-boss's `expireInSeconds` of the queue), so pg-boss never gives a try the base still waits
+  for to another worker. A timed-out try that did not end within its grace is failed by the base
+  (and tried again while tries are left) but keeps its slot of `localConcurrency` until it ends.
   `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, off by default) finds a dead
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.

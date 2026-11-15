@@ -23,7 +23,7 @@ export interface QueuePgbossConf extends SqlPostgresOptions, QueueOptions {
   /**
    * Seconds within which a worker of pg-boss must beat for its running job (at least 10); a job
    * without a beat in time is taken as lost and tried again, sooner than its expiry. Off by default:
-   * a lost job then waits for its expiry (`jobTimeoutMs` plus a minute).
+   * a lost job then waits for its expiry (`jobTimeoutMs` and `jobGraceMs` plus a minute).
    */
   readonly heartbeatSeconds?: number | undefined;
 }
@@ -62,6 +62,8 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_PGBOSS_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  /** `QUEUE_PGBOSS_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 10 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') jobGraceMs: number | undefined;
   /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */
   @Field('integer | undefined') heartbeatSeconds: number | undefined;
 }

@@ -18,10 +18,12 @@ import {
   ChangeMessageVisibilityCommand,
   CreateQueueCommand,
   DeleteMessageCommand,
+  GetQueueUrlCommand,
   ListQueuesCommand,
   ReceiveMessageCommand,
   SendMessageBatchCommand,
   SendMessageCommand,
+  SetQueueAttributesCommand,
   SQSClient,
   type Message,
   type SQSClientConfig,
@@ -79,6 +81,8 @@ const MAX_NAME = 80;
 /** SQS sends at most 10 messages in one call. */
 const BATCH = 10;
 const FAILED = '--failed';
+/** How long the failed queue keeps a job, in seconds: 14 days, the most SQS keeps one. */
+const FAILED_RETENTION_SECONDS = 1_209_600;
 /** The suffix SQS gives the name of a FIFO queue. */
 const FIFO = '.fifo';
 
@@ -451,6 +455,11 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       // The message comes back when it is no longer hidden, and runs again.
       log.warn('settling an sqs job failed', e, { queue: this.name, jobId: message.MessageId });
     }
+    if (!outcome.isOk && outcome.overrun !== undefined) {
+      // A timed-out try that still runs keeps its place among the running ones, so the worker
+      // never takes more than its concurrency.
+      await outcome.overrun;
+    }
   }
 
   /** The envelope of a body, or `undefined` when it is not one; the base fails such a job. */
@@ -536,17 +545,35 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     return wireName;
   }
 
-  /** The URL of an SQS queue, created when missing (creating an existing one answers its URL). */
+  /**
+   * The URL of an SQS queue, created when missing (creating an existing one answers its URL). A
+   * failed queue keeps its jobs 14 days; one made before with SQS's 4 days (SQS refuses to create
+   * it again with other attributes, `QueueNameExists`) is looked up and given the 14 days.
+   */
   private async _url(wireName: string): Promise<string> {
     let url = this._urls.get(wireName);
     if (url === undefined) {
-      const result = await this._ready().send(
-        new CreateQueueCommand({
-          QueueName: wireName,
-          ...(wireName.endsWith(FIFO) ? { Attributes: { FifoQueue: 'true' } } : {}),
-        }),
-      );
-      url = result.QueueUrl ?? '';
+      const client = this._ready();
+      // SQS keeps a message 4 days by default; failed jobs wait for a person to look at them.
+      const retention = { MessageRetentionPeriod: String(FAILED_RETENTION_SECONDS) };
+      const isFailed = wireName.endsWith(FAILED);
+      try {
+        const result = await client.send(
+          new CreateQueueCommand({
+            QueueName: wireName,
+            ...(wireName.endsWith(FIFO) ? { Attributes: { FifoQueue: 'true' } } : {}),
+            ...(isFailed ? { Attributes: retention } : {}),
+          }),
+        );
+        url = result.QueueUrl ?? '';
+      } catch (e) {
+        if (!isFailed || (e as { name?: unknown } | null)?.name !== 'QueueNameExists') {
+          throw e;
+        }
+        const found = await client.send(new GetQueueUrlCommand({ QueueName: wireName }));
+        url = found.QueueUrl ?? '';
+        await client.send(new SetQueueAttributesCommand({ QueueUrl: url, Attributes: retention }));
+      }
       this._urls.set(wireName, url);
     }
     return url;

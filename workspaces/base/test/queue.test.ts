@@ -1,7 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { asl, defineAslRules, DeveloperError, logger } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { asl, defineAslRules, DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
-import { MAX_PRIORITY, queues, QueueSetup, QueueUnavailableError } from '@leyyo/queue';
+import {
+  MAX_PRIORITY,
+  queues,
+  QueueSetup,
+  QueueUnavailableError,
+  type Processor,
+} from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
 /** A connected memory queue. */
@@ -311,7 +317,13 @@ describe('[5.7] job timeout', () => {
     const id = await queue.add('emails.send-slow', { data: {}, retries: 0 });
     const processor = await queue.process({
       queue: 'emails.send-slow',
-      handler: () => new Promise<void>(() => undefined),
+      // It honours its signal, so it ends within the grace and the timeout is its failure.
+      handler: (job) =>
+        new Promise<void>((_resolve, reject) => {
+          job.signal.addEventListener('abort', () => {
+            reject(job.signal.reason as Error);
+          });
+        }),
     });
     for (let tries = 0; tries < 300 && queue.native.get(id)?.state !== 'failed'; tries++) {
       await testTool.settle(10);
@@ -340,3 +352,186 @@ async function until(check: () => boolean): Promise<void> {
   }
   expect(check()).toBe(true);
 }
+
+describe('[5.8] timed-out jobs', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    logger.$testReset();
+  });
+
+  /** A memory queue and a handler that ignores its signal; `finish` ends its runs. */
+  async function stuck(options: { jobGraceMs?: number; concurrency?: number } = {}): Promise<{
+    readonly queue: QueueMemory;
+    readonly id: string;
+    readonly processor: Processor;
+    readonly runs: { tries: number; running: number; most: number; signals: AbortSignal[] };
+    readonly finish: () => void;
+  }> {
+    const queue = QueueMemory.create('stuck')
+      .configure({
+        jobTimeoutMs: 1000,
+        ...(options.jobGraceMs === undefined ? {} : { jobGraceMs: options.jobGraceMs }),
+      })
+      .attach();
+    await queue.connect();
+    const id = await queue.add('emails.send-stuck', { data: {}, retries: 2, retryDelayMs: 0 });
+    const runs = { tries: 0, running: 0, most: 0, signals: [] as AbortSignal[] };
+    const ends: (() => void)[] = [];
+    const processor = await queue.process({
+      queue: 'emails.send-stuck',
+      concurrency: options.concurrency ?? 1,
+      handler: (job) => {
+        runs.tries++;
+        runs.running++;
+        runs.most = Math.max(runs.most, runs.running);
+        runs.signals.push(job.signal);
+        return new Promise<void>((resolve) => {
+          ends.push(() => {
+            runs.running--;
+            resolve();
+          });
+        });
+      },
+    });
+    return {
+      queue,
+      id,
+      processor,
+      runs,
+      finish: () => {
+        ends.splice(0).forEach((end) => {
+          end();
+        });
+      },
+    };
+  }
+
+  it('[5.8.1] a timed-out try is aborted and keeps its job for the grace; then it is given back', async () => {
+    vi.useFakeTimers();
+    const lines = logger.$testCapture();
+    const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500, concurrency: 2 });
+    await vi.advanceTimersByTimeAsync(1200);
+    // Timed out and aborted, but still within its grace: the job is not given back yet.
+    expect(runs.signals[0]?.aborted).toBe(true);
+    expect(runs.signals[0]?.reason).toBeInstanceOf(HandlerTimeoutError);
+    expect(queue.native.get(id)?.state).toBe('active');
+    expect(runs.tries).toBe(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(
+      lines.some((l) => l.message.startsWith('a timed-out job did not end within its grace')),
+    ).toBe(true);
+    expect(queue.native.get(id)?.attempts).toBe(2);
+    finish();
+    await processor.stop();
+    finish();
+  });
+
+  it('[5.8.2] with one slot the next job waits until the timed-out try ended', async () => {
+    vi.useFakeTimers();
+    const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Given back after the grace, but the slot is still taken by the running try.
+    expect(runs.tries).toBe(1);
+    expect(queue.native.get(id)?.state).toBe('waiting');
+    finish();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(runs.tries).toBe(2);
+    expect(runs.most).toBe(1);
+    finish();
+    await processor.stop();
+  });
+
+  it('[5.8.3] a try that honours its signal ends within the grace and is tried again', async () => {
+    vi.useFakeTimers();
+    const queue = QueueMemory.create('honoured').configure({ jobTimeoutMs: 1000 }).attach();
+    await queue.connect();
+    const id = await queue.add('emails.send-honoured', { data: {}, retries: 1, retryDelayMs: 0 });
+    let tries = 0;
+    let running = 0;
+    let most = 0;
+    const processor = await queue.process({
+      queue: 'emails.send-honoured',
+      concurrency: 5,
+      handler: (job) => {
+        tries++;
+        running++;
+        most = Math.max(most, running);
+        return new Promise<void>((_resolve, reject) => {
+          job.signal.addEventListener('abort', () => {
+            running--;
+            reject(job.signal.reason as Error);
+          });
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tries).toBe(2);
+    expect(most).toBe(1);
+    expect(queue.native.get(id)?.state).toBe('failed');
+    await processor.stop();
+  });
+
+  it('[5.8.4] a stop does not wait for a try that ignores its signal', async () => {
+    vi.useFakeTimers();
+    const { processor, finish } = await stuck({ jobGraceMs: 500 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    let isStopped = false;
+    void processor.stop().then(() => {
+      isStopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(isStopped).toBe(true);
+    finish();
+  });
+
+  it('[5.8.5] a jobGraceMs out of its limits is refused', () => {
+    for (const jobGraceMs of [-1, 3_600_001, 1.5]) {
+      expect(() => QueueMemory.create('bad').configure({ jobGraceMs }).attach()).toThrow(
+        DeveloperError,
+      );
+      queues.$testReset();
+    }
+  });
+});
+
+describe('[5.9] data versions', () => {
+  it('[5.9.1] add refuses a data version that is not a positive integer', async () => {
+    const queue = await open();
+    for (const dataVersion of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        queue.add('emails.send-welcome', { data: {}, dataVersion }),
+      ).rejects.toMatchObject({ code: 'leyyo.queue.invalid-data-version' });
+    }
+  });
+
+  it('[5.9.2] a job with an invalid data-version fails at once; a missing one is 1', async () => {
+    logger.$testReset();
+    const lines = logger.$testCapture();
+    const queue = await open();
+    const bad = await queue.add('emails.send-welcome', { data: 'bad', retries: 3 });
+    const none = await queue.add('emails.send-welcome', { data: 'none' });
+    const job = queue.native.get(bad) as unknown as { wire: { headers: Record<string, string> } };
+    job.wire = { ...job.wire, headers: { ...job.wire.headers, 'data-version': 'NaN' } };
+    const other = queue.native.get(none) as unknown as {
+      wire: { headers: Record<string, string> };
+    };
+    const headers = Object.fromEntries(
+      Object.entries(other.wire.headers).filter(([name]) => name !== 'data-version'),
+    );
+    other.wire = { ...other.wire, headers };
+    const got: [unknown, number][] = [];
+    const processor = await queue.process({
+      queue: 'emails.send-welcome',
+      handler: (j) => {
+        got.push([j.data, j.dataVersion]);
+        return Promise.resolve();
+      },
+    });
+    await until(() => queue.native.get(bad)?.state === 'failed' && got.length === 1);
+    await processor.stop();
+    expect(got).toEqual([['none', 1]]);
+    expect(queue.native.get(bad)?.attempts).toBe(1);
+    expect(lines.some((l) => l.message === 'a job with an invalid data-version fails')).toBe(true);
+    logger.$testReset();
+  });
+});

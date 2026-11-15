@@ -27,6 +27,7 @@ import type { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import type { JobState } from './job-state.ts';
+import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
@@ -43,13 +44,22 @@ export interface QueueOptions {
   readonly isBackoff?: boolean | undefined;
   /**
    * How long one try of a job may run, in milliseconds; 900000 (15 minutes) by default, from 1000
-   * to 86400000. A longer try fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again
-   * like any failure; its handler is not stopped (a promise cannot be cancelled). A driver that
-   * takes a job as lost after a while (pg-boss's expiry) waits a minute longer, so it never gives a
-   * running try to another worker. Delivery is at least once: a job whose worker died is run
-   * again, so a handler must be safe to run twice.
+   * to 86400000. When it passes, the try's `job.signal` is aborted with `HandlerTimeoutError` of
+   * `@leyyo/core`, and the worker keeps the job (its lock, its visibility) up to `jobGraceMs` for
+   * the handler to end; only then the try fails and the job is tried again like any failure. A
+   * handler still running then keeps its slot of the worker's `concurrency` until it ends (or the
+   * worker stops), and is logged as an error; its job may run on another worker meanwhile. A
+   * promise cannot be cancelled: a handler must honour its signal. A driver that takes a job as
+   * lost after a while (pg-boss's expiry) waits a minute longer than the timeout and the grace, so
+   * it never gives a running try to another worker. Delivery is at least once: a job whose worker
+   * died is run again, so a handler must be safe to run twice.
    */
   readonly jobTimeoutMs?: number | undefined;
+  /**
+   * How long a worker keeps a timed-out job for its handler to end after its signal was aborted,
+   * in milliseconds (0 to 3600000); 10 % of `jobTimeoutMs` by default, at least 1000.
+   */
+  readonly jobGraceMs?: number | undefined;
   /**
    * Whether a worker takes the context fields of a job's W3C `baggage` header (the fields marked
    * `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can add a job cannot
@@ -210,6 +220,12 @@ export interface Job<D = unknown> {
   /** The try that runs now, 1 for the first. */
   readonly attempt: number;
   /**
+   * Aborted, with `HandlerTimeoutError`, when the try runs longer than `jobTimeoutMs`. Pass it to
+   * the calls the handler makes (`fetch`, drivers) or check it between steps, and stop when it is
+   * aborted; a handler that ignores it keeps running and holds its slot.
+   */
+  readonly signal: AbortSignal;
+  /**
    * Reports how far the job is, from 0 to 100; read back with `getJob`.
    * @throws {DeveloperError} `leyyo.queue.no-progress` on a driver without progress.
    */
@@ -316,7 +332,18 @@ export interface WireReceived {
  */
 export type JobOutcome =
   | { readonly isOk: true }
-  | { readonly isOk: false; readonly error: unknown; readonly isFinal: boolean };
+  | {
+      readonly isOk: false;
+      readonly error: unknown;
+      readonly isFinal: boolean;
+      /**
+       * Set when the try timed out and its handler did not end within `jobGraceMs`: it still runs.
+       * Settles (never rejects) when it ends or the worker stops. The driver settles the job as
+       * usual and keeps the slot of the worker's `concurrency` taken until then, so the process
+       * never runs more jobs than its concurrency.
+       */
+      readonly overrun?: Promise<void>;
+    };
 
 /** What the driver needs to run a worker. */
 export interface WireProcessOptions {
@@ -340,6 +367,8 @@ export interface WireProcessor {
 const DEFAULT_JOB_TIMEOUT_MS = 900_000;
 const MIN_JOB_TIMEOUT_MS = 1000;
 const MAX_JOB_TIMEOUT_MS = 86_400_000;
+/** The longest grace of a timed-out job (`jobGraceMs`). */
+const MAX_JOB_GRACE_MS = 3_600_000;
 
 /** The highest priority of a job. */
 export const MAX_PRIORITY = 1000;
@@ -366,6 +395,42 @@ const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 
 const log = logger.named('leyyo.queue');
+
+/** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
+const within = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then(
+        () => false,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(true);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** Settles once `signal` is aborted; at once when it is already. */
+const untilAborted = (signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    signal.addEventListener(
+      'abort',
+      () => {
+        resolve();
+      },
+      { once: true },
+    );
+  });
 
 /**
  * The values of options as plain data, to compare them: no class, no `undefined` field and no
@@ -981,18 +1046,27 @@ export abstract class QueueBase<
     messagingHookTool.declared(queueHooks, endpoint);
     const limits = this._queueLimitsOf(queue, options);
     const observe = messagingHookTool.observer(queueHooks, endpoint);
-    const start = (): Promise<WireProcessor> =>
-      this._queueRun('process', () =>
+    const start = async (): Promise<WireProcessor> => {
+      // Aborted when this worker stops: a timed-out try that still runs no longer holds its slot.
+      const stopping = new AbortController();
+      const processor = await this._queueRun('process', () =>
         this.work({
           queue,
           concurrency,
           ...limits,
           onJob: (job) => {
             observe();
-            return this._queueHandle(queue, job, options.handler);
+            return this._queueHandle(queue, job, options.handler, stopping.signal);
           },
         }),
       );
+      return {
+        stop: () => {
+          stopping.abort();
+          return processor.stop();
+        },
+      };
+    };
     // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
     // queue meanwhile, so none is lost.
     const reader: QueueReader = { endpoint, start, processor: undefined, isPaused: false };
@@ -1306,7 +1380,7 @@ export abstract class QueueBase<
     const headers: Record<string, string> = {
       ...own,
       'content-type': 'application/json',
-      'data-version': String(input.dataVersion ?? 1),
+      'data-version': String(this._queueDataVersion(input.dataVersion)),
     };
     correlation.toEvent(headers);
     propagation.toHeaders(headers);
@@ -1323,6 +1397,28 @@ export abstract class QueueBase<
       ...(input.debounceMs === undefined ? {} : { debounceMs: input.debounceMs }),
       ...(input.group === undefined ? {} : { group: input.group }),
     };
+  }
+
+  /**
+   * The data version of a job to add: 1 when missing.
+   * @throws {DeveloperError} `leyyo.queue.invalid-data-version` for one that is not a positive
+   * integer.
+   */
+  private _queueDataVersion(dataVersion: number | undefined): number {
+    const version = dataVersion ?? 1;
+    if (!Number.isSafeInteger(version) || version < 1) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-data-version',
+        'A data version is a positive integer',
+        {
+          queue: this.name,
+          dataVersion: version,
+          hint: 'The data version tells workers which shape the payload has; it starts at 1 and grows with each breaking change. Workers fail a job with another one.',
+          fix: 'Give a whole number of 1 or more: add(queue, { data, dataVersion: 2 }), or leave it out for 1.',
+        },
+      );
+    }
+    return version;
   }
 
   /**
@@ -1375,9 +1471,10 @@ export abstract class QueueBase<
     queue: string,
     wire: WireReceived,
     handler: (job: Job<D>) => Promise<void>,
+    stopping: AbortSignal,
   ): Promise<JobOutcome> {
     const startedAt = performance.now();
-    const outcome = await this._queueRunJob(queue, wire, handler);
+    const outcome = await this._queueRunJob(queue, wire, handler, stopping);
     queueMetrics.processed(
       this.name,
       queue,
@@ -1400,7 +1497,26 @@ export abstract class QueueBase<
     queue: string,
     wire: WireReceived,
     handler: (job: Job<D>) => Promise<void>,
+    stopping: AbortSignal,
   ): Promise<JobOutcome> {
+    const version = wire.headers['data-version'];
+    const dataVersion = version === undefined ? 1 : Number(version);
+    if (
+      version !== undefined &&
+      (!/^[1-9][0-9]*$/.test(version) || !Number.isSafeInteger(dataVersion))
+    ) {
+      // No try reads it better: it fails for good, never with a NaN version to the handler.
+      log.error('a job with an invalid data-version fails', {
+        queue,
+        jobId: wire.id,
+        dataVersion: version.slice(0, 32),
+      });
+      return {
+        isOk: false,
+        error: new QueueJobInvalidError({ queue: this.name, name: queue, reason: 'data-version' }),
+        isFinal: true,
+      };
+    }
     let data: D;
     try {
       data = JSON.parse(wire.value) as D;
@@ -1414,11 +1530,11 @@ export abstract class QueueBase<
       });
       return { isOk: false, error: e, isFinal: true };
     }
-    const job: Job<D> = {
+    const job: Omit<Job<D>, 'signal'> = {
       queue,
       id: wire.id,
       data,
-      dataVersion: Number(wire.headers['data-version'] ?? 1),
+      dataVersion,
       headers: wire.headers,
       attempt: wire.attempt,
       progress: (percent) => this._queueProgress(wire, percent),
@@ -1426,6 +1542,9 @@ export abstract class QueueBase<
     const correlationId = correlation.fromEvent(wire.headers);
     const isBaggageTrusted = this.resolved().isBaggageTrusted === true;
     const timeoutMs = this.jobTimeoutMs();
+    const graceMs = this.jobGraceMs();
+    // A timed-out try that did not end within its grace: it still runs.
+    let overrun: Promise<void> | undefined;
     try {
       await asl.run(
         'event',
@@ -1440,7 +1559,15 @@ export abstract class QueueBase<
             propagation.fromHeaders(wire.headers);
           }
           wire.writeCallFields?.();
-          return this._queueTimed(handler(job), timeoutMs);
+          return this._queueTimed(
+            (signal) => handler({ ...job, signal }),
+            timeoutMs,
+            graceMs,
+            (running) => {
+              // It holds its slot until it ends, or until the worker stops.
+              overrun = Promise.race([running, untilAborted(stopping)]);
+            },
+          );
         },
         correlationId === undefined ? {} : { correlationId },
       );
@@ -1448,6 +1575,14 @@ export abstract class QueueBase<
     } catch (e) {
       // Data that breaks its type does not get better by trying again.
       const isFinal = e instanceof ValidationError;
+      if (overrun !== undefined) {
+        log.error(
+          'a timed-out job did not end within its grace; it is given back while its handler still runs',
+          e,
+          { queue, jobId: wire.id, attempt: wire.attempt, timeoutMs, graceMs },
+        );
+        return { isOk: false, error: e, isFinal, overrun };
+      }
       log.error('a job failed', e, { queue, jobId: wire.id, attempt: wire.attempt, isFinal });
       return { isOk: false, error: e, isFinal };
     }
@@ -1479,6 +1614,22 @@ export abstract class QueueBase<
   private _queueCheckOptions(options: O): void {
     this._queueCheckCount('retries', options.retries);
     this._queueCheckCount('retryDelayMs', options.retryDelayMs);
+    const graceMs = options.jobGraceMs;
+    if (
+      graceMs !== undefined &&
+      (!Number.isSafeInteger(graceMs) || graceMs < 0 || graceMs > MAX_JOB_GRACE_MS)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        `jobGraceMs is an integer from 0 to ${String(MAX_JOB_GRACE_MS)}`,
+        {
+          option: 'jobGraceMs',
+          value: graceMs,
+          hint: 'jobGraceMs is how long a worker keeps a timed-out job for its handler to end, in whole milliseconds: at most an hour.',
+          fix: `Give jobGraceMs a whole number from 0 to ${String(MAX_JOB_GRACE_MS)}, e.g. .configure({ ..., jobGraceMs: 60000 }), or leave it out for 10 % of jobTimeoutMs.`,
+        },
+      );
+    }
     const timeoutMs = options.jobTimeoutMs;
     if (
       timeoutMs !== undefined &&
@@ -1504,21 +1655,43 @@ export abstract class QueueBase<
     return this.resolved().jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  /** Fails a try that runs longer than `ms` with `HandlerTimeoutError`. */
-  private async _queueTimed(work: Promise<void>, ms: number): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        work,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(new HandlerTimeoutError({ timeoutMs: ms }));
-          }, ms);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
+  /**
+   * How long a worker keeps a timed-out job for its handler to end (`jobGraceMs`): 10 % of the
+   * timeout by default, at least a second.
+   */
+  protected jobGraceMs(): number {
+    return this.resolved().jobGraceMs ?? Math.max(1000, Math.ceil(this.jobTimeoutMs() / 10));
+  }
+
+  /**
+   * Runs a try with a signal of its own. A try that runs longer than `timeoutMs` fails with
+   * `HandlerTimeoutError`: its signal is aborted with it, and the failure is answered once the
+   * handler ended or `graceMs` passed, so the driver keeps the job meanwhile. A handler still
+   * running then is given to `onOverrun`.
+   */
+  private async _queueTimed(
+    work: (signal: AbortSignal) => Promise<void>,
+    timeoutMs: number,
+    graceMs: number,
+    onOverrun: (running: Promise<void>) => void,
+  ): Promise<void> {
+    const controller = new AbortController();
+    // A handler that throws at once fails like one that rejects.
+    const running = Promise.resolve().then(() => work(controller.signal));
+    if (!(await within(running, timeoutMs))) {
+      // Ended in time: its result, or its failure.
+      return running;
     }
+    const error = new HandlerTimeoutError({ timeoutMs });
+    controller.abort(error);
+    const ended = running.then(
+      () => undefined,
+      () => undefined,
+    );
+    if (await within(ended, graceMs)) {
+      onOverrun(ended);
+    }
+    throw error;
   }
 
   /** @throws {DeveloperError} `leyyo.queue.invalid-options` for a value that is not a count. */

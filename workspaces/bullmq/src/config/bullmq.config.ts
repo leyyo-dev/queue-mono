@@ -23,6 +23,17 @@ export interface QueueBullmqOptions extends CacheIoredisOptions, QueueOptions {
    * stall runs the job again: delivery is at least once.
    */
   readonly maxStalledCount?: number | undefined;
+  /** How long a completed job is kept in Redis, in seconds; 86400 (a day) when missing. */
+  readonly completedKeepSeconds?: number | undefined;
+  /** The most completed jobs of a queue kept in Redis; 1000 when missing. */
+  readonly completedKeepCount?: number | undefined;
+  /**
+   * How long a failed job is kept in Redis, in seconds; 604800 (7 days) when missing. `listFailed`
+   * and `retryFailed` find it only that long.
+   */
+  readonly failedKeepSeconds?: number | undefined;
+  /** The most failed jobs of a queue kept in Redis; 10000 when missing. */
+  readonly failedKeepCount?: number | undefined;
 }
 
 /**
@@ -45,6 +56,16 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  /** `QUEUE_BULLMQ_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 10 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') jobGraceMs: number | undefined;
+  /** `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS`: how long a completed job stays in Redis; 86400 when missing. */
+  @Field('integer | undefined') completedKeepSeconds: number | undefined;
+  /** `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`: the most completed jobs of a queue in Redis; 1000 when missing. */
+  @Field('integer | undefined') completedKeepCount: number | undefined;
+  /** `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`: how long a failed job stays in Redis; 604800 when missing. */
+  @Field('integer | undefined') failedKeepSeconds: number | undefined;
+  /** `QUEUE_BULLMQ_FAILED_KEEP_COUNT`: the most failed jobs of a queue in Redis; 10000 when missing. */
+  @Field('integer | undefined') failedKeepCount: number | undefined;
   /** `QUEUE_BULLMQ_LOCK_DURATION_MS`: the lock of a running job; 30000 when missing. */
   @Field('integer | undefined') lockDurationMs: number | undefined;
   /** `QUEUE_BULLMQ_MAX_STALLED_COUNT`: stalls of a job before it fails; 1 when missing. */

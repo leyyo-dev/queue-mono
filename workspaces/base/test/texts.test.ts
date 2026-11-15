@@ -3,6 +3,7 @@ import {
   JobStateItems,
   QueueAuthenticationError,
   QueueBatchError,
+  QueueJobInvalidError,
   QueueJobRejectedError,
   QueueTimeoutError,
   QueueUnavailableError,
@@ -21,6 +22,7 @@ describe('[4.1] en texts', () => {
       QueueTimeoutError,
       QueueJobRejectedError,
       QueueBatchError,
+      QueueJobInvalidError,
     ]) {
       expect(errors[cls.name], cls.name).toBeTypeOf('string');
     }

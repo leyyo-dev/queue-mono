@@ -93,7 +93,7 @@ interface Listener {
 const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: number } =>
   seconds === undefined ? {} : { pollingIntervalSeconds: seconds };
 
-/** How long after `jobTimeoutMs` pg-boss takes a running job as lost. */
+/** How long after `jobTimeoutMs` and `jobGraceMs` pg-boss takes a running job as lost. */
 const EXPIRY_MARGIN_SECONDS = 60;
 
 /**
@@ -105,7 +105,7 @@ const EXPIRY_MARGIN_SECONDS = 60;
  * `@leyyo/sql-postgres`. pg-boss runs its statements through that pool and keeps its tables in its own
  * schema; workers look for jobs every `pollingIntervalSeconds`. Retry waits are whole seconds
  * (rounded up), and pg-boss keeps no progress. A running job is taken as lost (and tried again) a
- * minute after `jobTimeoutMs` (pg-boss's `expireInSeconds`), or sooner with `heartbeatSeconds`
+ * minute after `jobTimeoutMs` and `jobGraceMs` (pg-boss's `expireInSeconds`), or sooner with `heartbeatSeconds`
  * when its worker stops beating: delivery is at least once.
  */
 export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbossConf> {
@@ -447,16 +447,19 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         if (outcome.isFinal) {
           // A cancelled job is not tried again; its attempt is the one this worker holds.
           await boss.cancel(options.queue, { id: job.id, retryCount: job.retryCount });
-          return;
+        } else {
+          // pg-boss keeps what a handler throws (its message and stack) as the output of the job;
+          // it is failed here with the error's name only, never the handler's message, which may
+          // hold the job's data. Fenced to this attempt like the cancel, and tried again while
+          // tries are left.
+          await boss.fail(
+            options.queue,
+            { id: job.id, retryCount: job.retryCount },
+            { name: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error },
+          );
         }
-        // pg-boss keeps what a handler throws (its message and stack) as the output of the job; it
-        // is failed here with the error's name only, never the handler's message, which may hold
-        // the job's data. Fenced to this attempt like the cancel, and tried again while tries are left.
-        await boss.fail(
-          options.queue,
-          { id: job.id, retryCount: job.retryCount },
-          { name: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error },
-        );
+        // A timed-out try that still runs keeps its slot of localConcurrency.
+        await outcome.overrun;
       },
     );
     const ids = this._workers.get(options.queue) ?? new Set<string>();
@@ -667,8 +670,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
 
   /**
    * The expiry and the heartbeat of the queues: a job is taken as lost a minute after its
-   * `jobTimeoutMs`, so the base fails a try that runs too long before pg-boss gives it to another
-   * worker.
+   * `jobTimeoutMs` and `jobGraceMs`, so the base fails a try that runs too long (after its grace)
+   * before pg-boss gives it to another worker.
    * @throws {DeveloperError} `leyyo.queue.invalid-options` for a heartbeat under 10 seconds.
    */
   private _limits(): { expireInSeconds: number; heartbeatSeconds?: number } {
@@ -689,7 +692,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       );
     }
     return {
-      expireInSeconds: Math.ceil(this.jobTimeoutMs() / 1000) + EXPIRY_MARGIN_SECONDS,
+      expireInSeconds:
+        Math.ceil((this.jobTimeoutMs() + this.jobGraceMs()) / 1000) + EXPIRY_MARGIN_SECONDS,
       ...(heartbeatSeconds === undefined ? {} : { heartbeatSeconds }),
     };
   }

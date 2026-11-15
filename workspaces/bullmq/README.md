@@ -66,6 +66,18 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
   job too, and the waiting one still runs with its data (one run more, no change lost). Keep the
   clocks of the processes within 100 ms. There is no longest wait.
 - A job that fails for good stays in BullMQ's failed set; progress is kept (`hasProgress`).
+- Finished jobs do not stay in Redis forever: a completed job is kept a day and at most 1000 per
+  queue (`completedKeepSeconds`, `completedKeepCount`; `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS`,
+  `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`), a failed one 7 days and at most 10000 per queue
+  (`failedKeepSeconds`, `failedKeepCount`; `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`,
+  `QUEUE_BULLMQ_FAILED_KEEP_COUNT`), so `listFailed` and `retryFailed` find a failed job for a
+  week. They are BullMQ's `removeOnComplete` / `removeOnFail` of every job the connection adds and
+  of its workers, for jobs added without them. Raise the failed ones when failed jobs are looked
+  at less often.
+- A timed-out job whose handler did not end within its grace (`jobGraceMs`) stays locked, and
+  keeps its slot of `concurrency`, until the handler ends; then it fails and is tried again. So a
+  BullMQ job never runs twice at once, but a handler that never ends holds its job until the
+  worker stops.
 - `bullmq` is re-exported for what Leyyo does not offer: `import { bullmq } from '@leyyo/queue-bullmq'`.
 
 ## Redis Cluster

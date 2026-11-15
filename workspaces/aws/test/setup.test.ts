@@ -245,3 +245,99 @@ describe('[3.3] failures of SQS', () => {
     inner._client = undefined;
   });
 });
+
+describe('[3.4] queues and timed-out jobs', () => {
+  it('[3.4.1] the failed queue keeps its jobs 14 days, the SQS maximum', async () => {
+    const queue = QueueAws.create('retention').configure({ region: 'us-east-1' }).attach();
+    const created: Record<string, unknown>[] = [];
+    const fake = fakeSqs((name, input) => {
+      if (name === 'CreateQueueCommand') {
+        created.push(input);
+      }
+      return { QueueUrl: 'https://sqs/q' };
+    });
+    const inner = queue as unknown as { _client: unknown; _url(name: string): Promise<string> };
+    inner._client = fake;
+    await inner._url('emails_send-welcome--failed');
+    await inner._url('emails_send-welcome');
+    inner._client = undefined;
+    expect(created[0]).toEqual({
+      QueueName: 'emails_send-welcome--failed',
+      Attributes: { MessageRetentionPeriod: '1209600' },
+    });
+    expect(created[1]).toEqual({ QueueName: 'emails_send-welcome' });
+  });
+
+  it('[3.4.2] a timed-out job that still runs keeps its slot after it is settled', async () => {
+    const queue = QueueAws.create('overrun').configure({ region: 'us-east-1' }).attach();
+    const fake = fakeSqs(() => ({}));
+    const inner = queue as unknown as {
+      _client: unknown;
+      _run(
+        client: unknown,
+        url: string,
+        wireName: string,
+        message: object,
+        options: object,
+      ): Promise<void>;
+    };
+    inner._client = fake;
+    let end: () => void = () => undefined;
+    const overrun = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    let isDone = false;
+    const run = inner
+      ._run(
+        fake,
+        'https://sqs/q',
+        'emails_send-slow',
+        {
+          MessageId: 'm1',
+          ReceiptHandle: 'r1',
+          Body: JSON.stringify({ v: '{}', h: {}, r: 3, d: 1000, b: false }),
+          Attributes: { ApproximateReceiveCount: '1' },
+        },
+        {
+          queue: 'emails.send-slow',
+          concurrency: 1,
+          onJob: () =>
+            Promise.resolve({ isOk: false, error: new Error('timeout'), isFinal: false, overrun }),
+        },
+      )
+      .then(() => {
+        isDone = true;
+      });
+    await testTool.settle(20);
+    // Settled (hidden for its next try), but the slot is still taken.
+    expect(fake.calls).toContain('ChangeMessageVisibilityCommand');
+    expect(isDone).toBe(false);
+    end();
+    await run;
+    inner._client = undefined;
+    expect(isDone).toBe(true);
+  });
+
+  it('[3.4.3] a failed queue made before with another retention is given the 14 days', async () => {
+    const queue = QueueAws.create('older').configure({ region: 'us-east-1' }).attach();
+    const sent: [string, Record<string, unknown>][] = [];
+    const fake = fakeSqs((name, input) => {
+      sent.push([name, input]);
+      if (name === 'CreateQueueCommand') {
+        throw Object.assign(new Error('exists with other attributes'), { name: 'QueueNameExists' });
+      }
+      return { QueueUrl: 'https://sqs/failed' };
+    });
+    const inner = queue as unknown as { _client: unknown; _url(name: string): Promise<string> };
+    inner._client = fake;
+    expect(await inner._url('emails_send-welcome--failed')).toBe('https://sqs/failed');
+    inner._client = undefined;
+    expect(sent.slice(1)).toEqual([
+      ['GetQueueUrlCommand', { QueueName: 'emails_send-welcome--failed' }],
+      [
+        'SetQueueAttributesCommand',
+        { QueueUrl: 'https://sqs/failed', Attributes: { MessageRetentionPeriod: '1209600' } },
+      ],
+    ]);
+  });
+});

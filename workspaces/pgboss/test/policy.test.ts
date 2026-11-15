@@ -61,7 +61,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.debounce-needs-standard');
   });
 
-  it('[4.1.4] a queue expires a running job a minute after jobTimeoutMs, with the heartbeat given', async () => {
+  it('[4.1.4] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
     await database.connect();
     const queue = QueuePgboss.create('limits')
       .configure({ ...options, schema, jobTimeoutMs: 120_000, heartbeatSeconds: 30 })
@@ -69,7 +69,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await queue.connect();
     await queue.add('mails.send-limited', { data: {} });
     const found = await queue.native.getQueue('mails.send-limited');
-    expect(found?.expireInSeconds).toBe(180);
+    expect(found?.expireInSeconds).toBe(192);
     expect(found?.heartbeatSeconds).toBe(30);
     // A queue made with other limits takes the current ones.
     const later = QueuePgboss.create('limits-later')
@@ -78,7 +78,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await later.connect();
     await later.add('mails.send-limited', { data: {} });
     const updated = await later.native.getQueue('mails.send-limited');
-    expect(updated?.expireInSeconds).toBe(120);
+    expect(updated?.expireInSeconds).toBe(126);
     expect(updated?.heartbeatSeconds ?? null).toBeNull();
   }, 30_000);
 });

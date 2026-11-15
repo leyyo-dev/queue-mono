@@ -40,11 +40,34 @@ queues.get(); // the `main` connection
 - `retries` (3), `retryDelayMs` (1000) and `isBackoff` (the wait doubles before each further try)
   are options of every driver (`QUEUE_{DRIVER}_RETRIES`, ...). A job may give its own.
 - `jobTimeoutMs` (900000, 15 minutes; 1000 to 86400000, `QUEUE_{DRIVER}_JOB_TIMEOUT_MS`) is how
-  long one try may run: a longer try fails with `HandlerTimeoutError` of `@leyyo/core` and is
-  tried again like any failure. Its handler is not stopped (a promise cannot be cancelled).
+  long one try may run. When it passes, the try's `job.signal` is aborted with
+  `HandlerTimeoutError` of `@leyyo/core`, and the worker keeps the job (its lock, its visibility)
+  up to `jobGraceMs` (10 % of the timeout, at least 1000; 0 to 3600000,
+  `QUEUE_{DRIVER}_JOB_GRACE_MS`) for the handler to end. Then the try fails and the job is tried
+  again like any failure. A handler that has not ended by then is logged as an error (`a
+timed-out job did not end within its grace`) and keeps its slot of the worker's `concurrency`
+  until it ends or the worker stops, so the pod never runs more jobs than its concurrency; the
+  job may meanwhile run on another worker (pg-boss, SQS). BullMQ keeps such a job locked until
+  the handler ended, and fails it then. A promise cannot be cancelled: **a handler must honour
+  its signal** (pass it to `fetch` and to the drivers it calls, check `signal.aborted` between
+  steps), and must still be idempotent.
+  ```ts
+  await queue.process({
+    queue: 'reports.build-monthly',
+    handler: async (job) => {
+      for (const part of parts) {
+        job.signal.throwIfAborted();
+        await build(part, { signal: job.signal });
+      }
+    },
+  });
+  ```
+- `add` refuses a `dataVersion` that is not a positive integer (`leyyo.queue.invalid-data-version`).
+  A received job without `data-version` is version 1; one whose `data-version` is not a positive
+  integer fails for good with `QueueJobInvalidError`, logged, and never reaches the handler.
 - Delivery is at least once on every driver: a job whose worker died (or stalled, or ran past
   the system's own limit) is run again, so a handler must be safe to run twice. pg-boss takes a
-  running job as lost a minute after `jobTimeoutMs` (or sooner with `heartbeatSeconds`), BullMQ
+  running job as lost a minute after `jobTimeoutMs` and `jobGraceMs` (or sooner with `heartbeatSeconds`), BullMQ
   when its lock ran out (`lockDurationMs`, `maxStalledCount`), SQS when the message shows again.
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the connection
   always writes when it adds a job. A worker takes them only when the connection trusts it:
