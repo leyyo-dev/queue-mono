@@ -50,7 +50,8 @@ QueueAws.create('local')
   days is SQS's default), set when the queue is created; a failed queue made before (SQS refuses to
   create it again with other attributes) is given it with `SetQueueAttributes` on its first use.
 - A timed-out job is kept hidden for its grace (`jobGraceMs`); one whose handler still runs after
-  it is hidden for its next try, and its handler keeps a slot of `concurrency` until it ends.
+  it stays hidden (its visibility is still extended) and keeps a slot of `concurrency` until the
+  handler ends; only then it is hidden for its next try, so it never runs twice at once.
 - SQS has no priorities (`hasPriority`), no progress (`hasProgress`), no unique keys
   (`hasUniqueKey`), no debounce (`hasDebounce`) and cannot read a job by its id (`hasJobState`); the base refuses them. Delays are whole seconds, at most 15 minutes.
 - Standard queues deliver at least once: now and then a job runs twice, so handlers are idempotent.
@@ -64,8 +65,9 @@ QueueAws.create('local')
   growing wait (1 s doubled up to 30 s); the first that works reports it up. When SQS answers that
   the queue does not exist, its URL is looked up (and the queue made) again.
 - Refused credentials, signatures or grants (`AccessDenied…`, `InvalidClientTokenId`, …) are
-  `QueueAuthenticationError`, throttling and request timeouts `QueueTimeoutError`; neither marks
-  the connection down.
+  `QueueAuthenticationError`, throttling and limits (`ThrottlingException`, `RequestThrottled`,
+  `OverLimit`, `KmsThrottled`) `QueueQuotaError` (429), request timeouts `QueueTimeoutError` (504);
+  none of them marks the connection down.
 - `fifoQueues: ['orders.settle']` in the options makes those queues SQS FIFO queues
   (`orders_settle.fifo`, made so when first used; an existing standard queue stays standard): the
   jobs come in the order they were added, one group per queue, each delivered once (a new

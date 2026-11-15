@@ -6,6 +6,7 @@ import {
   QueueBatchError,
   QueueJobInvalidError,
   QueueJobRejectedError,
+  QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
@@ -24,6 +25,7 @@ describe('[4.1] en texts', () => {
       QueueJobRejectedError,
       QueueBatchError,
       QueueJobInvalidError,
+      QueueQuotaError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

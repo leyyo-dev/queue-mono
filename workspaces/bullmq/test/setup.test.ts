@@ -7,6 +7,7 @@ import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import {
   QueueAuthenticationError,
+  QueueQuotaError,
   queues,
   QueueTimeoutError,
   QueueUnavailableError,
@@ -83,6 +84,17 @@ describe('[3.1] setup without a server', () => {
       fields.filter((f) => registry.has(QueueBullmqConfig, sealed, f)),
       ['keyPrefix', 'isBaggageTrusted'],
     );
+  });
+
+  test('[3.1.6] a Redis limit (OOM, maxclients) is QueueQuotaError (429) and does not mark the connection down', () => {
+    const bull = QueueBullmq.create('limits').configure({ url: NOWHERE }).attach();
+    const map = (e: unknown): unknown =>
+      (bull as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(e, 'add');
+    const oom = map(new Error("OOM command not allowed when used memory > 'maxmemory'."));
+    assert.ok(oom instanceof QueueQuotaError);
+    assert.equal(oom.params['$status'], 429);
+    assert.ok(map(new Error('ERR max number of clients reached')) instanceof QueueQuotaError);
+    assert.ok(!(map(new Error('ERR unknown command')) instanceof QueueQuotaError));
   });
 });
 

@@ -23,6 +23,7 @@ import {
   type SourceSettings,
 } from '@leyyo/core';
 import type { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
+import type { QueueQuotaError } from './errors/queue-quota.error.ts';
 import type { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
@@ -32,7 +33,10 @@ import { queueMetrics, type JobResult } from './metrics.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
-  typeof QueueUnavailableError | typeof QueueAuthenticationError | typeof QueueTimeoutError;
+  | typeof QueueUnavailableError
+  | typeof QueueAuthenticationError
+  | typeof QueueQuotaError
+  | typeof QueueTimeoutError;
 
 /** The options every queue driver's options extend: how failed jobs are tried again. */
 export interface QueueOptions {
@@ -47,8 +51,9 @@ export interface QueueOptions {
    * to 86400000. When it passes, the try's `job.signal` is aborted with `HandlerTimeoutError` of
    * `@leyyo/core`, and the worker keeps the job (its lock, its visibility) up to `jobGraceMs` for
    * the handler to end; only then the try fails and the job is tried again like any failure. A
-   * handler still running then keeps its slot of the worker's `concurrency` until it ends (or the
-   * worker stops), and is logged as an error; its job may run on another worker meanwhile. A
+   * handler still running then keeps its slot of the worker's `concurrency` and its job (the job
+   * fails once it ended or the worker stops), and is logged as an error; only pg-boss gives such a
+   * job to another worker, once it outlives the expiry (a minute after the grace). A
    * promise cannot be cancelled: a handler must honour its signal. A driver that takes a job as
    * lost after a while (pg-boss's expiry) waits a minute longer than the timeout and the grace, so
    * it never gives a running try to another worker. Delivery is at least once: a job whose worker
@@ -341,9 +346,10 @@ export type JobOutcome =
       readonly isFinal: boolean;
       /**
        * Set when the try timed out and its handler did not end within `jobGraceMs`: it still runs.
-       * Settles (never rejects) when it ends or the worker stops. The driver settles the job as
-       * usual and keeps the slot of the worker's `concurrency` taken until then, so the process
-       * never runs more jobs than its concurrency.
+       * Settles (never rejects) when it ends or the worker stops. The driver waits for it before
+       * it settles the job, keeping the job held (its lock, its visibility) and the slot of the
+       * worker's `concurrency` taken until then, so the job never runs twice at once and the
+       * process never runs more jobs than its concurrency.
        */
       readonly overrun?: Promise<void>;
     };
@@ -1237,9 +1243,10 @@ export abstract class QueueBase<
 
   /**
    * The error class of an error of the library: `QueueAuthenticationError` for refused
-   * credentials or grants, `QueueTimeoutError` for a call that ran out of time or was throttled.
-   * `undefined` (and a driver without it) is `QueueUnavailableError`, the only class that marks an optional
-   * connection down.
+   * credentials or grants, `QueueQuotaError` (429) for a call the server throttled or a quota it
+   * reached, `QueueTimeoutError` (504) for a call that ran out of time (`dsr.10.2`). `undefined`
+   * (and a driver without it) is `QueueUnavailableError`, the only class that marks an optional
+   * connection down (`dsr.10.1`).
    */
   protected errorClassOf?(e: unknown): QueueErrorClass | undefined;
 

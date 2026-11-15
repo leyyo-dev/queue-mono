@@ -6,9 +6,11 @@ import {
   QueueBase,
   QueueJobRejectedError,
   QueueSetup,
+  QueueQuotaError,
   QueueTimeoutError,
   type JobInfo,
   type JobOutcome,
+  type QueueErrorClass,
   type QueueSettings,
   type WireJob,
   type WireProcessor,
@@ -127,15 +129,17 @@ const AUTH_NAMES = new Set([
   'UnrecognizedClientException',
 ]);
 
-/** The names of the SDK's errors for a call that ran out of time or was throttled. */
-const TIMEOUT_NAMES = new Set([
+/** The names of the SDK's errors for a call SQS throttled or a quota it reached. */
+const QUOTA_NAMES = new Set([
+  'KmsThrottled',
+  'OverLimit',
   'RequestThrottled',
-  'RequestTimeout',
-  'RequestTimeoutException',
   'ThrottlingException',
   'Throttling',
-  'TimeoutError',
 ]);
+
+/** The names of the SDK's errors for a call that ran out of time. */
+const TIMEOUT_NAMES = new Set(['RequestTimeout', 'RequestTimeoutException', 'TimeoutError']);
 
 /**
  * A job queue on Amazon SQS: `QueueAws.create().configure(QUEUE_AWS_CONFIG).attach()` reads `QUEUE_AWS_*`,
@@ -286,18 +290,18 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     return ids;
   }
 
-  protected override errorClassOf(
-    e: unknown,
-  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+  protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
     const name = typeof e === 'object' && e !== null ? (e as { name?: unknown }).name : undefined;
     if (typeof name !== 'string') {
       return undefined;
     }
     return AUTH_NAMES.has(name)
       ? QueueAuthenticationError
-      : TIMEOUT_NAMES.has(name)
-        ? QueueTimeoutError
-        : undefined;
+      : QUOTA_NAMES.has(name)
+        ? QueueQuotaError
+        : TIMEOUT_NAMES.has(name)
+          ? QueueTimeoutError
+          : undefined;
   }
 
   protected findJob(): Promise<JobInfo | undefined> {
@@ -419,6 +423,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         attempt,
         retries: envelope?.r ?? 0,
       });
+      if (!outcome.isOk && outcome.overrun !== undefined) {
+        // A timed-out try that still runs keeps its message hidden (the heartbeat goes on) and its
+        // place among the running ones: the message is settled once the try ended (or the worker
+        // stops), so it never runs twice at once.
+        await outcome.overrun;
+      }
     } finally {
       clearInterval(heartbeat);
     }
@@ -454,11 +464,6 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     } catch (e) {
       // The message comes back when it is no longer hidden, and runs again.
       log.warn('settling an sqs job failed', e, { queue: this.name, jobId: message.MessageId });
-    }
-    if (!outcome.isOk && outcome.overrun !== undefined) {
-      // A timed-out try that still runs keeps its place among the running ones, so the worker
-      // never takes more than its concurrency.
-      await outcome.overrun;
     }
   }
 

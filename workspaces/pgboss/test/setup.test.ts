@@ -5,6 +5,7 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   QueueAuthenticationError,
   queues,
+  QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
 } from '@leyyo/queue';
@@ -92,6 +93,20 @@ describe('[3.1] setup without a server', () => {
       ['schema', 'isBaggageTrusted'],
     );
   });
+
+  test('[3.1.6] a limit of the server (too many connections, out of memory) is QueueQuotaError (429) and does not mark the connection down', () => {
+    const boss = QueuePgboss.create('limits').configure(NOWHERE).attach();
+    const map = (code: string): unknown =>
+      (boss as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(
+        Object.assign(new Error(code), { code }),
+        'add',
+      );
+    const busy = map('53300');
+    assert.ok(busy instanceof QueueQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(map('53200') instanceof QueueQuotaError);
+    assert.ok(map('55P03') instanceof QueueTimeoutError);
+  });
 });
 
 describe('[3.2] sharing (dsr.5.5)', () => {
@@ -128,5 +143,61 @@ describe('[3.3] expiry', () => {
     testMatch.same(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 }), {
       expireInSeconds: 120 + 30 + 60,
     });
+  });
+});
+
+describe('[3.4] timed-out jobs', () => {
+  test('[3.4.1] a timed-out job that still runs stays active with its slot, and is failed only when it ended', async () => {
+    const queue = QueuePgboss.create('overrun').configure(NOWHERE).attach();
+    let handle: (jobs: object[]) => Promise<void> = () => Promise.resolve();
+    const calls: string[] = [];
+    const inner = queue as unknown as {
+      _boss: unknown;
+      _created: Set<string>;
+      work(options: object): Promise<{ stop(): Promise<void> }>;
+    };
+    inner._boss = {
+      work: (_queue: string, _options: object, callback: (jobs: object[]) => Promise<void>) => {
+        handle = callback;
+        return Promise.resolve('w1');
+      },
+      fail: () => {
+        calls.push('fail');
+        return Promise.resolve();
+      },
+      cancel: () => {
+        calls.push('cancel');
+        return Promise.resolve();
+      },
+    };
+    inner._created.add('emails.send-slow');
+    let end: () => void = () => undefined;
+    const overrun = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    try {
+      await inner.work({
+        queue: 'emails.send-slow',
+        concurrency: 1,
+        onJob: () =>
+          Promise.resolve({ isOk: false, error: new Error('timeout'), isFinal: false, overrun }),
+      });
+      let isDone = false;
+      const run = handle([
+        { id: 'j1', data: { v: '{}', h: {} }, retryCount: 0, retryLimit: 3 },
+      ]).then(() => {
+        isDone = true;
+      });
+      await testTool.settle(20);
+      // The handler still runs: the job is not failed (so not tried again), the slot is taken.
+      testMatch.same(calls, []);
+      assert.equal(isDone, false);
+      end();
+      await run;
+      testMatch.same(calls, ['fail']);
+      assert.equal(isDone, true);
+    } finally {
+      inner._boss = undefined;
+    }
   });
 });

@@ -3,10 +3,12 @@ import {
   QueueAuthenticationError,
   QueueBase,
   QueueSetup,
+  QueueQuotaError,
   QueueTimeoutError,
   type FailedJob,
   type JobInfo,
   type JobState,
+  type QueueErrorClass,
   type QueueSettings,
   type WireFlowJob,
   type WireJob,
@@ -63,6 +65,11 @@ const log = logger.named('leyyo.queue.pgboss');
  * (28P01), insufficient privilege (42501).
  */
 const AUTH_STATES = new Set(['28000', '28P01', '42501']);
+/**
+ * SQLSTATEs of a limit of the server: too many connections (53300), configuration limit exceeded
+ * (53400), out of memory (53200).
+ */
+const QUOTA_STATES = new Set(['53300', '53400', '53200']);
 /** SQLSTATEs of a statement that ran out of time: canceled (57014), a lock not available (55P03). */
 const TIMEOUT_STATES = new Set(['57014', '55P03']);
 
@@ -391,18 +398,18 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
   }
 
-  protected override errorClassOf(
-    e: unknown,
-  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+  protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
     const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
     if (typeof code !== 'string') {
       return undefined;
     }
     return AUTH_STATES.has(code)
       ? QueueAuthenticationError
-      : TIMEOUT_STATES.has(code)
-        ? QueueTimeoutError
-        : undefined;
+      : QUOTA_STATES.has(code)
+        ? QueueQuotaError
+        : TIMEOUT_STATES.has(code)
+          ? QueueTimeoutError
+          : undefined;
   }
 
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
@@ -444,6 +451,13 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         if (outcome.isOk) {
           return;
         }
+        if (outcome.overrun !== undefined) {
+          // A timed-out try that still runs keeps its job (active, its heartbeat beating) and its
+          // slot of localConcurrency: the job is failed once the try ended (or the worker stops),
+          // so it never runs twice at once. Only a try that outlives the expiry (a minute after the
+          // grace) is taken as lost by pg-boss and may run again meanwhile.
+          await outcome.overrun;
+        }
         if (outcome.isFinal) {
           // A cancelled job is not tried again; its attempt is the one this worker holds.
           await boss.cancel(options.queue, { id: job.id, retryCount: job.retryCount });
@@ -458,8 +472,6 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
             { name: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error },
           );
         }
-        // A timed-out try that still runs keeps its slot of localConcurrency.
-        await outcome.overrun;
       },
     );
     const ids = this._workers.get(options.queue) ?? new Set<string>();

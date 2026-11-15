@@ -46,9 +46,10 @@ queues.get(); // the `main` connection
   `QUEUE_{DRIVER}_JOB_GRACE_MS`) for the handler to end. Then the try fails and the job is tried
   again like any failure. A handler that has not ended by then is logged as an error (`a
 timed-out job did not end within its grace`) and keeps its slot of the worker's `concurrency`
-  until it ends or the worker stops, so the pod never runs more jobs than its concurrency; the
-  job may meanwhile run on another worker (pg-boss, SQS). BullMQ keeps such a job locked until
-  the handler ended, and fails it then. A promise cannot be cancelled: **a handler must honour
+  until it ends or the worker stops, so the pod never runs more jobs than its concurrency. Every
+  driver keeps such a job until the handler ended, and fails it then, so it never runs twice at
+  once: BullMQ renews its lock, SQS keeps the message hidden, pg-boss keeps it active (up to its
+  expiry, a minute after the grace; a try that outlives it is taken as lost and may run again). A promise cannot be cancelled: **a handler must honour
   its signal** (pass it to `fetch` and to the drivers it calls, check `signal.aborted` between
   steps), and must still be idempotent.
   ```ts
@@ -309,16 +310,17 @@ None: the package reads no environment variable.
 
 The error classes the package defines.
 
-| Error                      | Extends                   | Message                                                                |
-| -------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| `QueueUnavailableError`    | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}})                     |
-| `QueueAuthenticationError` | `BaseError`               | Queue connection {{queue}} refused the credentials or a grant ({{op}}) |
-| `QueueTimeoutError`        | `GatewayTimeoutError`     | Queue connection {{queue}} did not finish the call in time ({{op}})    |
-| `QueueJobRejectedError`    | `BadRequestError`         | Queue connection {{queue}} refused jobs as they were sent ({{op}})     |
-| `QueueBatchError`          | `BaseError`               | Queue connection {{queue}} failed some jobs of a batch ({{op}})        |
+| Error                      | Extends                   | Message                                                                   |
+| -------------------------- | ------------------------- | ------------------------------------------------------------------------- |
+| `QueueUnavailableError`    | `ServiceUnavailableError` | Queue connection {{queue}} is unavailable ({{op}})                        |
+| `QueueAuthenticationError` | `BaseError`               | Queue connection {{queue}} refused the credentials or a grant ({{op}})    |
+| `QueueQuotaError`          | `TooManyRequestsError`    | Queue connection {{queue}} refused the call: a limit was reached ({{op}}) |
+| `QueueTimeoutError`        | `GatewayTimeoutError`     | Queue connection {{queue}} did not finish the call in time ({{op}})       |
+| `QueueJobRejectedError`    | `BadRequestError`         | Queue connection {{queue}} refused jobs as they were sent ({{op}})        |
+| `QueueBatchError`          | `BaseError`               | Queue connection {{queue}} failed some jobs of a batch ({{op}})           |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
-(`QueueAuthenticationError`, 500), a call that timed out or was throttled (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`).
+(`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`).
 
 ## Developer error codes
 

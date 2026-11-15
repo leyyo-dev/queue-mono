@@ -70,8 +70,10 @@ QueuePgboss.create('jobs')
   never fails the open.
 - A running job is taken as lost and tried again a minute after `jobTimeoutMs` and `jobGraceMs`
   (pg-boss's `expireInSeconds` of the queue), so pg-boss never gives a try the base still waits
-  for to another worker. A timed-out try that did not end within its grace is failed by the base
-  (and tried again while tries are left) but keeps its slot of `localConcurrency` until it ends.
+  for to another worker. A timed-out try that did not end within its grace keeps its job (active)
+  and its slot of `localConcurrency` until it ends; only then the job is failed (and tried again
+  while tries are left). A try that outlives the expiry is taken as lost by pg-boss and may run
+  again meanwhile.
   `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, off by default) finds a dead
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.

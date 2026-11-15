@@ -15,6 +15,7 @@ import {
   QueueAuthenticationError,
   QueueBatchError,
   QueueJobRejectedError,
+  QueueQuotaError,
   queues,
   QueueTimeoutError,
   QueueUnavailableError,
@@ -196,7 +197,8 @@ describe('[3.3] failures of SQS', () => {
     };
     assert.ok((await add('AccessDeniedException')) instanceof QueueAuthenticationError);
     assert.ok((await add('InvalidClientTokenId')) instanceof QueueAuthenticationError);
-    assert.ok((await add('ThrottlingException')) instanceof QueueTimeoutError);
+    assert.ok((await add('ThrottlingException')) instanceof QueueQuotaError);
+    assert.ok((await add('RequestTimeout')) instanceof QueueTimeoutError);
     assert.ok((await add('InternalError')) instanceof QueueUnavailableError);
     inner._client = undefined;
   });
@@ -269,9 +271,16 @@ describe('[3.4] queues and timed-out jobs', () => {
     testMatch.same(created[1], { QueueName: 'emails_send-welcome' });
   });
 
-  test('[3.4.2] a timed-out job that still runs keeps its slot after it is settled', async () => {
+  test('[3.4.2] a timed-out job that still runs stays hidden with its slot, and is settled only when it ended', async () => {
+    vi.useFakeTimers();
     const queue = QueueAws.create('overrun').configure({ region: 'us-east-1' }).attach();
-    const fake = fakeSqs(() => ({}));
+    const hidden: unknown[] = [];
+    const fake = fakeSqs((name, input) => {
+      if (name === 'ChangeMessageVisibilityCommand') {
+        hidden.push(input['VisibilityTimeout']);
+      }
+      return {};
+    });
     const inner = queue as unknown as {
       _client: unknown;
       _run(
@@ -288,35 +297,49 @@ describe('[3.4] queues and timed-out jobs', () => {
       end = resolve;
     });
     let isDone = false;
-    const run = inner
-      ._run(
-        fake,
-        'https://sqs/q',
-        'emails_send-slow',
-        {
-          MessageId: 'm1',
-          ReceiptHandle: 'r1',
-          Body: JSON.stringify({ v: '{}', h: {}, r: 3, d: 1000, b: false }),
-          Attributes: { ApproximateReceiveCount: '1' },
-        },
-        {
-          queue: 'emails.send-slow',
-          concurrency: 1,
-          onJob: () =>
-            Promise.resolve({ isOk: false, error: new Error('timeout'), isFinal: false, overrun }),
-        },
-      )
-      .then(() => {
-        isDone = true;
-      });
-    await testTool.settle(20);
-    // Settled (hidden for its next try), but the slot is still taken.
-    assert.ok(fake.calls.includes('ChangeMessageVisibilityCommand'));
-    assert.equal(isDone, false);
-    end();
-    await run;
-    inner._client = undefined;
-    assert.equal(isDone, true);
+    try {
+      const run = inner
+        ._run(
+          fake,
+          'https://sqs/q',
+          'emails_send-slow',
+          {
+            MessageId: 'm1',
+            ReceiptHandle: 'r1',
+            Body: JSON.stringify({ v: '{}', h: {}, r: 3, d: 1000, b: false }),
+            Attributes: { ApproximateReceiveCount: '1' },
+          },
+          {
+            queue: 'emails.send-slow',
+            concurrency: 1,
+            onJob: () =>
+              Promise.resolve({
+                isOk: false,
+                error: new Error('timeout'),
+                isFinal: false,
+                overrun,
+              }),
+          },
+        )
+        .then(() => {
+          isDone = true;
+        });
+      // While the handler still runs, the message is only kept hidden (30 s every 10 s), never
+      // given back for its next try, and the slot stays taken.
+      await vi.advanceTimersByTimeAsync(25_000);
+      testMatch.same(hidden, [30, 30]);
+      assert.equal(isDone, false);
+      end();
+      await run;
+      // Then it is hidden for its next try (the retry delay, 1 s), and the slot is free.
+      testMatch.same(hidden, [30, 30, 1]);
+      await vi.advanceTimersByTimeAsync(25_000);
+      testMatch.same(hidden, [30, 30, 1]);
+      assert.equal(isDone, true);
+    } finally {
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
   });
 
   test('[3.4.3] a failed queue made before with another retention is given the 14 days', async () => {

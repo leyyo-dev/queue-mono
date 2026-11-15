@@ -6,10 +6,12 @@ import {
   QueueAuthenticationError,
   QueueBase,
   QueueSetup,
+  QueueQuotaError,
   QueueTimeoutError,
   type FailedJob,
   type JobInfo,
   type JobState,
+  type QueueErrorClass,
   type QueueSettings,
   type WireFlowJob,
   type WireJob,
@@ -63,6 +65,11 @@ const log = logger.named('leyyo.queue.bullmq');
 
 /** The start of a Redis reply that refuses the credentials or a command of the user (ACL). */
 const AUTH_REPLY = /^(NOAUTH|WRONGPASS|NOPERM)\b/;
+/**
+ * The start of a Redis reply for a limit of the server: no memory left under `maxmemory` (OOM), the
+ * `maxclients` reached.
+ */
+const QUOTA_REPLY = /^(OOM\b|ERR max number of clients reached)/;
 /** The message of ioredis when a command outlived `commandTimeout`. */
 const TIMED_OUT = 'Command timed out';
 
@@ -307,15 +314,15 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     return found;
   }
 
-  protected override errorClassOf(
-    e: unknown,
-  ): typeof QueueAuthenticationError | typeof QueueTimeoutError | undefined {
+  protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
     const message = e instanceof Error ? e.message : '';
     return AUTH_REPLY.test(message)
       ? QueueAuthenticationError
-      : message === TIMED_OUT
-        ? QueueTimeoutError
-        : undefined;
+      : QUOTA_REPLY.test(message)
+        ? QueueQuotaError
+        : message === TIMED_OUT
+          ? QueueTimeoutError
+          : undefined;
   }
 
   protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
