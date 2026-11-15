@@ -198,7 +198,10 @@ export interface FailedJob {
    * never its message or stack, which may hold the job's data.
    */
   readonly reason?: string;
-  /** When it failed, an ISO 8601 time in UTC, when the system keeps it. */
+  /**
+   * When it failed, an ISO 8601 time in UTC, when the system keeps it.
+   * @see ISO 8601
+   */
   readonly failedAt?: string;
 }
 
