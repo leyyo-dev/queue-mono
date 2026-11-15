@@ -8,6 +8,7 @@ import {
   type FailedJob,
   type JobInfo,
   type JobState,
+  type QueueCache,
   type QueueErrorClass,
   type QueueSettings,
   type WireFlowJob,
@@ -76,11 +77,6 @@ const TIMEOUT_STATES = new Set(['57014', '55P03']);
 /** The channel workers are woken on; the payload is `<schema>:<queue>`. */
 const CHANNEL = 'leyyo_queue';
 
-/** How long a lost listener waits before it listens again, in milliseconds; doubled each time. */
-const RELISTEN_MS = 1000;
-/** The longest wait before listening again. */
-const MAX_RELISTEN_MS = 30_000;
-
 /** A failed job as the table of pg-boss keeps it. */
 interface FailedRow {
   readonly id: string;
@@ -120,7 +116,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private _database: SqlPostgres | undefined;
   private _isOwned = false;
   private _boss: PgBoss | undefined;
-  private readonly _created = new Set<string>();
+  /** The queues known to exist, so they are created once (`maxQueues` of them). */
+  private readonly _created: QueueCache<true> = this.queueCache('created queues');
   private readonly _workers = new Map<string, Set<string>>();
   private _listener: Listener | undefined;
   /** The next try to listen again, while one waits. */
@@ -538,7 +535,10 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._listenFailures = 0;
   }
 
-  /** The listener broke, ended or could not start: listen again after a growing wait. */
+  /**
+   * The listener broke, ended or could not start: listen again after a growing wait
+   * (`retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %).
+   */
   private _listenLost(e: unknown): void {
     log.warn('the pg-boss listener was lost; workers poll until it is back', e, {
       queue: this.name,
@@ -547,10 +547,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       return;
     }
     this._listenFailures++;
-    const delayMs = Math.min(
-      RELISTEN_MS * 2 ** Math.min(this._listenFailures - 1, 5),
-      MAX_RELISTEN_MS,
-    );
+    const delayMs = this.retryDelayOf(this._listenFailures);
     this._relisten = setTimeout(() => {
       this._relisten = undefined;
       this._listen().catch((again: unknown) => {
@@ -677,7 +674,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         heartbeatSeconds: limits.heartbeatSeconds ?? null,
       });
     }
-    this._created.add(queue);
+    this._created.set(queue, true);
   }
 
   /**

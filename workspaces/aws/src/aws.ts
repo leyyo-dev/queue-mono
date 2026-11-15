@@ -11,11 +11,13 @@ import {
   type JobInfo,
   type JobOutcome,
   type QueueErrorClass,
+  type QueueCache,
   type QueueSettings,
   type WireJob,
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
+import { retryTool } from '@leyyo/util-retry';
 import {
   ChangeMessageVisibilityCommand,
   CreateQueueCommand,
@@ -90,25 +92,6 @@ const FIFO = '.fifo';
 
 const log = logger.named('leyyo.queue.aws');
 
-/** The longest wait between two receives that failed. */
-const MAX_BACKOFF_MS = 30_000;
-
-/** Waits `ms`, or less when `signal` aborts meanwhile. */
-const wait = (ms: number, signal: AbortSignal): Promise<void> =>
-  new Promise((resolve) => {
-    const done = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, signal.aborted ? 0 : ms);
-    signal.addEventListener('abort', done, { once: true });
-  });
-
-/** The wait after the `failures`-th failed receive in a row: 1 s, doubled every time, up to 30 s. */
-const backoff = (failures: number): number =>
-  Math.min(1000 * 2 ** Math.min(failures - 1, 5), MAX_BACKOFF_MS);
-
 /** Whether SQS answered that the queue does not exist (it was deleted, or its URL is stale). */
 const isMissingQueue = (e: unknown): boolean =>
   typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'QueueDoesNotExist';
@@ -155,7 +138,8 @@ const TIMEOUT_NAMES = new Set(['RequestTimeout', 'RequestTimeoutException', 'Tim
 export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   private readonly _library: QueueAwsNative;
   private _client: SQSClient | undefined;
-  private readonly _urls = new Map<string, string>();
+  /** The URLs of the SQS queues, so a queue is looked up once (`maxQueues` of them). */
+  private readonly _urls: QueueCache<string> = this.queueCache('queue URLs');
 
   /** The setup of an SQS queue connection. */
   static create(name?: string): QueueAwsSetup {
@@ -354,7 +338,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           const error = this.mapError(e, 'receive');
           log.warn('receiving from sqs failed', error, { queue: this.name, name: options.queue });
           connections.find('queue', this.name)?.report(error);
-          await wait(backoff(failures), abort.signal);
+          await this.wait(this.retryDelayOf(failures), abort.signal);
           if (isMissingQueue(e) && !isStopped()) {
             // Deleted, or the URL is stale: the queue is looked up (and made) again.
             this._urls.delete(mainName);
@@ -436,15 +420,22 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       if (outcome.isOk) {
         await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
       } else if (!outcome.isFinal && envelope !== undefined && attempt <= envelope.r) {
-        const factor = envelope.b ? 2 ** (attempt - 1) : 1;
+        // The job's own wait before its next try, doubled with its backoff, at most what SQS hides.
+        const delayMs = retryTool.delayOf(
+          {
+            times: envelope.r,
+            delayMs: envelope.d,
+            isBackoff: envelope.b,
+            maxDelayMs: MAX_VISIBILITY_SECONDS * 1000,
+            jitter: 'none',
+          },
+          attempt,
+        );
         await client.send(
           new ChangeMessageVisibilityCommand({
             QueueUrl: url,
             ReceiptHandle: receipt,
-            VisibilityTimeout: Math.min(
-              MAX_VISIBILITY_SECONDS,
-              Math.ceil((envelope.d * factor) / 1000),
-            ),
+            VisibilityTimeout: Math.ceil(delayMs / 1000),
           }),
         );
       } else {

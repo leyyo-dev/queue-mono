@@ -70,7 +70,8 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await queue.connect();
     await queue.add('mails.send-limited', { data: {} });
     const found = await queue.native.getQueue('mails.send-limited');
-    assert.equal(found?.expireInSeconds, 192);
+    // 120 s, 6 s of grace (5 %) and the minute.
+    assert.equal(found?.expireInSeconds, 186);
     assert.equal(found.heartbeatSeconds, 30);
     // A queue made with other limits takes the current ones.
     const later = QueuePgboss.create('limits-later')
@@ -79,7 +80,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await later.connect();
     await later.add('mails.send-limited', { data: {} });
     const updated = await later.native.getQueue('mails.send-limited');
-    assert.equal(updated?.expireInSeconds, 126);
+    assert.equal(updated?.expireInSeconds, 123);
     assert.equal(updated.heartbeatSeconds ?? null, null);
   }, 30_000);
 });

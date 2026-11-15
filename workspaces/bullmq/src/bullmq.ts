@@ -11,6 +11,7 @@ import {
   type FailedJob,
   type JobInfo,
   type JobState,
+  type QueueCache,
   type QueueErrorClass,
   type QueueSettings,
   type WireFlowJob,
@@ -102,7 +103,10 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private readonly _library: QueueBullmqNative | undefined;
   private _connection: CacheIoredis | undefined;
   private _isOwned = false;
-  private readonly _queues = new Map<string, BullQueue>();
+  /** The BullMQ queues by name (`maxQueues` of them); an evicted one is closed. */
+  private readonly _queues: QueueCache<BullQueue> = this.queueCache('bullmq queues', (queue) =>
+    queue.close(),
+  );
   private readonly _running = new Set<Running>();
   private _flows: FlowProducer | undefined;
 
@@ -186,8 +190,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   }
 
   protected async disconnect(): Promise<void> {
-    const queues = [...this._queues.values()];
-    this._queues.clear();
+    const queues = this._queues.clear();
     const connection = this._connection;
     const isOwned = this._isOwned;
     const flows = this._flows;
@@ -456,7 +459,10 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     };
   }
 
-  /** The BullMQ queue of a name, made once and closed with the connection. */
+  /**
+   * The BullMQ queue of a name, made once and closed with the connection, or when `maxQueues`
+   * others were used since.
+   */
   private _queue(name: string): BullQueue {
     let found = this._queues.get(name);
     if (found === undefined) {

@@ -365,3 +365,20 @@ describe('[3.4] queues and timed-out jobs', () => {
     ]);
   });
 });
+
+describe('[3.5] limits of the connection', () => {
+  test('[3.5.1] QUEUE_AWS_JOB_TIMEOUT_MS, _JOB_GRACE_MS, _CALL_TIMEOUT_MS and _MAX_QUEUES are read like on the other drivers', () => {
+    vi.stubEnv('QUEUE_AWS_JOB_TIMEOUT_MS', '600000');
+    vi.stubEnv('QUEUE_AWS_JOB_GRACE_MS', '20000');
+    vi.stubEnv('QUEUE_AWS_CALL_TIMEOUT_MS', '30000');
+    vi.stubEnv('QUEUE_AWS_MAX_QUEUES', '50');
+    const main = QueueAws.create().configure(QUEUE_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    testMatch.like(main.$leyyo.options(), {
+      jobTimeoutMs: 600_000,
+      jobGraceMs: 20_000,
+      callTimeoutMs: 30_000,
+      maxQueues: 50,
+    });
+  });
+});

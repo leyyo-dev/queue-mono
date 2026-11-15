@@ -22,14 +22,16 @@ import {
   ValidationError,
   type SourceSettings,
 } from '@leyyo/core';
+import { retryTool } from '@leyyo/util-retry';
 import type { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
 import type { QueueQuotaError } from './errors/queue-quota.error.ts';
-import type { QueueTimeoutError } from './errors/queue-timeout.error.ts';
+import { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import type { JobState } from './job-state.ts';
 import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
+import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
@@ -38,7 +40,10 @@ export type QueueErrorClass =
   | typeof QueueQuotaError
   | typeof QueueTimeoutError;
 
-/** The options every queue driver's options extend: how failed jobs are tried again. */
+/**
+ * The options every queue driver's options extend: how failed jobs are tried again, how long a
+ * call may take and how many queues the connection keeps clients and markers for.
+ */
 export interface QueueOptions {
   /** How many times a failed job is tried again before it fails for good; 3 by default. */
   readonly retries?: number | undefined;
@@ -62,9 +67,26 @@ export interface QueueOptions {
   readonly jobTimeoutMs?: number | undefined;
   /**
    * How long a worker keeps a timed-out job for its handler to end after its signal was aborted,
-   * in milliseconds (0 to 3600000); 10 % of `jobTimeoutMs` by default, at least 1000.
+   * in milliseconds (0 to 3600000); 5 % of `jobTimeoutMs` by default, at least 1000 (the same rule
+   * in every messaging area of Leyyo).
    */
   readonly jobGraceMs?: number | undefined;
+  /**
+   * The longest one call of the connection may take, in milliseconds (0 to 3600000): connecting,
+   * adding jobs, a flow, reading a job, starting a worker, the calls on failed jobs, a progress, a
+   * health check (`dsr.10.3`). 120000 by default: a ceiling that only ends a call that would wait
+   * forever, never a slow one; `0` turns it off. A call past it fails with `QueueTimeoutError`
+   * (504), which never marks the connection down; a worker that started after its call timed out
+   * is stopped. The library's own timeouts (`.native(...)`) still apply within it.
+   */
+  readonly callTimeoutMs?: number | undefined;
+  /**
+   * The most queues the connection keeps something for (1 to 1000000): the markers of the queues
+   * it added jobs to, and per driver a client or a lookup of a queue (a BullMQ queue, an SQS URL,
+   * a pg-boss queue it created). 1000 by default; past it the least recently used is dropped (its
+   * client closed) with a warning, and made again on its next use (`prd.6.1`).
+   */
+  readonly maxQueues?: number | undefined;
   /**
    * Whether a worker takes the context fields of a job's W3C `baggage` header (the fields marked
    * `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can add a job cannot
@@ -378,6 +400,20 @@ const MIN_JOB_TIMEOUT_MS = 1000;
 const MAX_JOB_TIMEOUT_MS = 86_400_000;
 /** The longest grace of a timed-out job (`jobGraceMs`). */
 const MAX_JOB_GRACE_MS = 3_600_000;
+/** The longest a call of the connection takes without `callTimeoutMs`. */
+const CALL_TIMEOUT_MS = 120_000;
+/** The highest `callTimeoutMs`. */
+const MAX_CALL_TIMEOUT_MS = 3_600_000;
+/** The most queues a connection keeps something for without `maxQueues`. */
+const MAX_QUEUES = 1000;
+/** The highest `maxQueues`. */
+const MAX_MAX_QUEUES = 1_000_000;
+
+/** The features a driver may lack, each refused with a developer error of its own key. */
+type QueueFeature = 'flows' | 'failed-jobs' | 'groups' | 'rate-limit' | 'key-windows' | 'debounce';
+
+/** What `bounded` races a call with. */
+const LATE = Symbol('late');
 
 /** The highest priority of a job. */
 export const MAX_PRIORITY = 1000;
@@ -404,6 +440,9 @@ const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 
 const log = logger.named('leyyo.queue');
+
+/** The waits of `retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %. */
+const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 } as const;
 
 /** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
 const within = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
@@ -528,7 +567,12 @@ export abstract class QueueBase<
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
-  private readonly _queueWriters = new Map<string, () => void>();
+  /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
+  private readonly _queueWriters: QueueCache<() => void>;
+  /** Grows with every close: an open that ends after a close closes the connection again. */
+  private _queueEpoch = 0;
+  /** The open under way, shared by the callers of `connect` meanwhile. */
+  private _queueOpening: Promise<void> | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -555,6 +599,7 @@ export abstract class QueueBase<
     }
     this.tech = tech;
     this.name = given;
+    this._queueWriters = this.queueCache('writer markers');
     this._queueSettings = settings;
     this._queueLibrary = library;
     if ('options' in settings) {
@@ -659,7 +704,26 @@ export abstract class QueueBase<
    * driver throws.
    */
   async connect(): Promise<void> {
+    const epoch = this._queueEpoch;
+    // A late open (past `callTimeoutMs`) still ends as an open connection, told to the hooks.
+    await this.bounded('connect', () => {
+      this._queueOpening ??= this._queueOpen(epoch).finally(() => {
+        this._queueOpening = undefined;
+      });
+      return this._queueOpening;
+    });
+  }
+
+  /**
+   * Opens the driver, then tells the hooks once. A connection closed meanwhile (`epoch`) is closed
+   * again: a late open must not leave a connection behind.
+   */
+  private async _queueOpen(epoch: number): Promise<void> {
     await this.open();
+    if (epoch !== this._queueEpoch) {
+      await this.disconnect();
+      throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+    }
     if (this._queueOpenedAt !== undefined) {
       return;
     }
@@ -683,6 +747,7 @@ export abstract class QueueBase<
    * at `connect` are told (`closed`), without waiting for them.
    */
   async close(): Promise<void> {
+    this._queueEpoch++;
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     this._queueReaders.clear();
@@ -722,8 +787,94 @@ export abstract class QueueBase<
   }
 
   /**
-   * Asks the server for an answer; the health check of the connection.
+   * Waits `ms`, or less when `signal` aborts meanwhile; never rejects (`retryTool.wait` of
+   * `@leyyo/util-retry`).
+   */
+  protected wait(ms: number, signal?: AbortSignal): Promise<void> {
+    return retryTool.wait(ms, signal);
+  }
+
+  /**
+   * The wait after the `failures`-th failure in a row of a reconnect, a receive or a listener: 1 s,
+   * doubled every time up to 30 s, spread by ±20 % so the pods that lost the server together do not
+   * come back together (`retryTool.delayOf` of `@leyyo/util-retry`).
+   */
+  protected retryDelayOf(failures: number): number {
+    return retryTool.delayOf(RECONNECT_RETRY, failures);
+  }
+
+  /**
+   * A cache per queue with the bound of `maxQueues` (`QueueCache`), for what a driver keeps per
+   * queue. `onEvict` releases an evicted entry (closes a client).
+   * @param what what is cached, for the logs (`queues`).
+   */
+  protected queueCache<V>(
+    what: string,
+    onEvict?: (value: V, queue: string) => Promise<void> | void,
+  ): QueueCache<V> {
+    return new QueueCacheImpl<V>(
+      { queue: this.name, cache: what },
+      () => this.resolved().maxQueues ?? MAX_QUEUES,
+      onEvict,
+    );
+  }
+
+  /**
+   * Runs one call of the driver within `callTimeoutMs` (`dsr.10.3`). Past it the call's `signal`
+   * is aborted (for a library that takes one) and the call fails with `QueueTimeoutError`; what it
+   * still answers later goes to `onLate` (a worker that started is stopped there), and a late
+   * failure is dropped.
+   * @param op the name of the call, for the error.
+   * @throws {QueueTimeoutError} When the call took longer.
+   */
+  protected async bounded<T>(
+    op: string,
+    work: (signal: AbortSignal) => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
+    const timeoutMs = this.resolved().callTimeoutMs ?? CALL_TIMEOUT_MS;
+    const controller = new AbortController();
+    const running = Promise.resolve().then(() => work(controller.signal));
+    if (timeoutMs === 0) {
+      return running;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const first = await Promise.race([
+        running.then((value) => ({ value })),
+        new Promise<typeof LATE>((resolve) => {
+          timer = setTimeout(() => {
+            resolve(LATE);
+          }, timeoutMs);
+        }),
+      ]);
+      if (first !== LATE) {
+        return first.value;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    const error = new QueueTimeoutError({ queue: this.name, op, timeoutMs });
+    controller.abort(error);
+    running
+      .then(
+        (value) => onLate?.(value),
+        () => undefined,
+      )
+      .catch((e: unknown) => {
+        log.warn('what a timed-out call made later could not be released', e, {
+          queue: this.name,
+          op,
+        });
+      });
+    throw error;
+  }
+
+  /**
+   * Asks the server for an answer (`sendPing`, a cheap call that reads and writes no job) within
+   * `callTimeoutMs`; the health check of the connection.
    * @throws {QueueUnavailableError} When it does not answer.
+   * @throws {QueueTimeoutError} When it does not answer in time.
    */
   async ping(): Promise<void> {
     await this._queueRun('ping', () => this.sendPing());
@@ -942,17 +1093,31 @@ export abstract class QueueBase<
     });
   }
 
-  /** The developer error of a feature the driver has not. */
-  private _queueUnsupported(feature: string, flag: string, instead: string): DeveloperError {
-    return new DeveloperError(
-      `leyyo.queue.no-${feature}`,
-      `The ${this.tech} driver has no ${feature.replaceAll('-', ' ')}`,
-      {
-        queue: this.name,
-        hint: `The ${this.tech} system cannot do it (${flag} is false); it is refused rather than ignored.`,
-        fix: `Check ${flag} first and ${instead}, or use a driver that has it.`,
-      },
-    );
+  /**
+   * The developer error of a feature the driver has not, with the key of that feature
+   * (`leyyo.queue.no-flows`, ...).
+   */
+  private _queueUnsupported(feature: QueueFeature, flag: string, instead: string): DeveloperError {
+    const message = `The ${this.tech} driver has no ${feature.replaceAll('-', ' ')}`;
+    const params = {
+      queue: this.name,
+      hint: `The ${this.tech} system cannot do it (${flag} is false); it is refused rather than ignored.`,
+      fix: `Check ${flag} first and ${instead}, or use a driver that has it.`,
+    };
+    switch (feature) {
+      case 'flows':
+        return new DeveloperError('leyyo.queue.no-flows', message, params);
+      case 'failed-jobs':
+        return new DeveloperError('leyyo.queue.no-failed-jobs', message, params);
+      case 'groups':
+        return new DeveloperError('leyyo.queue.no-groups', message, params);
+      case 'rate-limit':
+        return new DeveloperError('leyyo.queue.no-rate-limit', message, params);
+      case 'key-windows':
+        return new DeveloperError('leyyo.queue.no-key-windows', message, params);
+      case 'debounce':
+        return new DeveloperError('leyyo.queue.no-debounce', message, params);
+    }
   }
 
   /**
@@ -971,7 +1136,10 @@ export abstract class QueueBase<
     );
   }
 
-  /** The marker of the producer side of a queue, made on its first add. */
+  /**
+   * The marker of the producer side of a queue, made on its first add. At most `maxQueues` are
+   * kept, the least recently used dropped first; a dropped marker is made again on the next add.
+   */
   private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): () => void {
     let marker = this._queueWriters.get(queue);
     if (marker === undefined) {
@@ -1058,16 +1226,23 @@ export abstract class QueueBase<
     const start = async (): Promise<WireProcessor> => {
       // Aborted when this worker stops: a timed-out try that still runs no longer holds its slot.
       const stopping = new AbortController();
-      const processor = await this._queueRun('process', () =>
-        this.work({
-          queue,
-          concurrency,
-          ...limits,
-          onJob: (job) => {
-            observe();
-            return this._queueHandle(queue, job, options.handler, stopping.signal);
-          },
-        }),
+      const processor = await this._queueRun(
+        'process',
+        () =>
+          this.work({
+            queue,
+            concurrency,
+            ...limits,
+            onJob: (job) => {
+              observe();
+              return this._queueHandle(queue, job, options.handler, stopping.signal);
+            },
+          }),
+        // A worker that started after its call timed out must not take jobs.
+        (late) => {
+          stopping.abort();
+          return late.stop();
+        },
       );
       return {
         stop: () => {
@@ -1077,17 +1252,30 @@ export abstract class QueueBase<
       };
     };
     // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
-    // queue meanwhile, so none is lost.
+    // queue meanwhile, so none is lost. It is known before it starts, so a pause or a close
+    // meanwhile reaches it.
     const reader: QueueReader = { endpoint, start, processor: undefined, isPaused: false };
+    this._queueReaders.add(reader);
     const held = messagingCommandTool.pauseOf('queue', endpoint);
     if (held === undefined) {
-      reader.processor = await start();
-      this._queueProcessors.add(reader.processor);
+      let processor: WireProcessor;
+      try {
+        processor = await start();
+      } catch (e) {
+        this._queueReaders.delete(reader);
+        throw e;
+      }
+      if (this._queueIsWanted(reader)) {
+        reader.processor = processor;
+        this._queueProcessors.add(processor);
+      } else {
+        // Paused or closed while it started: a resume starts it again.
+        await processor.stop();
+      }
     } else {
       reader.isPaused = true;
       this._queueTellPaused(reader, held, true);
     }
-    this._queueReaders.add(reader);
     return {
       queue,
       stop: async () => {
@@ -1174,8 +1362,13 @@ export abstract class QueueBase<
         processor = await reader.start();
       } catch (e) {
         // Still paused: a later resume tries again; never a worker lost between the two states.
+        // The other workers still resume.
         reader.isPaused = true;
-        throw e;
+        log.error('a paused worker could not start again; it stays paused', e, {
+          queue: this.name,
+          name: reader.endpoint.target,
+        });
+        continue;
       }
       // Stopped or paused again meanwhile: the worker, the connection or a pause came first.
       if (!this._queueIsWanted(reader)) {
@@ -1636,7 +1829,24 @@ export abstract class QueueBase<
           option: 'jobGraceMs',
           value: graceMs,
           hint: 'jobGraceMs is how long a worker keeps a timed-out job for its handler to end, in whole milliseconds: at most an hour.',
-          fix: `Give jobGraceMs a whole number from 0 to ${String(MAX_JOB_GRACE_MS)}, e.g. .configure({ ..., jobGraceMs: 60000 }), or leave it out for 10 % of jobTimeoutMs.`,
+          fix: `Give jobGraceMs a whole number from 0 to ${String(MAX_JOB_GRACE_MS)}, e.g. .configure({ ..., jobGraceMs: 60000 }), or leave it out for 5 % of jobTimeoutMs.`,
+        },
+      );
+    }
+    this._queueCheckCount('callTimeoutMs', options.callTimeoutMs, MAX_CALL_TIMEOUT_MS);
+    const maxQueues = options.maxQueues;
+    if (
+      maxQueues !== undefined &&
+      (!Number.isSafeInteger(maxQueues) || maxQueues < 1 || maxQueues > MAX_MAX_QUEUES)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        `maxQueues is an integer from 1 to ${String(MAX_MAX_QUEUES)}`,
+        {
+          option: 'maxQueues',
+          value: maxQueues,
+          hint: 'maxQueues bounds what a connection keeps per queue (markers, clients, lookups); at least one.',
+          fix: 'Give maxQueues a whole number of 1 or more, e.g. .configure({ ..., maxQueues: 5000 }), or leave it out for 1000.',
         },
       );
     }
@@ -1666,11 +1876,11 @@ export abstract class QueueBase<
   }
 
   /**
-   * How long a worker keeps a timed-out job for its handler to end (`jobGraceMs`): 10 % of the
-   * timeout by default, at least a second.
+   * How long a worker keeps a timed-out job for its handler to end (`jobGraceMs`): 5 % of the
+   * timeout by default, at least a second, as in every messaging area of Leyyo.
    */
   protected jobGraceMs(): number {
-    return this.resolved().jobGraceMs ?? Math.max(1000, Math.ceil(this.jobTimeoutMs() / 10));
+    return this.resolved().jobGraceMs ?? Math.max(1000, Math.ceil(this.jobTimeoutMs() / 20));
   }
 
   /**
@@ -1745,10 +1955,15 @@ export abstract class QueueBase<
 
   /**
    * Runs a call of the connection: an optional connection known to be down fails at once (not the
-   * ping, which tells whether it is back), and the result of the call tells its state
-   * (`connections` of `@leyyo/core`).
+   * ping, which tells whether it is back), the call ends within `callTimeoutMs` (`bounded`, with
+   * `onLate` for what it makes later), and the result of the call tells its state (`connections`
+   * of `@leyyo/core`).
    */
-  private async _queueRun<T>(op: string, call: () => Promise<T>): Promise<T> {
+  private async _queueRun<T>(
+    op: string,
+    call: () => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
     const connection = connections.find('queue', this.name);
     if (op !== 'ping') {
       connection?.assertUp();
@@ -1757,7 +1972,7 @@ export abstract class QueueBase<
       if (!this.isConnected) {
         throw new QueueUnavailableError({ queue: this.name, op });
       }
-      const result = await call();
+      const result = await this.bounded(op, call, onLate);
       connection?.report();
       return result;
     } catch (e) {

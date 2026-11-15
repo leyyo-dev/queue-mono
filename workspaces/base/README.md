@@ -42,7 +42,7 @@ queues.get(); // the `main` connection
 - `jobTimeoutMs` (900000, 15 minutes; 1000 to 86400000, `QUEUE_{DRIVER}_JOB_TIMEOUT_MS`) is how
   long one try may run. When it passes, the try's `job.signal` is aborted with
   `HandlerTimeoutError` of `@leyyo/core`, and the worker keeps the job (its lock, its visibility)
-  up to `jobGraceMs` (10 % of the timeout, at least 1000; 0 to 3600000,
+  up to `jobGraceMs` (5 % of the timeout, at least 1000; 0 to 3600000,
   `QUEUE_{DRIVER}_JOB_GRACE_MS`) for the handler to end. Then the try fails and the job is tried
   again like any failure. A handler that has not ended by then is logged as an error (`a
 timed-out job did not end within its grace`) and keeps its slot of the worker's `concurrency`
@@ -63,6 +63,16 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
     },
   });
   ```
+- `callTimeoutMs` (120000; 0 to 3600000, `QUEUE_{DRIVER}_CALL_TIMEOUT_MS`, `0` turns it off) is
+  the longest one call of the connection may take: connecting, adding jobs or a flow, reading a
+  job, starting a worker, the calls on failed jobs, a progress, the health check. It only ends a
+  call that would wait forever; the library's own timeouts still apply within it. A call past it
+  fails with `QueueTimeoutError` (504) and leaves the connection up; a worker that starts after its
+  call timed out is stopped.
+- `maxQueues` (1000; `QUEUE_{DRIVER}_MAX_QUEUES`) bounds what a connection keeps per queue: the
+  producer markers, the BullMQ queues, the SQS URLs, the pg-boss queues it created. Past it the
+  least recently used is dropped (a BullMQ queue is closed), with a warning the first time, and
+  made again on its next use.
 - `add` refuses a `dataVersion` that is not a positive integer (`leyyo.queue.invalid-data-version`).
   A received job without `data-version` is version 1; one whose `data-version` is not a positive
   integer fails for good with `QueueJobInvalidError`, logged, and never reaches the handler.
@@ -220,8 +230,10 @@ once the connection is back. Its health check shows `required: false`, and `used
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `QueueHost` gives every connection a
-non-critical health check, `queue-<name>` (`Queue.ping`), and `queueMetrics` measures the jobs on
-the metrics endpoint:
+non-critical health check, `queue-<name>` (`Queue.ping`: a cheap call within `callTimeoutMs` —
+BullMQ a Redis `PING`, pg-boss `SELECT 1`, SQS one page of `ListQueues`), and `queueMetrics`
+measures the jobs on the metrics endpoint. A host probes a connection known to be down with `ping`
+while its client is connected, else with `connect`:
 
 | Metric                       | Labels                          |
 | ---------------------------- | ------------------------------- |
@@ -291,8 +303,9 @@ With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
 command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
 paused worker is stopped, after its running jobs, and starts again on a resume. Its jobs keep
 waiting in the queue meanwhile, so none is lost. A pod takes the pauses that hold when it starts,
-and a worker started later starts paused when one holds. A resume whose worker cannot start
-rejects and leaves it paused, so the next resume tries again. The new state goes up as
+and a worker started later starts paused when one holds; a pause that comes while a worker starts
+reaches it too. A resume whose worker cannot start is logged and leaves that worker paused, so the
+next resume tries again; the other workers still resume. The new state goes up as
 `queue.endpoint-paused` and `queue.endpoint-resumed`, with the command's `reason` and `by`.
 
 ## Tests

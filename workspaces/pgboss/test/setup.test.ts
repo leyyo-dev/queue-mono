@@ -138,8 +138,8 @@ describe('[3.3] expiry', () => {
         .attach();
       return (boss as unknown as { _limits(): object })._limits();
     };
-    // 15 minutes, 90 s of grace (10 %), and the minute.
-    testMatch.same(limitsOf({}), { expireInSeconds: 900 + 90 + 60 });
+    // 15 minutes, 45 s of grace (5 %), and the minute.
+    testMatch.same(limitsOf({}), { expireInSeconds: 900 + 45 + 60 });
     testMatch.same(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 }), {
       expireInSeconds: 120 + 30 + 60,
     });
@@ -153,7 +153,7 @@ describe('[3.4] timed-out jobs', () => {
     const calls: string[] = [];
     const inner = queue as unknown as {
       _boss: unknown;
-      _created: Set<string>;
+      _created: { set(queue: string, value: true): void };
       work(options: object): Promise<{ stop(): Promise<void> }>;
     };
     inner._boss = {
@@ -170,7 +170,7 @@ describe('[3.4] timed-out jobs', () => {
         return Promise.resolve();
       },
     };
-    inner._created.add('emails.send-slow');
+    inner._created.set('emails.send-slow', true);
     let end: () => void = () => undefined;
     const overrun = new Promise<void>((resolve) => {
       end = resolve;

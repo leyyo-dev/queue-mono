@@ -561,3 +561,16 @@ describe('[5.9] data versions', () => {
     logger.$testReset();
   });
 });
+
+describe('[5.10] defaults', () => {
+  test('[5.10.1] the grace of a timed-out job is 5 % of its timeout by default, at least a second', () => {
+    const graceOf = (jobTimeoutMs: number): number =>
+      (
+        QueueMemory.create(`grace-${String(jobTimeoutMs)}`)
+          .configure({ jobTimeoutMs })
+          .attach() as unknown as { jobGraceMs(): number }
+      ).jobGraceMs();
+    assert.equal(graceOf(900_000), 45_000);
+    assert.equal(graceOf(10_000), 1000);
+  });
+});

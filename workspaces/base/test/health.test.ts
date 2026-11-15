@@ -1,6 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
+import { config, connections, DeveloperError, ServiceUnavailableError, tasks } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
@@ -21,11 +21,24 @@ import {
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 import { FlakyQueue } from './fixtures/flaky.ts';
-import type { WireJob } from '@leyyo/queue';
+import type { WireJob, WireProcessOptions, WireProcessor } from '@leyyo/queue';
 
-/** A memory queue whose adds fail with `failAdd`, mapped by the codes a driver would read. */
+/**
+ * A memory queue whose adds fail with `failAdd`, mapped by the codes a driver would read; its adds,
+ * opens, workers and pings may wait for a gate.
+ */
 class RefusingQueue extends QueueMemory {
   failAdd: Error | undefined;
+  /** When set, an add waits for it. */
+  addGate: Promise<void> | undefined;
+  /** When set, an open waits for it. */
+  openGate: Promise<void> | undefined;
+  /** When set, a worker starts once it settles. */
+  workGate: Promise<void> | undefined;
+  /** When set, a ping waits for it. */
+  pingGate: Promise<void> | undefined;
+  /** Workers started and not stopped. */
+  running = 0;
 
   /** The setup of a refusing queue. */
   static refusing(name: string): QueueSetup<RefusingQueue, QueueMemoryOptions> {
@@ -36,8 +49,34 @@ class RefusingQueue extends QueueMemory {
     );
   }
 
-  protected override enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
-    return this.failAdd === undefined ? super.enqueue(queue, jobs) : Promise.reject(this.failAdd);
+  protected override async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
+    await this.addGate;
+    if (this.failAdd !== undefined) {
+      throw this.failAdd;
+    }
+    return super.enqueue(queue, jobs);
+  }
+
+  protected override async open(): Promise<void> {
+    await this.openGate;
+    await super.open();
+  }
+
+  protected override async sendPing(): Promise<void> {
+    await this.pingGate;
+    await super.sendPing();
+  }
+
+  protected override async work(options: WireProcessOptions): Promise<WireProcessor> {
+    await this.workGate;
+    const processor = await super.work(options);
+    this.running++;
+    return {
+      stop: async () => {
+        this.running--;
+        await processor.stop();
+      },
+    };
   }
 
   protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
@@ -158,5 +197,101 @@ describe('[8.3] what a failed call tells of the connection', () => {
     await assert.rejects(jobs.add('mails.send-mail', { data: 1 }), QueueUnavailableError);
     assert.equal(connections.find('queue', 'jobs')?.isUp, false);
     await host.close();
+  });
+});
+
+describe('[8.4] the time limit of a call', () => {
+  test('[8.4.1] an add past callTimeoutMs fails with QueueTimeoutError (504); the connection stays up', async () => {
+    config.load({ sources: [testTool.source()] });
+    const jobs = RefusingQueue.refusing('jobs')
+      .configure({ callTimeoutMs: 20 })
+      .optional()
+      .attach();
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      jobs.addGate = new Promise(() => undefined);
+      const late = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
+      assert.ok(late instanceof QueueTimeoutError);
+      assert.equal(late.params['$status'], 504);
+      testMatch.like(late.params, { queue: 'jobs', op: 'add', timeoutMs: 20 });
+      assert.equal(connections.find('queue', 'jobs')?.isUp, true);
+    } finally {
+      jobs.addGate = undefined;
+      await host.close();
+    }
+  });
+
+  test('[8.4.2] a worker that starts after its call timed out is stopped at once', async () => {
+    const jobs = RefusingQueue.refusing('late').configure({ callTimeoutMs: 20 }).attach();
+    await jobs.connect();
+    let open: () => void = () => undefined;
+    jobs.workGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(
+      jobs.process({ queue: 'mails.send-mail', handler: () => Promise.resolve() }),
+      QueueTimeoutError,
+    );
+    open();
+    await testTool.settle(5);
+    assert.equal(jobs.running, 0);
+    await jobs.close();
+  });
+
+  test('[8.4.3] a ping past callTimeoutMs fails with QueueTimeoutError; an open past it leaves the connection open once it ends', async () => {
+    const jobs = RefusingQueue.refusing('slow').configure({ callTimeoutMs: 20 }).attach();
+    let open: () => void = () => undefined;
+    jobs.openGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(jobs.connect(), QueueTimeoutError);
+    assert.equal(jobs.isConnected, false);
+    open();
+    await testTool.settle(5);
+    assert.equal(jobs.isConnected, true);
+    jobs.pingGate = new Promise(() => undefined);
+    await assert.rejects(jobs.ping(), QueueTimeoutError);
+    jobs.pingGate = undefined;
+    await jobs.ping();
+    await jobs.close();
+  });
+
+  test('[8.4.4] callTimeoutMs 0 turns the limit off; callTimeoutMs and maxQueues out of their range are refused', async () => {
+    const jobs = RefusingQueue.refusing('unbounded').configure({ callTimeoutMs: 0 }).attach();
+    await jobs.connect();
+    let open: () => void = () => undefined;
+    jobs.addGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const adding = jobs.add('mails.send-mail', { data: 1 });
+    await testTool.settle(30);
+    open();
+    await adding;
+    await jobs.close();
+    for (const options of [
+      { callTimeoutMs: -1 },
+      { callTimeoutMs: 3_600_001 },
+      { maxQueues: 0 },
+      { maxQueues: 1.5 },
+    ]) {
+      assert.throws(
+        () => QueueMemory.create('bad-limit').configure(options).attach(),
+        DeveloperError,
+      );
+      queues.$testReset();
+    }
+  });
+
+  test('[8.4.5] maxQueues bounds the producer markers of the queues a connection adds to', async () => {
+    const jobs = QueueMemory.create('few-queues').configure({ maxQueues: 2 }).attach();
+    await jobs.connect();
+    for (const queue of ['mails.send-a', 'mails.send-b', 'mails.send-c']) {
+      await jobs.add(queue, { data: 1 });
+    }
+    // Read only: the markers are private state of the base.
+    const writers = (jobs as unknown as { _queueWriters: { size: number } })._queueWriters;
+    assert.equal(writers.size, 2);
+    await jobs.close();
   });
 });

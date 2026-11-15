@@ -25,6 +25,7 @@ export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';
 export { queueMetrics, type JobResult, type MetricFactory, type QueueMetrics } from './metrics.ts';
 export { queues, type QueuePool } from './pool.ts';
+export type { QueueCache } from './queue-cache.ts';
 export {
   MAX_FLOW_JOBS,
   MAX_KEY_LENGTH,

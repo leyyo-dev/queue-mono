@@ -275,10 +275,13 @@ describe('[10.2] endpoints', () => {
     const inner = item as unknown as { work: (options: unknown) => Promise<unknown> };
     const work = inner.work.bind(item);
     inner.work = () => Promise.reject(new Error('down'));
-    await assert.rejects(item.$leyyo.resumeReaders({ target: 'emails.send-welcome' }));
-    inner.work = work;
+    // Logged, not thrown: the other workers would still resume.
     await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
     await item.add('emails.send-welcome', { data: { id: 1 } });
+    await testTool.settle(20);
+    testMatch.same(got, []);
+    inner.work = work;
+    await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
     await vi.waitFor(
       () => {
         testMatch.same(got, [1]);
@@ -286,6 +289,88 @@ describe('[10.2] endpoints', () => {
       { timeout: 2000 },
     );
     await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
+  });
+
+  test('[10.2.6] a pause while a worker starts leaves it stopped; a resume starts it', async () => {
+    messagingHookTool.$testReset();
+    messagingCommandTool.$testReset();
+    const item = QueueMemory.create('pause-while-start').configure({}).attach();
+    await item.connect();
+    const inner = item as unknown as { work: (options: unknown) => Promise<unknown> };
+    const work = inner.work.bind(item);
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    inner.work = async (options) => {
+      await gate;
+      return work(options);
+    };
+    const got: number[] = [];
+    const starting = item.process({
+      queue: 'emails.send-welcome',
+      handler: (job) => {
+        got.push((job.data as { id: number }).id);
+        return Promise.resolve();
+      },
+    });
+    await testTool.settle(5);
+    await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
+    open();
+    const processor = await starting;
+    await item.add('emails.send-welcome', { data: { id: 1 } });
+    await testTool.settle(20);
+    testMatch.same(got, []);
+    await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
+    await vi.waitFor(
+      () => {
+        testMatch.same(got, [1]);
+      },
+      { timeout: 2000 },
+    );
+    await processor.stop();
+    await item.close();
+    messagingHookTool.$testReset();
+  });
+
+  test('[10.2.7] a resume whose worker cannot start still resumes the other workers', async () => {
+    messagingHookTool.$testReset();
+    messagingCommandTool.$testReset();
+    const item = QueueMemory.create('resume-others').configure({}).attach();
+    await item.connect();
+    const got: string[] = [];
+    const first = await item.process({
+      queue: 'emails.send-welcome',
+      handler: () => {
+        got.push('welcome');
+        return Promise.resolve();
+      },
+    });
+    const second = await item.process({
+      queue: 'emails.send-reminder',
+      handler: () => {
+        got.push('reminder');
+        return Promise.resolve();
+      },
+    });
+    await item.$leyyo.pauseReaders({ source: 'resume-others' });
+    const inner = item as unknown as { work: (options: { queue: string }) => Promise<unknown> };
+    const work = inner.work.bind(item);
+    inner.work = (options) =>
+      options.queue === 'emails.send-welcome' ? Promise.reject(new Error('down')) : work(options);
+    await item.$leyyo.resumeReaders({ source: 'resume-others' });
+    await item.add('emails.send-welcome', { data: 1 });
+    await item.add('emails.send-reminder', { data: 2 });
+    await vi.waitFor(
+      () => {
+        testMatch.same(got, ['reminder']);
+      },
+      { timeout: 2000 },
+    );
+    await first.stop();
+    await second.stop();
     await item.close();
     messagingHookTool.$testReset();
   });

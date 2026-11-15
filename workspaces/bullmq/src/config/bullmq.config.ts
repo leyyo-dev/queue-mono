@@ -52,11 +52,15 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   @Field('integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_BULLMQ_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
+  /** `QUEUE_BULLMQ_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120000 when missing, 0 turns it off. */
+  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  /** `QUEUE_BULLMQ_MAX_QUEUES`: the most queues the connection keeps clients and markers for; 1000 when missing. */
+  @Field('integer | undefined') maxQueues: number | undefined;
   /** `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('integer | undefined') jobTimeoutMs: number | undefined;
-  /** `QUEUE_BULLMQ_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 10 % of the timeout (at least 1000) when missing. */
+  /** `QUEUE_BULLMQ_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
   @Field('integer | undefined') jobGraceMs: number | undefined;
   /** `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS`: how long a completed job stays in Redis; 86400 when missing. */
   @Field('integer | undefined') completedKeepSeconds: number | undefined;
