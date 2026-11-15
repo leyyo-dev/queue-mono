@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { MetricsService } from '@leyyo/app-infra';
@@ -12,7 +13,7 @@ afterEach(() => {
 });
 
 describe('[9.1] metrics', () => {
-  it('[9.1.1] added jobs are counted, and every try by how it ended', async () => {
+  test('[9.1.1] added jobs are counted, and every try by how it ended', async () => {
     config.load({ sources: [testTool.source()] });
     const service = new MetricsService();
     queueMetrics.attach(service);
@@ -36,14 +37,14 @@ describe('[9.1] metrics', () => {
       { data: 'broken', retries: 0 },
     ]);
     await testTool.settle(50);
-    expect(calls).toBe(3);
+    assert.equal(calls, 3);
     const text = await service.render();
     const labels = 'connection="main",queue="emails.send-welcome"';
-    expect(text).toContain(`queue_jobs_added_total{${labels}} 2`);
-    expect(text).toContain(`queue_jobs_processed_total{${labels},result="retried"} 1`);
-    expect(text).toContain(`queue_jobs_processed_total{${labels},result="completed"} 1`);
-    expect(text).toContain(`queue_jobs_processed_total{${labels},result="failed"} 1`);
-    expect(text).toContain(`queue_job_duration_seconds_count{${labels}} 3`);
+    assert.ok(text.includes(`queue_jobs_added_total{${labels}} 2`));
+    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="retried"} 1`));
+    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="completed"} 1`));
+    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="failed"} 1`));
+    assert.ok(text.includes(`queue_job_duration_seconds_count{${labels}} 3`));
     await queue.close();
   });
 });

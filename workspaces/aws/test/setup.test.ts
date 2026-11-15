@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   BadRequestError,
   config,
@@ -9,7 +10,7 @@ import {
   ServiceUnavailableError,
   stereotypes,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   QueueAuthenticationError,
   QueueBatchError,
@@ -27,22 +28,20 @@ afterEach(() => {
 });
 
 describe('[3.1] setup without a server', () => {
-  it('[3.1.1] nothing works before connecting, and SQS says what it lacks', () => {
+  test('[3.1.1] nothing works before connecting, and SQS says what it lacks', () => {
     const queue = QueueAws.create('early').configure({ region: 'us-east-1' }).attach();
-    expect(queue.isConnected).toBe(false);
-    expect([queue.hasProgress, queue.hasPriority, queue.hasJobState, queue.hasUniqueKey]).toEqual([
-      false,
-      false,
-      false,
-      false,
-    ]);
-    expect(() => queue.native).toThrow(DeveloperError);
-    expect(stereotypes.of(queue)?.sub).toBe('sqs');
+    assert.equal(queue.isConnected, false);
+    testMatch.same(
+      [queue.hasProgress, queue.hasPriority, queue.hasJobState, queue.hasUniqueKey],
+      [false, false, false, false],
+    );
+    assert.throws(() => queue.native, DeveloperError);
+    assert.equal(stereotypes.of(queue)?.sub, 'sqs');
   });
 });
 
 describe('[3.2] config', () => {
-  it('[3.2.1] QUEUE_AWS_* wins over the SDK variables, which are aliases', () => {
+  test('[3.2.1] QUEUE_AWS_* wins over the SDK variables, which are aliases', () => {
     // The keys themselves would win over their aliases.
     vi.stubEnv('QUEUE_AWS_REGION', undefined);
     vi.stubEnv('QUEUE_AWS_ENDPOINT', undefined);
@@ -53,15 +52,15 @@ describe('[3.2] config', () => {
     const main = QueueAws.create().configure(QUEUE_AWS_CONFIG).attach();
     const jobs = QueueAws.create('jobs').configure(QUEUE_AWS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options()).toMatchObject({
+    testMatch.like(main.$leyyo.options(), {
       region: 'eu-west-1',
       endpoint: 'http://sqs:9324',
       retries: 5,
     });
-    expect(jobs.$leyyo.options()).toMatchObject({ region: 'eu-central-1' });
+    testMatch.like(jobs.$leyyo.options(), { region: 'eu-central-1' });
   });
 
-  it('[3.2.2] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+  test('[3.2.2] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
     const sealed = registry.get(Sealed);
     const fields: (keyof QueueAwsConfig)[] = [
       'region',
@@ -71,11 +70,10 @@ describe('[3.2] config', () => {
       'retryDelayMs',
       'isBackoff',
     ];
-    expect(fields.filter((f) => registry.has(QueueAwsConfig, sealed, f))).toEqual([
-      'region',
-      'endpoint',
-      'isBaggageTrusted',
-    ]);
+    testMatch.same(
+      fields.filter((f) => registry.has(QueueAwsConfig, sealed, f)),
+      ['region', 'endpoint', 'isBaggageTrusted'],
+    );
   });
 });
 
@@ -99,7 +97,7 @@ function fakeSqs(answer: (name: string, input: Record<string, unknown>) => unkno
 }
 
 describe('[3.3] failures of SQS', () => {
-  it('[3.3.1] a batch that fails after others were sent says which jobs are in the queue', async () => {
+  test('[3.3.1] a batch that fails after others were sent says which jobs are in the queue', async () => {
     const queue = QueueAws.create('batches').configure({ region: 'us-east-1' }).attach();
     let batch = 0;
     const fake = fakeSqs((name, input) => {
@@ -130,11 +128,14 @@ describe('[3.3] failures of SQS', () => {
     const error = await inner.enqueue('emails.send-many', jobs).catch((e: unknown) => e);
     inner._client = undefined;
     const ids = (error as { params: { ids: string[] } }).params.ids;
-    expect(ids.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `m${String(i)}`));
-    expect(ids.slice(10)).toEqual(['', '']);
+    testMatch.same(
+      ids.slice(0, 10),
+      Array.from({ length: 10 }, (_, i) => `m${String(i)}`),
+    );
+    testMatch.same(ids.slice(10), ['', '']);
   });
 
-  it('[3.3.2] a receive that fails waits longer each time, and a missing queue is looked up again', async () => {
+  test('[3.3.2] a receive that fails waits longer each time, and a missing queue is looked up again', async () => {
     const queue = QueueAws.create('receiving').configure({ region: 'us-east-1' }).attach();
     let receives = 0;
     const fake = fakeSqs((name) => {
@@ -160,13 +161,13 @@ describe('[3.3] failures of SQS', () => {
     const created = fake.calls.filter((c) => c === 'CreateQueueCommand').length;
     // 1 s after the first failure, 2 s after the second: two receives in 1.5 s.
     await testTool.settle(1500);
-    expect(receives).toBe(2);
-    expect(fake.calls.filter((c) => c === 'CreateQueueCommand').length).toBeGreaterThan(created);
+    assert.equal(receives, 2);
+    assert.ok(fake.calls.filter((c) => c === 'CreateQueueCommand').length > created);
     await processor.stop();
     inner._client = undefined;
   });
 
-  it('[3.3.3] refused credentials and throttled calls fail the call only, not the connection', async () => {
+  test('[3.3.3] refused credentials and throttled calls fail the call only, not the connection', async () => {
     const queue = QueueAws.create('refusing').configure({ region: 'us-east-1' }).attach();
     let failure: Error = new Error('nothing');
     const fake = fakeSqs((name) => {
@@ -193,14 +194,14 @@ describe('[3.3] failures of SQS', () => {
       failure = Object.assign(new Error(name), { name });
       return inner.enqueue('emails.send-one', [job]).catch((e: unknown) => e);
     };
-    expect(await add('AccessDeniedException')).toBeInstanceOf(QueueAuthenticationError);
-    expect(await add('InvalidClientTokenId')).toBeInstanceOf(QueueAuthenticationError);
-    expect(await add('ThrottlingException')).toBeInstanceOf(QueueTimeoutError);
-    expect(await add('InternalError')).toBeInstanceOf(QueueUnavailableError);
+    assert.ok((await add('AccessDeniedException')) instanceof QueueAuthenticationError);
+    assert.ok((await add('InvalidClientTokenId')) instanceof QueueAuthenticationError);
+    assert.ok((await add('ThrottlingException')) instanceof QueueTimeoutError);
+    assert.ok((await add('InternalError')) instanceof QueueUnavailableError);
     inner._client = undefined;
   });
 
-  it('[3.3.4] entries SQS refused as sent are QueueJobRejectedError (400), entries it failed on its side QueueBatchError; neither marks the connection down', async () => {
+  test('[3.3.4] entries SQS refused as sent are QueueJobRejectedError (400), entries it failed on its side QueueBatchError; neither marks the connection down', async () => {
     const queue = QueueAws.create('partial').configure({ region: 'us-east-1' }).attach();
     let failure: { Id: string; Code: string; SenderFault: boolean } = {
       Id: '1',
@@ -232,22 +233,22 @@ describe('[3.3] failures of SQS', () => {
       return inner.enqueue('emails.send-two', [job, job]).catch((e: unknown) => e);
     };
     const rejected = await add('InvalidParameterValue', true);
-    expect(rejected).toBeInstanceOf(QueueJobRejectedError);
-    expect(rejected).toBeInstanceOf(BadRequestError);
-    expect((rejected as QueueJobRejectedError).params).toMatchObject({
+    assert.ok(rejected instanceof QueueJobRejectedError);
+    assert.ok(rejected instanceof BadRequestError);
+    testMatch.like(rejected.params, {
       reasons: ['InvalidParameterValue'],
       ids: ['m0', ''],
     });
     const failed = await add('InternalError', false);
-    expect(failed).toBeInstanceOf(QueueBatchError);
-    expect(failed).not.toBeInstanceOf(ServiceUnavailableError);
-    expect((failed as QueueBatchError).params).toMatchObject({ ids: ['m0', ''] });
+    assert.ok(failed instanceof QueueBatchError);
+    assert.ok(!(failed instanceof ServiceUnavailableError));
+    testMatch.like(failed.params, { ids: ['m0', ''] });
     inner._client = undefined;
   });
 });
 
 describe('[3.4] queues and timed-out jobs', () => {
-  it('[3.4.1] the failed queue keeps its jobs 14 days, the SQS maximum', async () => {
+  test('[3.4.1] the failed queue keeps its jobs 14 days, the SQS maximum', async () => {
     const queue = QueueAws.create('retention').configure({ region: 'us-east-1' }).attach();
     const created: Record<string, unknown>[] = [];
     const fake = fakeSqs((name, input) => {
@@ -261,14 +262,14 @@ describe('[3.4] queues and timed-out jobs', () => {
     await inner._url('emails_send-welcome--failed');
     await inner._url('emails_send-welcome');
     inner._client = undefined;
-    expect(created[0]).toEqual({
+    testMatch.same(created[0], {
       QueueName: 'emails_send-welcome--failed',
       Attributes: { MessageRetentionPeriod: '1209600' },
     });
-    expect(created[1]).toEqual({ QueueName: 'emails_send-welcome' });
+    testMatch.same(created[1], { QueueName: 'emails_send-welcome' });
   });
 
-  it('[3.4.2] a timed-out job that still runs keeps its slot after it is settled', async () => {
+  test('[3.4.2] a timed-out job that still runs keeps its slot after it is settled', async () => {
     const queue = QueueAws.create('overrun').configure({ region: 'us-east-1' }).attach();
     const fake = fakeSqs(() => ({}));
     const inner = queue as unknown as {
@@ -310,15 +311,15 @@ describe('[3.4] queues and timed-out jobs', () => {
       });
     await testTool.settle(20);
     // Settled (hidden for its next try), but the slot is still taken.
-    expect(fake.calls).toContain('ChangeMessageVisibilityCommand');
-    expect(isDone).toBe(false);
+    assert.ok(fake.calls.includes('ChangeMessageVisibilityCommand'));
+    assert.equal(isDone, false);
     end();
     await run;
     inner._client = undefined;
-    expect(isDone).toBe(true);
+    assert.equal(isDone, true);
   });
 
-  it('[3.4.3] a failed queue made before with another retention is given the 14 days', async () => {
+  test('[3.4.3] a failed queue made before with another retention is given the 14 days', async () => {
     const queue = QueueAws.create('older').configure({ region: 'us-east-1' }).attach();
     const sent: [string, Record<string, unknown>][] = [];
     const fake = fakeSqs((name, input) => {
@@ -330,9 +331,9 @@ describe('[3.4] queues and timed-out jobs', () => {
     });
     const inner = queue as unknown as { _client: unknown; _url(name: string): Promise<string> };
     inner._client = fake;
-    expect(await inner._url('emails_send-welcome--failed')).toBe('https://sqs/failed');
+    assert.equal(await inner._url('emails_send-welcome--failed'), 'https://sqs/failed');
     inner._client = undefined;
-    expect(sent.slice(1)).toEqual([
+    testMatch.same(sent.slice(1), [
       ['GetQueueUrlCommand', { QueueName: 'emails_send-welcome--failed' }],
       [
         'SetQueueAttributesCommand',

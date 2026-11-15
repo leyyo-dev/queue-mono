@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { asl, defineAslRules, DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   MAX_PRIORITY,
   queues,
@@ -23,47 +24,56 @@ afterEach(() => {
 });
 
 describe('[5.1] checks', () => {
-  it('[5.1.1] a queue is <domain>.<command> in kebab-case', async () => {
+  test('[5.1.1] a queue is <domain>.<command> in kebab-case', async () => {
     const queue = await open();
     for (const name of ['emails', 'Emails.send', 'emails.send_welcome', 'emails.*']) {
-      expect(await testTool.rejectionCodeOf(() => queue.add(name, { data: {} })), name).toBe(
+      assert.equal(
+        await testTool.rejectionCodeOf(() => queue.add(name, { data: {} })),
         'leyyo.queue.invalid-queue',
+        name,
       );
     }
-    expect(await testTool.rejectionCodeOf(() => queue.getJob('emails', '1'))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => queue.getJob('emails', '1')),
       'leyyo.queue.invalid-queue',
     );
   });
 
-  it('[5.1.2] the connection writes its own headers', async () => {
+  test('[5.1.2] the connection writes its own headers', async () => {
     const queue = await open();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.add('emails.send-welcome', { data: {}, headers: { 'Correlation-Id': 'x' } }),
       ),
-    ).toBe('leyyo.queue.reserved-header');
+      'leyyo.queue.reserved-header',
+    );
   });
 
-  it('[5.1.3] delays, priorities, retries and concurrency are counts', async () => {
+  test('[5.1.3] delays, priorities, retries and concurrency are counts', async () => {
     const queue = await open();
     const add = (options: object): Promise<string> =>
       queue.add('emails.send-welcome', { data: {}, ...options });
-    expect(await testTool.rejectionCodeOf(() => add({ delayMs: -1 }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ delayMs: -1 })),
       'leyyo.queue.invalid-options',
     );
-    expect(await testTool.rejectionCodeOf(() => add({ priority: MAX_PRIORITY + 1 }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ priority: MAX_PRIORITY + 1 })),
       'leyyo.queue.invalid-options',
     );
-    expect(await testTool.rejectionCodeOf(() => add({ retries: 0.5 }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ retries: 0.5 })),
       'leyyo.queue.invalid-options',
     );
-    expect(await testTool.rejectionCodeOf(() => add({ key: '' }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ key: '' })),
       'leyyo.queue.invalid-options',
     );
-    expect(await testTool.rejectionCodeOf(() => add({ key: 'k'.repeat(256) }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ key: 'k'.repeat(256) })),
       'leyyo.queue.invalid-options',
     );
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.process({
           queue: 'emails.send-welcome',
@@ -71,22 +81,21 @@ describe('[5.1] checks', () => {
           concurrency: 0,
         }),
       ),
-    ).toBe('leyyo.queue.invalid-options');
-    expect(await queue.addMany('emails.send-welcome', [])).toEqual([]);
+      'leyyo.queue.invalid-options',
+    );
+    testMatch.same(await queue.addMany('emails.send-welcome', []), []);
   });
 
-  it('[5.1.4] a closed connection takes nothing', async () => {
+  test('[5.1.4] a closed connection takes nothing', async () => {
     const queue = await open();
     await queue.close();
-    await expect(queue.add('emails.send-welcome', { data: {} })).rejects.toBeInstanceOf(
-      QueueUnavailableError,
-    );
-    await expect(queue.ping()).rejects.toBeInstanceOf(QueueUnavailableError);
+    await assert.rejects(queue.add('emails.send-welcome', { data: {} }), QueueUnavailableError);
+    await assert.rejects(queue.ping(), QueueUnavailableError);
   });
 });
 
 describe('[5.2] retries', () => {
-  it('[5.2.1] the connection gives the default tries, a job its own', async () => {
+  test('[5.2.1] the connection gives the default tries, a job its own', async () => {
     const queue = await open('main', 0);
     const runs: string[] = [];
     await queue.process<string>({
@@ -99,11 +108,11 @@ describe('[5.2] retries', () => {
     await queue.add('emails.send-welcome', { data: 'default' });
     await queue.add('emails.send-welcome', { data: 'own', retries: 1, retryDelayMs: 0 });
     await testTool.settle(50);
-    expect(runs.filter((r) => r === 'default')).toHaveLength(1);
-    expect(runs.filter((r) => r === 'own')).toHaveLength(2);
+    assert.equal(runs.filter((r) => r === 'default').length, 1);
+    assert.equal(runs.filter((r) => r === 'own').length, 2);
   });
 
-  it('[5.2.2] with backoff the wait doubles before each further try', async () => {
+  test('[5.2.2] with backoff the wait doubles before each further try', async () => {
     const queue = await open();
     const times: number[] = [];
     await queue.process({
@@ -120,15 +129,15 @@ describe('[5.2] retries', () => {
       isBackoff: true,
     });
     await testTool.settle(400);
-    expect(queue.native.get(id)?.state).toBe('failed');
+    assert.equal(queue.native.get(id)?.state, 'failed');
     const [first = 0, second = 0, third = 0] = times;
-    expect(second - first).toBeGreaterThanOrEqual(55);
-    expect(third - second).toBeGreaterThanOrEqual(115);
+    assert.ok(second - first >= 55);
+    assert.ok(third - second >= 115);
   });
 });
 
 describe('[5.3] progress', () => {
-  it('[5.3.1] a progress is from 0 to 100', async () => {
+  test('[5.3.1] a progress is from 0 to 100', async () => {
     const queue = await open();
     const codes: (string | undefined)[] = [];
     await queue.process({
@@ -139,8 +148,8 @@ describe('[5.3] progress', () => {
     });
     const id = await queue.add('emails.send-welcome', { data: {} });
     await testTool.settle(20);
-    expect(codes).toEqual(['leyyo.queue.invalid-progress']);
-    expect((await queue.getJob('emails.send-welcome', id))?.state).toBe('completed');
+    testMatch.same(codes, ['leyyo.queue.invalid-progress']);
+    assert.equal((await queue.getJob('emails.send-welcome', id))?.state, 'completed');
   });
 });
 
@@ -160,23 +169,26 @@ class PlainQueue extends QueueMemory {
 }
 
 describe('[5.4] what a driver cannot do', () => {
-  it('[5.4.1] a priority and a job state are refused', async () => {
+  test('[5.4.1] a priority and a job state are refused', async () => {
     const queue = PlainQueue.create('plain').configure({}).attach();
     await queue.connect();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.add('emails.send-welcome', { data: {}, priority: 1 }),
       ),
-    ).toBe('leyyo.queue.no-priority');
+      'leyyo.queue.no-priority',
+    );
     const id = await queue.add('emails.send-welcome', { data: {}, priority: 0 });
-    expect(await testTool.rejectionCodeOf(() => queue.getJob('emails.send-welcome', id))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => queue.getJob('emails.send-welcome', id)),
       'leyyo.queue.no-job-state',
     );
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.add('emails.send-welcome', { data: {}, key: 'k' }),
       ),
-    ).toBe('leyyo.queue.no-unique-key');
+      'leyyo.queue.no-unique-key',
+    );
   });
 });
 
@@ -196,42 +208,49 @@ class DebounceQueue extends QueueMemory {
 }
 
 describe('[5.5] debounce', () => {
-  it('[5.5.1] a debounce needs a key, a wait, and neither a throttle nor a delay', async () => {
+  test('[5.5.1] a debounce needs a key, a wait, and neither a throttle nor a delay', async () => {
     const queue = DebounceQueue.create('debounce').configure({}).attach();
     await queue.connect();
     const add = (options: object): Promise<string> =>
       queue.add('products.reindex', { data: {}, ...options });
-    expect(await testTool.rejectionCodeOf(() => add({ debounceMs: 100 }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ debounceMs: 100 })),
       'leyyo.queue.debounce-without-key',
     );
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 100, throttleMs: 100 })),
-    ).toBe('leyyo.queue.debounce-with-throttle');
-    expect(await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 0 }))).toBe(
+      'leyyo.queue.debounce-with-throttle',
+    );
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 0 })),
       'leyyo.queue.invalid-options',
     );
-    expect(await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 1.5 }))).toBe(
+    assert.equal(
+      await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 1.5 })),
       'leyyo.queue.invalid-options',
     );
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() => add({ key: 'k', debounceMs: 100, delayMs: 10 })),
-    ).toBe('leyyo.queue.invalid-options');
-    expect(
+      'leyyo.queue.invalid-options',
+    );
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.addFlow([
           { queue: 'products.reindex', ref: 'a', data: {}, debounceMs: 100 } as never,
         ]),
       ),
-    ).toBe('leyyo.queue.invalid-flow');
+      'leyyo.queue.invalid-flow',
+    );
   });
 
-  it('[5.5.2] a driver without debounce refuses it', async () => {
+  test('[5.5.2] a driver without debounce refuses it', async () => {
     const queue = await open();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         queue.add('products.reindex', { data: {}, key: 'k', debounceMs: 100 }),
       ),
-    ).toBe('leyyo.queue.no-debounce');
+      'leyyo.queue.no-debounce',
+    );
   });
 });
 
@@ -263,21 +282,21 @@ describe('[5.6] what a worker takes from a job', () => {
     await until(() => isDone);
     await processor.stop();
     const [job] = queue.native.values();
-    expect(job?.wire.headers['baggage']).toBe('test.queue.Tenant.tenantId=%22t-7%22');
+    assert.equal(job?.wire.headers['baggage'], 'test.queue.Tenant.tenantId=%22t-7%22');
     return seen;
   }
 
-  it('[5.6.1] with isBaggageTrusted the propagated context fields reach the worker', async () => {
-    expect(await seenTenant(true)).toEqual(['t-7']);
+  test('[5.6.1] with isBaggageTrusted the propagated context fields reach the worker', async () => {
+    testMatch.same(await seenTenant(true), ['t-7']);
   });
 
-  it('[5.6.2] without isBaggageTrusted the baggage header is written but never read', async () => {
-    expect(await seenTenant()).toEqual([undefined]);
+  test('[5.6.2] without isBaggageTrusted the baggage header is written but never read', async () => {
+    testMatch.same(await seenTenant(), [undefined]);
     queues.$testReset();
-    expect(await seenTenant(false)).toEqual([undefined]);
+    testMatch.same(await seenTenant(false), [undefined]);
   });
 
-  it('[5.6.3] a job that is not JSON is logged with its size, never its payload', async () => {
+  test('[5.6.3] a job that is not JSON is logged with its size, never its payload', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = await open();
@@ -295,21 +314,21 @@ describe('[5.6] what a worker takes from a job', () => {
     });
     await until(() => queue.native.get(id)?.state === 'failed');
     await processor.stop();
-    expect(calls).toBe(0);
+    assert.equal(calls, 0);
     const line = lines.find((l) => l.message === 'a job is not JSON');
-    expect(line?.fields).toEqual({
+    testMatch.same(line?.fields, {
       queue: 'emails.send-welcome',
       jobId: id,
       error: 'SyntaxError',
       sizeBytes: value.length,
     });
-    expect(JSON.stringify(lines)).not.toContain('s3cr3t');
+    assert.ok(!JSON.stringify(lines).includes('s3cr3t'));
     logger.$testReset();
   });
 });
 
 describe('[5.7] job timeout', () => {
-  it('[5.7.1] a try that runs longer than jobTimeoutMs fails with HandlerTimeoutError', async () => {
+  test('[5.7.1] a try that runs longer than jobTimeoutMs fails with HandlerTimeoutError', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = QueueMemory.create('slow').configure({ jobTimeoutMs: 1000 }).attach();
@@ -328,16 +347,17 @@ describe('[5.7] job timeout', () => {
     for (let tries = 0; tries < 300 && queue.native.get(id)?.state !== 'failed'; tries++) {
       await testTool.settle(10);
     }
-    expect(queue.native.get(id)?.state).toBe('failed');
+    assert.equal(queue.native.get(id)?.state, 'failed');
     const line = lines.find((l) => l.message === 'a job failed');
-    expect(JSON.stringify(line)).toContain('HandlerTimeoutError');
+    assert.ok(JSON.stringify(line).includes('HandlerTimeoutError'));
     await processor.stop();
     logger.$testReset();
   });
 
-  it('[5.7.2] a jobTimeoutMs under a second or over a day is refused', () => {
+  test('[5.7.2] a jobTimeoutMs under a second or over a day is refused', () => {
     for (const jobTimeoutMs of [999, 86_400_001, 1.5]) {
-      expect(() => QueueMemory.create('bad').configure({ jobTimeoutMs }).attach()).toThrow(
+      assert.throws(
+        () => QueueMemory.create('bad').configure({ jobTimeoutMs }).attach(),
         DeveloperError,
       );
       queues.$testReset();
@@ -350,7 +370,7 @@ async function until(check: () => boolean): Promise<void> {
   for (let tries = 0; tries < 100 && !check(); tries++) {
     await testTool.settle(10);
   }
-  expect(check()).toBe(true);
+  assert.equal(check(), true);
 }
 
 describe('[5.8] timed-out jobs', () => {
@@ -406,42 +426,43 @@ describe('[5.8] timed-out jobs', () => {
     };
   }
 
-  it('[5.8.1] a timed-out try is aborted and keeps its job for the grace; then it is given back', async () => {
+  test('[5.8.1] a timed-out try is aborted and keeps its job for the grace; then it is given back', async () => {
     vi.useFakeTimers();
     const lines = logger.$testCapture();
     const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500, concurrency: 2 });
     await vi.advanceTimersByTimeAsync(1200);
     // Timed out and aborted, but still within its grace: the job is not given back yet.
-    expect(runs.signals[0]?.aborted).toBe(true);
-    expect(runs.signals[0]?.reason).toBeInstanceOf(HandlerTimeoutError);
-    expect(queue.native.get(id)?.state).toBe('active');
-    expect(runs.tries).toBe(1);
+    assert.equal(runs.signals[0]?.aborted, true);
+    assert.ok(runs.signals[0].reason instanceof HandlerTimeoutError);
+    assert.equal(queue.native.get(id)?.state, 'active');
+    assert.equal(runs.tries, 1);
     await vi.advanceTimersByTimeAsync(400);
-    expect(
+    assert.equal(
       lines.some((l) => l.message.startsWith('a timed-out job did not end within its grace')),
-    ).toBe(true);
-    expect(queue.native.get(id)?.attempts).toBe(2);
+      true,
+    );
+    assert.equal(queue.native.get(id)?.attempts, 2);
     finish();
     await processor.stop();
     finish();
   });
 
-  it('[5.8.2] with one slot the next job waits until the timed-out try ended', async () => {
+  test('[5.8.2] with one slot the next job waits until the timed-out try ended', async () => {
     vi.useFakeTimers();
     const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500 });
     await vi.advanceTimersByTimeAsync(10_000);
     // Given back after the grace, but the slot is still taken by the running try.
-    expect(runs.tries).toBe(1);
-    expect(queue.native.get(id)?.state).toBe('waiting');
+    assert.equal(runs.tries, 1);
+    assert.equal(queue.native.get(id)?.state, 'waiting');
     finish();
     await vi.advanceTimersByTimeAsync(100);
-    expect(runs.tries).toBe(2);
-    expect(runs.most).toBe(1);
+    assert.equal(runs.tries, 2);
+    assert.equal(runs.most, 1);
     finish();
     await processor.stop();
   });
 
-  it('[5.8.3] a try that honours its signal ends within the grace and is tried again', async () => {
+  test('[5.8.3] a try that honours its signal ends within the grace and is tried again', async () => {
     vi.useFakeTimers();
     const queue = QueueMemory.create('honoured').configure({ jobTimeoutMs: 1000 }).attach();
     await queue.connect();
@@ -465,13 +486,13 @@ describe('[5.8] timed-out jobs', () => {
       },
     });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(tries).toBe(2);
-    expect(most).toBe(1);
-    expect(queue.native.get(id)?.state).toBe('failed');
+    assert.equal(tries, 2);
+    assert.equal(most, 1);
+    assert.equal(queue.native.get(id)?.state, 'failed');
     await processor.stop();
   });
 
-  it('[5.8.4] a stop does not wait for a try that ignores its signal', async () => {
+  test('[5.8.4] a stop does not wait for a try that ignores its signal', async () => {
     vi.useFakeTimers();
     const { processor, finish } = await stuck({ jobGraceMs: 500 });
     await vi.advanceTimersByTimeAsync(10_000);
@@ -480,13 +501,14 @@ describe('[5.8] timed-out jobs', () => {
       isStopped = true;
     });
     await vi.advanceTimersByTimeAsync(10);
-    expect(isStopped).toBe(true);
+    assert.equal(isStopped, true);
     finish();
   });
 
-  it('[5.8.5] a jobGraceMs out of its limits is refused', () => {
+  test('[5.8.5] a jobGraceMs out of its limits is refused', () => {
     for (const jobGraceMs of [-1, 3_600_001, 1.5]) {
-      expect(() => QueueMemory.create('bad').configure({ jobGraceMs }).attach()).toThrow(
+      assert.throws(
+        () => QueueMemory.create('bad').configure({ jobGraceMs }).attach(),
         DeveloperError,
       );
       queues.$testReset();
@@ -495,16 +517,17 @@ describe('[5.8] timed-out jobs', () => {
 });
 
 describe('[5.9] data versions', () => {
-  it('[5.9.1] add refuses a data version that is not a positive integer', async () => {
+  test('[5.9.1] add refuses a data version that is not a positive integer', async () => {
     const queue = await open();
     for (const dataVersion of [0, -1, 1.5, Number.NaN]) {
-      await expect(
+      await assert.rejects(
         queue.add('emails.send-welcome', { data: {}, dataVersion }),
-      ).rejects.toMatchObject({ code: 'leyyo.queue.invalid-data-version' });
+        testMatch.error({ code: 'leyyo.queue.invalid-data-version' }),
+      );
     }
   });
 
-  it('[5.9.2] a job with an invalid data-version fails at once; a missing one is 1', async () => {
+  test('[5.9.2] a job with an invalid data-version fails at once; a missing one is 1', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = await open();
@@ -529,9 +552,12 @@ describe('[5.9] data versions', () => {
     });
     await until(() => queue.native.get(bad)?.state === 'failed' && got.length === 1);
     await processor.stop();
-    expect(got).toEqual([['none', 1]]);
-    expect(queue.native.get(bad)?.attempts).toBe(1);
-    expect(lines.some((l) => l.message === 'a job with an invalid data-version fails')).toBe(true);
+    testMatch.same(got, [['none', 1]]);
+    assert.equal(queue.native.get(bad)?.attempts, 1);
+    assert.equal(
+      lines.some((l) => l.message === 'a job with an invalid data-version fails'),
+      true,
+    );
     logger.$testReset();
   });
 });

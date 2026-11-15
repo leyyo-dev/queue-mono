@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { queues } from '@leyyo/queue';
 import { QueuePgboss } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
@@ -55,10 +56,10 @@ describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => 
     }
   }
 
-  it('[6.1.1] a listener that breaks, and cannot be taken again at once, comes back later', async () => {
+  test('[6.1.1] a listener that breaks, and cannot be taken again at once, comes back later', async () => {
     await withQueue('l', async (queue, admin) => {
       const first = listenerOf(queue);
-      expect(first).toBeDefined();
+      assert.notEqual(first, undefined);
       // The first try to listen again fails: the pool gives no client. Only a call without a
       // callback is the listener's; the queries of pg-boss pass one.
       const pool = poolOf(queue);
@@ -73,26 +74,29 @@ describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => 
       };
       await admin.native.query('SELECT pg_terminate_backend($1)', [first?.processID]);
       // Another client listens: the old one broke, the first new one could not be taken.
-      await expect
-        .poll(
-          () => {
-            const id = listenerOf(queue)?.processID;
-            return id !== undefined && id !== first?.processID;
-          },
-          { timeout: 15_000, interval: 100 },
-        )
-        .toBe(true);
+      await vi.waitFor(
+        () => {
+          const id = listenerOf(queue)?.processID;
+          assert.ok(id !== undefined && id !== first?.processID);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
     });
   }, 60_000);
 
-  it('[6.1.2] a listener that cannot start never fails the open; it listens later', async () => {
+  test('[6.1.2] a listener that cannot start never fails the open; it listens later', async () => {
     const listen = vi
       .spyOn(QueuePgboss.prototype as unknown as { _listen: () => Promise<void> }, '_listen')
       .mockRejectedValueOnce(new Error('pool exhausted'));
     await withQueue('o', async (queue) => {
-      expect(queue.isConnected).toBe(true);
-      await expect.poll(() => listenerOf(queue), { timeout: 15_000, interval: 100 }).toBeDefined();
-      expect(listen.mock.calls.length).toBeGreaterThan(1);
+      assert.equal(queue.isConnected, true);
+      await vi.waitFor(
+        () => {
+          assert.notEqual(listenerOf(queue), undefined);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
+      assert.ok(listen.mock.calls.length > 1);
     });
   }, 60_000);
 });

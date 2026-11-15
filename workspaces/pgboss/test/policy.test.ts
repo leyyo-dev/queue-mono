@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import type { DeveloperError } from '@leyyo/core';
 import { queues } from '@leyyo/queue';
 import { QueuePgboss } from '@leyyo/queue-pgboss';
@@ -35,33 +36,33 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     sqls.$testReset();
   });
 
-  it('[4.1.1] a key on a queue that is not exclusive is a developer error', async () => {
+  test('[4.1.1] a key on a queue that is not exclusive is a developer error', async () => {
     const queue = await open('plain');
     const error = await queue
       .add('mails.send-plain', { data: {}, key: 'k' })
       .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.key-needs-exclusive');
+    assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.key-needs-exclusive');
   });
 
-  it('[4.1.2] a queue that exists with another policy is a developer error', async () => {
+  test('[4.1.2] a queue that exists with another policy is a developer error', async () => {
     const plain = await open('first');
     await plain.add('mails.send-twice', { data: {} });
     const exclusive = await open('second', { 'mails.send-twice': 'exclusive' });
     const error = await exclusive
       .add('mails.send-twice', { data: {}, key: 'k' })
       .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.policy-mismatch');
+    assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.policy-mismatch');
   });
 
-  it('[4.1.3] a debounced key on a queue that is not standard is a developer error', async () => {
+  test('[4.1.3] a debounced key on a queue that is not standard is a developer error', async () => {
     const queue = await open('debounced', { 'mails.send-digest': 'exclusive' });
     const error = await queue
       .add('mails.send-digest', { data: {}, key: 'k', debounceMs: 1000 })
       .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.queue.pgboss.debounce-needs-standard');
+    assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.debounce-needs-standard');
   });
 
-  it('[4.1.4] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
+  test('[4.1.4] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
     await database.connect();
     const queue = QueuePgboss.create('limits')
       .configure({ ...options, schema, jobTimeoutMs: 120_000, heartbeatSeconds: 30 })
@@ -69,8 +70,8 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await queue.connect();
     await queue.add('mails.send-limited', { data: {} });
     const found = await queue.native.getQueue('mails.send-limited');
-    expect(found?.expireInSeconds).toBe(192);
-    expect(found?.heartbeatSeconds).toBe(30);
+    assert.equal(found?.expireInSeconds, 192);
+    assert.equal(found.heartbeatSeconds, 30);
     // A queue made with other limits takes the current ones.
     const later = QueuePgboss.create('limits-later')
       .configure({ ...options, schema, jobTimeoutMs: 60_000 })
@@ -78,7 +79,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     await later.connect();
     await later.add('mails.send-limited', { data: {} });
     const updated = await later.native.getQueue('mails.send-limited');
-    expect(updated?.expireInSeconds).toBe(126);
-    expect(updated?.heartbeatSeconds ?? null).toBeNull();
+    assert.equal(updated?.expireInSeconds, 126);
+    assert.equal(updated.heartbeatSeconds ?? null, null);
   }, 30_000);
 });

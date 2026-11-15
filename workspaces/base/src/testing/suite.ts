@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { randomUUID } from 'node:crypto';
 import { asl, DeveloperError, messaging, ValidationError } from '@leyyo/core';
 import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
@@ -76,7 +78,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
   });
 
   describe(`[${n}.1] add and run`, () => {
-    it(`[${n}.1.1] runs the job with its data, version, headers and correlation id`, async () => {
+    test(`[${n}.1.1] runs the job with its data, version, headers and correlation id`, async () => {
       const queueName = name('send-mail');
       const got: Job<{ to: string }>[] = [];
       const seen: (string | number | undefined)[] = [];
@@ -96,18 +98,18 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       );
       await until(() => got.length === 1, waitMs);
       const info = await settled(queueName, id, 'completed');
-      expect(got[0]).toMatchObject({ queue: queueName, id, data: { to: 'a' }, dataVersion: 2 });
-      expect(got[0]?.attempt).toBe(1);
-      expect(got[0]?.headers).toMatchObject({ tenant: 't1', 'correlation-id': 'corr-1' });
-      expect(seen).toEqual(['corr-1', queueName, 1]);
+      testMatch.like(got[0], { queue: queueName, id, data: { to: 'a' }, dataVersion: 2 });
+      assert.equal(got[0]?.attempt, 1);
+      testMatch.like(got[0].headers, { tenant: 't1', 'correlation-id': 'corr-1' });
+      testMatch.same(seen, ['corr-1', queueName, 1]);
       if (info !== undefined) {
-        expect(info).toMatchObject({ queue: queueName, id, attempts: 1 });
+        testMatch.like(info, { queue: queueName, id, attempts: 1 });
       }
-      expect(processor.queue).toBe(queueName);
+      assert.equal(processor.queue, queueName);
       await processor.stop();
     });
 
-    it(`[${n}.1.2] each job runs once, also with two workers`, async () => {
+    test(`[${n}.1.2] each job runs once, also with two workers`, async () => {
       const queueName = name('resize-image');
       const runs: number[] = [];
       const handler = (job: Job<number>): Promise<void> => {
@@ -120,26 +122,27 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         queueName,
         [1, 2, 3, 4, 5, 6].map((data) => ({ data })),
       );
-      expect(new Set(ids).size).toBe(6);
+      assert.equal(new Set(ids).size, 6);
       await until(() => runs.length >= 6, waitMs);
       await pause(200);
-      expect([...runs].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+      testMatch.same([...runs].sort(), [1, 2, 3, 4, 5, 6]);
       await Promise.all([one.stop(), two.stop()]);
     });
 
-    it(`[${n}.1.3] knows no job it never had, or says it cannot tell`, async () => {
+    test(`[${n}.1.3] knows no job it never had, or says it cannot tell`, async () => {
       if (queue.hasJobState) {
-        expect(await queue.getJob(name('send-mail'), randomUUID())).toBeUndefined();
+        assert.equal(await queue.getJob(name('send-mail'), randomUUID()), undefined);
       } else {
-        await expect(queue.getJob(name('send-mail'), randomUUID())).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-job-state' }),
+        await assert.rejects(
+          queue.getJob(name('send-mail'), randomUUID()),
+          testMatch.error({ code: 'leyyo.queue.no-job-state' }),
         );
       }
     });
   });
 
   describe(`[${n}.2] failures`, () => {
-    it(`[${n}.2.1] tries a failed job again until it passes`, async () => {
+    test(`[${n}.2.1] tries a failed job again until it passes`, async () => {
       const queueName = name('charge-card');
       const attempts: number[] = [];
       const processor = await queue.process({
@@ -153,12 +156,12 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await until(() => attempts.length === 3, waitMs);
       const info = await settled(queueName, id, 'completed');
       await pause(500);
-      expect(attempts).toEqual([1, 2, 3]);
-      expect(info?.attempts ?? 3).toBe(3);
+      testMatch.same(attempts, [1, 2, 3]);
+      assert.equal(info?.attempts ?? 3, 3);
       await processor.stop();
     });
 
-    it(`[${n}.2.2] keeps a job as failed after its last try`, async () => {
+    test(`[${n}.2.2] keeps a job as failed after its last try`, async () => {
       const queueName = name('call-partner');
       let runs = 0;
       const processor = await queue.process({
@@ -172,12 +175,12 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await until(() => runs === 2, waitMs);
       const info = await settled(queueName, id, 'failed');
       await pause(1500);
-      expect(runs).toBe(2);
-      expect(info?.attempts ?? 2).toBe(2);
+      assert.equal(runs, 2);
+      assert.equal(info?.attempts ?? 2, 2);
       await processor.stop();
     });
 
-    it(`[${n}.2.3] a validation error fails the job at once`, async () => {
+    test(`[${n}.2.3] a validation error fails the job at once`, async () => {
       const queueName = name('import-row');
       let runs = 0;
       const processor = await queue.process({
@@ -191,14 +194,14 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await until(() => runs === 1, waitMs);
       const info = await settled(queueName, id, 'failed');
       await pause(1500);
-      expect(runs).toBe(1);
-      expect(info?.attempts ?? 1).toBe(1);
+      assert.equal(runs, 1);
+      assert.equal(info?.attempts ?? 1, 1);
       await processor.stop();
     });
   });
 
   describe(`[${n}.3] timing and order`, () => {
-    it(`[${n}.3.1] a delayed job waits for its time`, async () => {
+    test(`[${n}.3.1] a delayed job waits for its time`, async () => {
       const queueName = name('remind-user');
       let ranAt = 0;
       const processor = await queue.process({
@@ -211,18 +214,19 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       const addedAt = Date.now();
       const id = await queue.add(queueName, { data: {}, delayMs: 2000 });
       if (queue.hasJobState) {
-        expect((await queue.getJob(queueName, id))?.state).toBe('delayed');
+        assert.equal((await queue.getJob(queueName, id))?.state, 'delayed');
       }
       await until(() => ranAt > 0, waitMs);
-      expect(ranAt - addedAt).toBeGreaterThanOrEqual(1900);
+      assert.ok(ranAt - addedAt >= 1900);
       await processor.stop();
     });
 
-    it(`[${n}.3.2] waiting jobs of a higher priority run first, or priorities are refused`, async () => {
+    test(`[${n}.3.2] waiting jobs of a higher priority run first, or priorities are refused`, async () => {
       const queueName = name('build-report');
       if (!queue.hasPriority) {
-        await expect(queue.add(queueName, { data: 'high', priority: 1 })).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-priority' }),
+        await assert.rejects(
+          queue.add(queueName, { data: 'high', priority: 1 }),
+          testMatch.error({ code: 'leyyo.queue.no-priority' }),
         );
         return;
       }
@@ -238,11 +242,11 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       await until(() => order.length === 3, waitMs);
-      expect(order).toEqual(['high', 'mid', 'low']);
+      testMatch.same(order, ['high', 'mid', 'low']);
       await processor.stop();
     });
 
-    it(`[${n}.3.3] stopping a worker waits for its running job`, async () => {
+    test(`[${n}.3.3] stopping a worker waits for its running job`, async () => {
       const queueName = name('export-data');
       let isDone = false;
       let isStarted = false;
@@ -257,12 +261,12 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await queue.add(queueName, { data: {} });
       await until(() => isStarted, waitMs);
       await processor.stop();
-      expect(isDone).toBe(true);
+      assert.equal(isDone, true);
     });
   });
 
   describe(`[${n}.4] progress`, () => {
-    it(`[${n}.4.1] a job reports its progress, or the driver says it keeps none`, async () => {
+    test(`[${n}.4.1] a job reports its progress, or the driver says it keeps none`, async () => {
       const queueName = name('encode-video');
       const errors: unknown[] = [];
       let isDone = false;
@@ -281,31 +285,32 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await until(() => isDone, waitMs);
       const info = await settled(queueName, id, 'completed');
       if (queue.hasProgress) {
-        expect(errors).toEqual([]);
+        testMatch.same(errors, []);
         if (info !== undefined) {
-          expect(info.progress).toBe(40);
+          assert.equal(info.progress, 40);
         }
       } else {
-        expect(errors[0]).toBeInstanceOf(DeveloperError);
-        expect((errors[0] as DeveloperError).code).toBe('leyyo.queue.no-progress');
+        assert.ok(errors[0] instanceof DeveloperError);
+        assert.equal(errors[0].code, 'leyyo.queue.no-progress');
       }
       await processor.stop();
     });
   });
 
   describe(`[${n}.5] unique keys`, () => {
-    it(`[${n}.5.1] a key adds a job once until it is finished, or the driver refuses keys`, async () => {
+    test(`[${n}.5.1] a key adds a job once until it is finished, or the driver refuses keys`, async () => {
       const queueName = name('unique-mail');
       if (!queue.hasUniqueKey) {
-        await expect(queue.add(queueName, { data: 1, key: 'user-1' })).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-unique-key' }),
+        await assert.rejects(
+          queue.add(queueName, { data: 1, key: 'user-1' }),
+          testMatch.error({ code: 'leyyo.queue.no-unique-key' }),
         );
         return;
       }
       const first = await queue.add(queueName, { data: 1, key: 'user-1' });
       const again = await queue.add(queueName, { data: 2, key: 'user-1' });
       const [batched] = await queue.addMany(queueName, [{ data: 3, key: 'user-1' }]);
-      expect([again, batched]).toEqual([first, first]);
+      testMatch.same([again, batched], [first, first]);
       const runs: number[] = [];
       const processor = await queue.process<number>({
         queue: queueName,
@@ -318,20 +323,21 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await settled(queueName, first, 'completed');
       await pause(300);
       const later = await queue.add(queueName, { data: 4, key: 'user-1' });
-      expect(later).not.toBe(first);
+      assert.notEqual(later, first);
       await until(() => runs.length === 2, waitMs);
-      expect(runs).toEqual([1, 4]);
+      testMatch.same(runs, [1, 4]);
       await processor.stop();
     });
   });
 
   describe(`[${n}.6] throttles`, () => {
-    it(`[${n}.6.1] a throttled key adds one job for its window, also after it finished, or the driver refuses windows`, async () => {
+    test(`[${n}.6.1] a throttled key adds one job for its window, also after it finished, or the driver refuses windows`, async () => {
       const queueName = name('send-digest');
       if (!queue.hasKeyWindows) {
-        await expect(
+        await assert.rejects(
           queue.add(queueName, { data: 1, key: 'user-1', throttleMs: 10_000 }),
-        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-key-windows' }));
+          testMatch.error({ code: 'leyyo.queue.no-key-windows' }),
+        );
         return;
       }
       // A window counted in clock slots may start any moment; begin early in one.
@@ -350,27 +356,29 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await until(() => runs.length === 1, waitMs);
       await settled(queueName, first, 'completed');
       const again = await queue.add(queueName, { data: 2, key: 'user-1', throttleMs: 10_000 });
-      expect(again).toBe(first);
+      assert.equal(again, first);
       await pause(500);
-      expect(runs).toEqual([1]);
+      testMatch.same(runs, [1]);
       await processor.stop();
     }, 60_000);
   });
 
   describe(`[${n}.7] groups`, () => {
-    it(`[${n}.7.1] a worker runs at most groupConcurrency jobs of one group, or the driver refuses groups`, async () => {
+    test(`[${n}.7.1] a worker runs at most groupConcurrency jobs of one group, or the driver refuses groups`, async () => {
       const queueName = name('sync-tenant');
       if (!queue.hasGroups) {
-        await expect(queue.add(queueName, { data: 'a', group: 'a' })).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-groups' }),
+        await assert.rejects(
+          queue.add(queueName, { data: 'a', group: 'a' }),
+          testMatch.error({ code: 'leyyo.queue.no-groups' }),
         );
-        await expect(
+        await assert.rejects(
           queue.process({
             queue: queueName,
             groupConcurrency: 1,
             handler: () => Promise.resolve(),
           }),
-        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-groups' }));
+          testMatch.error({ code: 'leyyo.queue.no-groups' }),
+        );
         return;
       }
       const active = new Map<string, number>();
@@ -396,19 +404,20 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         { data: 'b', group: 'b' },
       ]);
       await until(() => done === 4, waitMs * 2);
-      expect(most.get('a')).toBe(1);
+      assert.equal(most.get('a'), 1);
       await processor.stop();
     }, 60_000);
   });
 
   describe(`[${n}.8] rate limits`, () => {
-    it(`[${n}.8.1] a worker starts at most max jobs in durationMs, or the driver refuses rate limits`, async () => {
+    test(`[${n}.8.1] a worker starts at most max jobs in durationMs, or the driver refuses rate limits`, async () => {
       const queueName = name('call-api');
       const rateLimit = { max: 2, durationMs: 1000 };
       if (!queue.hasRateLimit) {
-        await expect(
+        await assert.rejects(
           queue.process({ queue: queueName, rateLimit, handler: () => Promise.resolve() }),
-        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-rate-limit' }));
+          testMatch.error({ code: 'leyyo.queue.no-rate-limit' }),
+        );
         return;
       }
       const startedAt: number[] = [];
@@ -423,17 +432,18 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       await until(() => startedAt.length === 4, waitMs);
-      expect((startedAt[2] ?? 0) - (startedAt[0] ?? 0)).toBeGreaterThanOrEqual(900);
+      assert.ok((startedAt[2] ?? 0) - (startedAt[0] ?? 0) >= 900);
       await processor.stop();
     }, 60_000);
   });
 
   describe(`[${n}.9] failed jobs`, () => {
-    it(`[${n}.9.1] failed jobs are listed, tried again and removed, or the driver refuses them`, async () => {
+    test(`[${n}.9.1] failed jobs are listed, tried again and removed, or the driver refuses them`, async () => {
       const queueName = name('render-pdf');
       if (!queue.hasFailedJobs) {
-        await expect(queue.listFailed(queueName)).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-failed-jobs' }),
+        await assert.rejects(
+          queue.listFailed(queueName),
+          testMatch.error({ code: 'leyyo.queue.no-failed-jobs' }),
         );
         return;
       }
@@ -452,23 +462,26 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       ]);
       await until(async () => (await queue.listFailed(queueName)).pagination.total === 2, waitMs);
       const page = await queue.listFailed(queueName, { limit: 1, offset: 0 });
-      expect(page.pagination).toEqual({ limit: 1, offset: 0, total: 2 });
-      expect(page.items).toHaveLength(1);
+      testMatch.same(page.pagination, { limit: 1, offset: 0, total: 2 });
+      assert.equal(page.items.length, 1);
       const all = await queue.listFailed(queueName, { limit: 500, offset: -3 });
-      expect(all.pagination).toEqual({ limit: 100, offset: 0, total: 2 });
-      expect(all.items.map((i) => i.id).sort()).toEqual([first, second].sort());
-      expect(all.items.every((i) => i.queue === queueName && i.attempts === 1)).toBe(true);
+      testMatch.same(all.pagination, { limit: 100, offset: 0, total: 2 });
+      testMatch.same(all.items.map((i) => i.id).sort(), [first, second].sort());
+      assert.equal(
+        all.items.every((i) => i.queue === queueName && i.attempts === 1),
+        true,
+      );
       isFailing = false;
       await queue.retryFailed(queueName, [first, 'no-such-job']);
       await until(() => runs.filter((r) => r === 1).length === 2, waitMs);
       await settled(queueName, first, 'completed');
       await queue.removeFailed(queueName, [second]);
       await until(async () => (await queue.listFailed(queueName)).pagination.total === 0, waitMs);
-      expect(runs.filter((r) => r === 2)).toHaveLength(1);
+      assert.equal(runs.filter((r) => r === 2).length, 1);
       await processor.stop();
     }, 60_000);
 
-    it(`[${n}.9.2] a failed job keeps only the name of its error, also after a try again`, async () => {
+    test(`[${n}.9.2] a failed job keeps only the name of its error, also after a try again`, async () => {
       const queueName = name('render-invoice');
       if (!queue.hasFailedJobs) {
         return;
@@ -484,16 +497,17 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       const id = await queue.add(queueName, { data: 1, retries: 1, retryDelayMs: 0 });
       await until(async () => (await queue.listFailed(queueName)).pagination.total === 1, waitMs);
       const { items } = await queue.listFailed(queueName);
-      expect(tries).toBe(2);
-      expect(items.map((i) => ({ id: i.id, attempts: i.attempts, reason: i.reason }))).toEqual([
-        { id, attempts: 2, reason: 'Error' },
-      ]);
+      assert.equal(tries, 2);
+      testMatch.same(
+        items.map((i) => ({ id: i.id, attempts: i.attempts, reason: i.reason })),
+        [{ id, attempts: 2, reason: 'Error' }],
+      );
       await processor.stop();
     }, 60_000);
   });
 
   describe(`[${n}.10] flows`, () => {
-    it(`[${n}.10.1] a job of a flow runs after the jobs it depends on, or the driver refuses flows`, async () => {
+    test(`[${n}.10.1] a job of a flow runs after the jobs it depends on, or the driver refuses flows`, async () => {
       const queueName = name('build-bundle');
       const report = { queue: queueName, ref: 'report', data: 'report', dependsOn: ['a', 'b'] };
       const parts = [
@@ -501,18 +515,20 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         { queue: queueName, ref: 'b', data: 'b' },
       ];
       if (!queue.hasFlows) {
-        await expect(queue.addFlow([report, ...parts])).rejects.toThrow(
-          expect.objectContaining({ code: 'leyyo.queue.no-flows' }),
+        await assert.rejects(
+          queue.addFlow([report, ...parts]),
+          testMatch.error({ code: 'leyyo.queue.no-flows' }),
         );
         return;
       }
-      await expect(
+      await assert.rejects(
         queue.addFlow([
           report,
           ...parts,
           { queue: queueName, ref: 'c', data: 'c', dependsOn: ['a'] },
         ]),
-      ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.invalid-flow' }));
+        testMatch.error({ code: 'leyyo.queue.invalid-flow' }),
+      );
       const order: string[] = [];
       const processor = await queue.process<string>({
         queue: queueName,
@@ -523,21 +539,22 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const ids = await queue.addFlow([report, ...parts]);
-      expect(Object.keys(ids).sort()).toEqual(['a', 'b', 'report']);
+      testMatch.same(Object.keys(ids).sort(), ['a', 'b', 'report']);
       await until(() => order.length === 3, waitMs * 2);
-      expect(order[2]).toBe('report');
+      assert.equal(order[2], 'report');
       await settled(queueName, ids['report'] ?? '', 'completed');
       await processor.stop();
     }, 60_000);
   });
 
   describe(`[${n}.11] debounce`, () => {
-    it(`[${n}.11.1] adds of a debounced key run once, after the last add, with its data, or the driver refuses debounce`, async () => {
+    test(`[${n}.11.1] adds of a debounced key run once, after the last add, with its data, or the driver refuses debounce`, async () => {
       const queueName = name('reindex-product');
       if (!queue.hasDebounce) {
-        await expect(
+        await assert.rejects(
           queue.add(queueName, { data: 1, key: 'product-1', debounceMs: 1000 }),
-        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.queue.no-debounce' }));
+          testMatch.error({ code: 'leyyo.queue.no-debounce' }),
+        );
         return;
       }
       const runs: { readonly id: string; readonly data: number; readonly at: number }[] = [];
@@ -555,18 +572,21 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       }
       const lastAt = Date.now() - 400;
       if (queue.hasJobState) {
-        expect((await queue.getJob(queueName, ids[2] ?? ''))?.state).toBe('delayed');
+        assert.equal((await queue.getJob(queueName, ids[2] ?? ''))?.state, 'delayed');
       }
       await until(() => runs.length === 1, waitMs);
       await pause(2500);
-      expect(runs.map((r) => r.data)).toEqual([3]);
-      expect(runs[0]?.id).toBe(ids[2]);
-      expect((runs[0]?.at ?? 0) - lastAt).toBeGreaterThanOrEqual(1400);
+      testMatch.same(
+        runs.map((r) => r.data),
+        [3],
+      );
+      assert.equal(runs[0]?.id, ids[2]);
+      assert.ok((runs[0]?.at ?? 0) - lastAt >= 1400);
       await settled(queueName, ids[2] ?? '', 'completed');
       await processor.stop();
     }, 60_000);
 
-    it(`[${n}.11.2] an add while the debounced job runs starts a new job`, async () => {
+    test(`[${n}.11.2] an add while the debounced job runs starts a new job`, async () => {
       const queueName = name('rebuild-index');
       if (!queue.hasDebounce) {
         return;
@@ -588,28 +608,28 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       const first = await queue.add(queueName, { data: 1, key: 'index-1', debounceMs: 500 });
       await until(() => runs.length === 1, waitMs);
       const during = await queue.add(queueName, { data: 2, key: 'index-1', debounceMs: 500 });
-      expect(during).not.toBe(first);
+      assert.notEqual(during, first);
       release();
       await until(() => runs.length === 2, waitMs);
       await pause(1500);
-      expect(runs).toEqual([
+      testMatch.same(runs, [
         { id: first, data: 1 },
         { id: during, data: 2 },
       ]);
       await processor.stop();
     }, 60_000);
 
-    it(`[${n}.11.3] a debounce needs a key and is no throttle`, async () => {
+    test(`[${n}.11.3] a debounce needs a key and is no throttle`, async () => {
       const queueName = name('reindex-product');
       const code = (others: string): string =>
         queue.hasDebounce ? others : 'leyyo.queue.no-debounce';
-      await expect(queue.add(queueName, { data: 1, debounceMs: 1000 })).rejects.toThrow(
-        expect.objectContaining({ code: code('leyyo.queue.debounce-without-key') }),
+      await assert.rejects(
+        queue.add(queueName, { data: 1, debounceMs: 1000 }),
+        testMatch.error({ code: code('leyyo.queue.debounce-without-key') }),
       );
-      await expect(
+      await assert.rejects(
         queue.add(queueName, { data: 1, key: 'product-2', debounceMs: 1000, throttleMs: 1000 }),
-      ).rejects.toThrow(
-        expect.objectContaining({ code: code('leyyo.queue.debounce-with-throttle') }),
+        testMatch.error({ code: code('leyyo.queue.debounce-with-throttle') }),
       );
     });
   });

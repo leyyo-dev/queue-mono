@@ -123,6 +123,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
+- `describe`/`test` are imported from `vitest` (never `it`); assertions use `node:assert`
+  (`import { strict as assert } from 'node:assert'`), and `testMatch` of `@leyyo/core/testing`
+  where it has no form (`same`, `like`, `error`, `anyOf`, `text`, `someOf`). Never Vitest's
+  `expect`; ESLint asks for `test` and for an assertion in every test.
 - Every driver runs the shared suite of `@leyyo/queue/testing` (`queueSuite`) against a real
   server when its own keys are set (`dsr.7.1`): `QUEUE_BULLMQ_URL` (`my-redis`),
   `QUEUE_BULLMQ_CLUSTER_URL` (`my-redis-cluster`, through a `CacheIoredis` set up with `.cluster()`),

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-aws",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "The AWS drivers of the Leyyo job queue: jobs in Amazon SQS",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
     "@leyyo/queue": "^0.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.221",
+    "@leyyo/core": "^4.1.223",
     "@leyyo/queue": "*",
     "@leyyo/test": "^0.1.10"
   },

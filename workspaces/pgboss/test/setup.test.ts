@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DeveloperError } from '@leyyo/core';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   QueueAuthenticationError,
   queues,
@@ -23,23 +23,21 @@ afterEach(() => {
 });
 
 describe('[3.1] setup without a server', () => {
-  it('[3.1.1] nothing works before connecting', () => {
+  test('[3.1.1] nothing works before connecting', () => {
     const boss = QueuePgboss.create('early').configure(NOWHERE).attach();
-    expect(boss.isConnected).toBe(false);
-    expect(boss.hasProgress).toBe(false);
-    expect(() => boss.native).toThrow(
-      expect.objectContaining({ code: 'leyyo.queue.not-open' }) as DeveloperError,
-    );
-    expect(stereotypes.of(boss)?.sub).toBe('pgboss');
+    assert.equal(boss.isConnected, false);
+    assert.equal(boss.hasProgress, false);
+    assert.throws(() => boss.native, testMatch.error({ code: 'leyyo.queue.not-open' }));
+    assert.equal(stereotypes.of(boss)?.sub, 'pgboss');
   });
 
-  it('[3.1.2] connecting without the keys of the config fails on the config', async () => {
+  test('[3.1.2] connecting without the keys of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const boss = QueuePgboss.create('none').configure(QUEUE_PGBOSS_CONFIG).attach();
-    await expect(boss.connect()).rejects.toBeInstanceOf(ConfigLoadError);
+    await assert.rejects(boss.connect(), ConfigLoadError);
   });
 
-  it('[3.1.3] the config falls back to SQL_POSTGRES_*, except the secret password', () => {
+  test('[3.1.3] the config falls back to SQL_POSTGRES_*, except the secret password', () => {
     vi.stubEnv('SQL_POSTGRES_HOST', 'db');
     vi.stubEnv('SQL_POSTGRES_DATABASE', 'app');
     vi.stubEnv('SQL_POSTGRES_USER', 'app');
@@ -59,24 +57,24 @@ describe('[3.1] setup without a server', () => {
     const boss = QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach();
     config.load({ sources: [envSource()] });
     const options = boss.$leyyo.options();
-    expect(options).toMatchObject({ host: 'db', database: 'jobs', user: 'app', schema: 'jobs' });
-    expect(options.password).toBeUndefined();
+    testMatch.like(options, { host: 'db', database: 'jobs', user: 'app', schema: 'jobs' });
+    assert.equal(options.password, undefined);
   });
 
-  it('[3.1.4] refused credentials or grants and timed-out statements do not mark the connection down', () => {
+  test('[3.1.4] refused credentials or grants and timed-out statements do not mark the connection down', () => {
     const boss = QueuePgboss.create('errors').configure(NOWHERE).attach();
     const map = (code: string): unknown =>
       (boss as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(
         Object.assign(new Error(code), { code }),
         'add',
       );
-    expect(map('28P01')).toBeInstanceOf(QueueAuthenticationError);
-    expect(map('42501')).toBeInstanceOf(QueueAuthenticationError);
-    expect(map('57014')).toBeInstanceOf(QueueTimeoutError);
-    expect(map('08006')).toBeInstanceOf(QueueUnavailableError);
+    assert.ok(map('28P01') instanceof QueueAuthenticationError);
+    assert.ok(map('42501') instanceof QueueAuthenticationError);
+    assert.ok(map('57014') instanceof QueueTimeoutError);
+    assert.ok(map('08006') instanceof QueueUnavailableError);
   });
 
-  it('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+  test('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
     const sealed = registry.get(Sealed);
     const fields: (keyof QueuePgbossConfig)[] = [
       'schema',
@@ -89,15 +87,15 @@ describe('[3.1] setup without a server', () => {
       'jobTimeoutMs',
       'heartbeatSeconds',
     ];
-    expect(fields.filter((f) => registry.has(QueuePgbossConfig, sealed, f))).toEqual([
-      'schema',
-      'isBaggageTrusted',
-    ]);
+    testMatch.same(
+      fields.filter((f) => registry.has(QueuePgbossConfig, sealed, f)),
+      ['schema', 'isBaggageTrusted'],
+    );
   });
 });
 
 describe('[3.2] sharing (dsr.5.5)', () => {
-  it('[3.2.1] an attached PostgreSQL connection with the same parameters is shared', async () => {
+  test('[3.2.1] an attached PostgreSQL connection with the same parameters is shared', async () => {
     const root = SqlPostgres.create('jobs').configure(NOWHERE).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const boss = QueuePgboss.create()
@@ -105,20 +103,20 @@ describe('[3.2] sharing (dsr.5.5)', () => {
       .attach();
     // Shared: the queue opens the root (its host may start later) and no pool of its own; pg-boss
     // then fails on the root, which the stub left closed.
-    await expect(boss.connect()).rejects.toMatchObject({ code: 'leyyo.sql.not-open' });
-    expect(opened).toHaveBeenCalledOnce();
+    await assert.rejects(boss.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
+    assert.equal(opened.mock.calls.length, 1);
   });
 
-  it('[3.2.2] several matching connections stop the start', async () => {
+  test('[3.2.2] several matching connections stop the start', async () => {
     SqlPostgres.create('one').configure(NOWHERE).attach();
     SqlPostgres.create('two').configure(NOWHERE).attach();
     const boss = QueuePgboss.create().configure(NOWHERE).attach();
-    await expect(boss.connect()).rejects.toMatchObject({ code: 'leyyo.queue.ambiguous-share' });
+    await assert.rejects(boss.connect(), testMatch.error({ code: 'leyyo.queue.ambiguous-share' }));
   });
 });
 
 describe('[3.3] expiry', () => {
-  it('[3.3.1] a running job expires a minute after its timeout and its grace', () => {
+  test('[3.3.1] a running job expires a minute after its timeout and its grace', () => {
     const limitsOf = (options: object): object => {
       const boss = QueuePgboss.create(`expiry${String(Math.random()).slice(2, 8)}`)
         .configure({ ...NOWHERE, ...options })
@@ -126,8 +124,8 @@ describe('[3.3] expiry', () => {
       return (boss as unknown as { _limits(): object })._limits();
     };
     // 15 minutes, 90 s of grace (10 %), and the minute.
-    expect(limitsOf({})).toEqual({ expireInSeconds: 900 + 90 + 60 });
-    expect(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 })).toEqual({
+    testMatch.same(limitsOf({}), { expireInSeconds: 900 + 90 + 60 });
+    testMatch.same(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 }), {
       expireInSeconds: 120 + 30 + 60,
     });
   });

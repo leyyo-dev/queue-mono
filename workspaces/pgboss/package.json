@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-pgboss",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "The pg-boss driver of the Leyyo job queue: jobs in PostgreSQL, on a database of @leyyo/sql-postgres",
   "keywords": [
     "leyyo",
@@ -61,7 +61,7 @@
     "@leyyo/sql-postgres": "^4.1.33"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.221",
+    "@leyyo/core": "^4.1.223",
     "@leyyo/queue": "*",
     "@leyyo/sql": "^4.1.33",
     "@leyyo/sql-postgres": "^4.1.33",

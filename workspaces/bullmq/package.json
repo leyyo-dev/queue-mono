@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-bullmq",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "The BullMQ driver of the Leyyo job queue: jobs in Redis, on the ioredis of @leyyo/cache-ioredis",
   "keywords": [
     "leyyo",
@@ -61,7 +61,7 @@
     "@leyyo/cache-ioredis": "^4.1.42"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.221",
+    "@leyyo/core": "^4.1.223",
     "@leyyo/queue": "*",
     "@leyyo/cache": "^4.1.42",
     "@leyyo/cache-ioredis": "^4.1.42",

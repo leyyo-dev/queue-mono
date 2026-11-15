@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   messagingCommandTool,
   messagingHookTool,
@@ -7,7 +8,7 @@ import {
   systemInfo,
   type MessagingPolicy,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues, type QueueHook, type SourceClosed, type SourceOpened } from '@leyyo/queue';
 import { QueueSetup } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
@@ -34,7 +35,7 @@ afterEach(() => {
 });
 
 describe('[10.1] hooks', () => {
-  it('[10.1.1] a hook object and a transport get opened and closed', async () => {
+  test('[10.1.1] a hook object and a transport get opened and closed', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
     const transport = testTool.transport();
@@ -44,8 +45,8 @@ describe('[10.1] hooks', () => {
     await item.connect();
     await item.connect();
     await testTool.settle();
-    expect(opened).toHaveLength(1);
-    expect(opened[0]).toMatchObject({
+    assert.equal(opened.length, 1);
+    testMatch.like(opened[0], {
       area: 'queue',
       tech: 'memory',
       name: 'reports',
@@ -53,20 +54,23 @@ describe('[10.1] hooks', () => {
       omitted: [],
       hasNative: false,
     });
-    expect(opened[0]?.driver).toMatch(/QueueMemory$/);
-    expect(opened[0]?.sharedWith).toBeUndefined();
-    expect(Date.parse(opened[0]?.openedAt ?? '')).not.toBeNaN();
+    assert.match(opened[0]?.driver ?? '', /QueueMemory$/);
+    assert.equal(opened[0]?.sharedWith, undefined);
+    assert.ok(!Number.isNaN(Date.parse(opened[0]?.openedAt ?? '')));
     await item.close();
     await item.close();
     await testTool.settle();
-    expect(closed).toHaveLength(1);
-    expect(closed[0]).toMatchObject({ area: 'queue', tech: 'memory', name: 'reports' });
-    expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
-    expect(transport.sent.map((i) => i.channel)).toEqual(['queue.opened', 'queue.closed']);
-    expect(transport.sent[0]?.data).toEqual(opened[0]);
+    assert.equal(closed.length, 1);
+    testMatch.like(closed[0], { area: 'queue', tech: 'memory', name: 'reports' });
+    assert.ok((closed[0]?.openMs ?? NaN) >= 0);
+    testMatch.same(
+      transport.sent.map((i) => i.channel),
+      ['queue.opened', 'queue.closed'],
+    );
+    testMatch.same(transport.sent[0]?.data, opened[0]);
   });
 
-  it('[10.1.2] without a hook nothing is built', async () => {
+  test('[10.1.2] without a hook nothing is built', async () => {
     const item = QueueMemory.create().configure({}).attach();
     let read = 0;
     // Only building an event reads the driver's class.
@@ -79,20 +83,20 @@ describe('[10.1] hooks', () => {
     await item.connect();
     await item.close();
     await testTool.settle();
-    expect(read).toBe(0);
+    assert.equal(read, 0);
   });
 
-  it('[10.1.4] a driver that shares a connection names it in opened', async () => {
+  test('[10.1.4] a driver that shares a connection names it in opened', async () => {
     const opened: SourceOpened[] = [];
     queues.hook({ opened: (e) => void opened.push(e) });
     const queue = SharingQueue.create().configure({}).attach();
     await queue.connect();
     await testTool.settle();
-    expect(opened[0]?.sharedWith).toEqual({ area: 'cache', name: 'jobs' });
+    testMatch.same(opened[0]?.sharedWith, { area: 'cache', name: 'jobs' });
     await queue.close();
   });
 
-  it('[10.1.10] the own hooks of a driver that shares a connection get its name', async () => {
+  test('[10.1.10] the own hooks of a driver that shares a connection get its name', async () => {
     const opened: SourceOpened[] = [];
     const queue = SharingQueue.create('jobs')
       .configure({})
@@ -100,13 +104,16 @@ describe('[10.1] hooks', () => {
       .attach();
     await queue.connect();
     await testTool.settle();
-    expect(opened.map((e) => e.sharedWith)).toEqual([{ area: 'cache', name: 'jobs' }]);
+    testMatch.same(
+      opened.map((e) => e.sharedWith),
+      [{ area: 'cache', name: 'jobs' }],
+    );
     await queue.close();
   });
 });
 
 describe('[10.2] endpoints', () => {
-  it('[10.2.1] a worker is declared when it starts and observed at its first job; a producer at its first add', async () => {
+  test('[10.2.1] a worker is declared when it starts and observed at its first job; a producer at its first add', async () => {
     messagingHookTool.$testReset();
     const declared: object[] = [];
     const observed: object[] = [];
@@ -133,8 +140,8 @@ describe('[10.2] endpoints', () => {
     await item.add('emails.send-welcome', { data: { id: 2 } });
     await done;
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({
+    testMatch.like(declared, [
+      {
         area: 'queue',
         tech: 'memory',
         source: 'endpoints',
@@ -142,16 +149,17 @@ describe('[10.2] endpoints', () => {
         target: 'emails.send-welcome',
         reason: 'welcomes every new user',
         kind: 'declared',
-      }),
+      },
     ]);
-    expect(observed.map((e) => (e as { role: string }).role).sort()).toEqual(['reader', 'writer']);
-    expect(observed).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+    testMatch.same(observed.map((e) => (e as { role: string }).role).sort(), ['reader', 'writer']);
+    testMatch.like(
+      observed,
+      testMatch.someOf([
+        {
           role: 'writer',
           target: 'emails.send-welcome',
           kind: 'observed',
-        }),
+        },
       ]),
     );
     await processor.stop();
@@ -159,7 +167,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  it('[10.2.2] a queue given by its policy: workers and declared producers outside it are refused, the endpoints carry it', async () => {
+  test('[10.2.2] a queue given by its policy: workers and declared producers outside it are refused, the endpoints carry it', async () => {
     messagingHookTool.$testReset();
     const declared: object[] = [];
     queues.hook({ endpointDeclared: (e) => void declared.push(e) });
@@ -176,26 +184,28 @@ describe('[10.2] endpoints', () => {
     };
     const item = QueueMemory.create('policies').configure({}).attach();
     await item.connect();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         item.process({ queue: closed, handler: () => Promise.resolve() }),
       ),
-    ).toBe('leyyo.core.messaging.not-allowed');
-    expect(
+      'leyyo.core.messaging.not-allowed',
+    );
+    assert.equal(
       await testTool.rejectionCodeOf(() => {
         item.declare(closed);
         return Promise.resolve();
       }),
-    ).toBe('leyyo.core.messaging.not-allowed');
+      'leyyo.core.messaging.not-allowed',
+    );
     item.declare(mine);
     const processor = await item.process({ queue: mine, handler: () => Promise.resolve() });
-    expect(processor.queue).toBe('reports.build-daily');
+    assert.equal(processor.queue, 'reports.build-daily');
     const id = await item.add(closed, { data: { id: 1 } });
-    expect((await item.getJob(closed, id))?.queue).toBe('emails.send-welcome');
+    assert.equal((await item.getJob(closed, id))?.queue, 'emails.send-welcome');
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({ role: 'writer', target: 'reports.build-daily', policy: mine }),
-      expect.objectContaining({ role: 'reader', target: 'reports.build-daily', policy: mine }),
+    testMatch.like(declared, [
+      { role: 'writer', target: 'reports.build-daily', policy: mine },
+      { role: 'reader', target: 'reports.build-daily', policy: mine },
     ]);
     await processor.stop();
     await item.close();
@@ -203,7 +213,7 @@ describe('[10.2] endpoints', () => {
     messagingPolicyTool.$testReset();
   });
 
-  it('[10.2.4] a command of the hub pauses a worker and a resume starts it again', async () => {
+  test('[10.2.4] a command of the hub pauses a worker and a resume starts it again', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const changes: string[] = [];
@@ -230,15 +240,15 @@ describe('[10.2] endpoints', () => {
     await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
     await item.add('emails.send-welcome', { data: { id: 1 } });
     await testTool.settle();
-    expect(got).toEqual([]);
+    testMatch.same(got, []);
     await item.$leyyo.resumeReaders({ source: 'another-queue' });
     await testTool.settle();
-    expect(got).toEqual([]);
+    testMatch.same(got, []);
     await item.$leyyo.resumeReaders({ source: 'pausing', by: 'ops' });
     await done;
-    expect(got).toEqual([1]);
+    testMatch.same(got, [1]);
     await testTool.settle();
-    expect(changes).toEqual([
+    testMatch.same(changes, [
       'paused emails.send-welcome smtp is down',
       'resumed emails.send-welcome ops',
     ]);
@@ -247,7 +257,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  it('[10.2.5] a resume whose worker cannot start keeps it paused, and a later resume starts it', async () => {
+  test('[10.2.5] a resume whose worker cannot start keeps it paused, and a later resume starts it', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const item = QueueMemory.create('failing-resume').configure({}).attach();
@@ -265,11 +275,16 @@ describe('[10.2] endpoints', () => {
     const inner = item as unknown as { work: (options: unknown) => Promise<unknown> };
     const work = inner.work.bind(item);
     inner.work = () => Promise.reject(new Error('down'));
-    await expect(item.$leyyo.resumeReaders({ target: 'emails.send-welcome' })).rejects.toThrow();
+    await assert.rejects(item.$leyyo.resumeReaders({ target: 'emails.send-welcome' }));
     inner.work = work;
     await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
     await item.add('emails.send-welcome', { data: { id: 1 } });
-    await expect.poll(() => got, { timeout: 2000 }).toEqual([1]);
+    await vi.waitFor(
+      () => {
+        testMatch.same(got, [1]);
+      },
+      { timeout: 2000 },
+    );
     await processor.stop();
     await item.close();
     messagingHookTool.$testReset();

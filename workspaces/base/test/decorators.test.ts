@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   asl,
   DeveloperError,
@@ -10,7 +11,7 @@ import {
   ValidationError,
   type HandlerContext,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   Dispatcher,
   Enqueue,
@@ -91,7 +92,7 @@ afterEach(async () => {
 });
 
 describe('[7.1] worker', () => {
-  it('[7.1.1] runs a job with its input, job and correlation id', async () => {
+  test('[7.1.1] runs a job with its input, job and correlation id', async () => {
     const queue = await open();
     await workers.mount({ workers: [WelcomeMailWorker] });
     const id = await asl.run(
@@ -100,16 +101,19 @@ describe('[7.1] worker', () => {
       { correlationId: 'c-1' },
     );
     await testTool.settle(20);
-    expect(got).toHaveLength(1);
-    expect(got[0]?.data).toBeInstanceOf(SendWelcome);
-    expect(got[0]?.job).toMatchObject({ id, queue: 'emails.send-welcome', attempt: 1 });
-    expect(got[0]?.correlationId).toBe('c-1');
-    expect(got[0]?.system).toBe('memory');
-    expect(workers.list().map((p) => p.queue)).toEqual(['emails.send-welcome']);
-    expect(stereotypes.of(WelcomeMailWorker)?.kind).toBe('worker');
+    assert.equal(got.length, 1);
+    assert.ok(got[0]?.data instanceof SendWelcome);
+    testMatch.like(got[0].job, { id, queue: 'emails.send-welcome', attempt: 1 });
+    assert.equal(got[0].correlationId, 'c-1');
+    assert.equal(got[0].system, 'memory');
+    testMatch.same(
+      workers.list().map((p) => p.queue),
+      ['emails.send-welcome'],
+    );
+    assert.equal(stereotypes.of(WelcomeMailWorker)?.kind, 'worker');
   });
 
-  it('[7.1.2] data that breaks the input fails the job at once', async () => {
+  test('[7.1.2] data that breaks the input fails the job at once', async () => {
     const queue = await open();
     await workers.mount({ workers: [WelcomeMailWorker] });
     const id = await queue.add('emails.send-welcome', {
@@ -117,63 +121,68 @@ describe('[7.1] worker', () => {
       retries: 3,
     });
     await testTool.settle(20);
-    expect(got).toHaveLength(0);
-    expect(await queue.getJob('emails.send-welcome', id)).toMatchObject({
+    assert.equal(got.length, 0);
+    testMatch.like(await queue.getJob('emails.send-welcome', id), {
       state: 'failed',
       attempts: 1,
     });
   });
 
-  it('[7.1.3] a worker takes the connection of its options', async () => {
+  test('[7.1.3] a worker takes the connection of its options', async () => {
     await open();
-    await expect(workers.mount({ workers: [ElsewhereWorker] })).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.queue.not-found' }),
+    await assert.rejects(
+      workers.mount({ workers: [ElsewhereWorker] }),
+      testMatch.error({ code: 'leyyo.queue.not-found' }),
     );
   });
 
-  it('[7.1.4] a queue has one worker method per process', async () => {
+  test('[7.1.4] a queue has one worker method per process', async () => {
     await open();
     const error = await workers
       .mount({ workers: [WelcomeMailWorker, SecondMailWorker] })
       .catch((e: unknown) => e);
-    expect((error as DeveloperError).code).toBe('leyyo.queue.duplicate-queue');
-    expect(workers.list()).toEqual([]);
+    assert.equal((error as DeveloperError).code, 'leyyo.queue.duplicate-queue');
+    testMatch.same(workers.list(), []);
   });
 });
 
 describe('[7.2] dispatcher', () => {
-  it('[7.2.1] adds the checked data as a job with its version and options', async () => {
+  test('[7.2.1] adds the checked data as a job with its version and options', async () => {
     const queue = await open();
     const id = await new MailDispatcher().sendWelcome(
       { to: 'a@b.c', templateId: 1 },
       { delayMs: 5_000 },
     );
     const job = queue.native.get(id);
-    expect(job?.queue).toBe('emails.send-welcome');
-    expect(job?.state).toBe('delayed');
-    expect(job?.wire.headers['data-version']).toBe('2');
-    expect(JSON.parse(job?.wire.value ?? '')).toEqual({ to: 'a@b.c', templateId: 1 });
-    expect(stereotypes.of(MailDispatcher)?.kind).toBe('dispatcher');
+    assert.equal(job?.queue, 'emails.send-welcome');
+    assert.equal(job.state, 'delayed');
+    assert.equal(job.wire.headers['data-version'], '2');
+    testMatch.same(JSON.parse(job.wire.value), { to: 'a@b.c', templateId: 1 });
+    assert.equal(stereotypes.of(MailDispatcher)?.kind, 'dispatcher');
     await queue.close();
   });
 
-  it('[7.2.2] data that breaks the input is not added', async () => {
+  test('[7.2.2] data that breaks the input is not added', async () => {
     const queue = await open();
-    await expect(
+    await assert.rejects(
       new MailDispatcher().sendWelcome({
         to: 'a@b.c',
         templateId: 'many',
       } as unknown as SendWelcome),
-    ).rejects.toThrow(ValidationError);
-    expect(queue.native.size).toBe(0);
+      ValidationError,
+    );
+    assert.equal(queue.native.size, 0);
   });
 
-  it('[7.2.3] an @Enqueue method outside a dispatcher is a developer error', () => {
-    expect(() => enqueued({})).toThrow(DeveloperError);
-    expect(() => {
-      @Dispatcher()
-      class EmptyDispatcher {}
-      return new EmptyDispatcher();
-    }).toThrow(expect.objectContaining({ code: 'leyyo.queue.no-enqueue' }));
+  test('[7.2.3] an @Enqueue method outside a dispatcher is a developer error', () => {
+    assert.throws(() => enqueued({}), DeveloperError);
+    assert.throws(
+      () => {
+        @Dispatcher()
+        class EmptyDispatcher {}
+        return new EmptyDispatcher();
+      },
+      testMatch.error({ code: 'leyyo.queue.no-enqueue' }),
+    );
   });
 });

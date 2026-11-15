@@ -1,5 +1,6 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { afterAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
 import { queues } from '@leyyo/queue';
@@ -39,13 +40,13 @@ function tagged(n: number, url: string, isCluster: boolean): void {
     await root?.close();
   });
 
-  it(`[4.${String(n)}.1] the keys carry the tagged name, the job the plain one`, async () => {
+  test(`[4.${String(n)}.1] the keys carry the tagged name, the job the plain one`, async () => {
     if (isCluster) {
       root = CacheIoredis.create(`${prefix}-cache`).configure({ url }).cluster().attach();
     }
     bull = QueueBullmq.create(prefix).configure({ url, keyPrefix: prefix }).attach();
     await bull.connect();
-    expect(bull.native instanceof Redis).toBe(!isCluster);
+    assert.equal(bull.native instanceof Redis, !isCluster);
     const got: { queue: string; id: string }[] = [];
     const processor = await bull.process<number>({
       queue: queueName,
@@ -61,15 +62,15 @@ function tagged(n: number, url: string, isCluster: boolean): void {
       state = (await bull.getJob(queueName, id))?.state;
       await testTool.settle(25);
     }
-    expect(got).toEqual([{ queue: queueName, id }]);
-    expect(await bull.getJob(queueName, id)).toMatchObject({ queue: queueName, id });
-    expect(processor.queue).toBe(queueName);
+    testMatch.same(got, [{ queue: queueName, id }]);
+    testMatch.like(await bull.getJob(queueName, id), { queue: queueName, id });
+    assert.equal(processor.queue, queueName);
     await processor.stop();
 
     const keys = await keysOf(bull.native, `${prefix}:*`);
-    expect(keys.length).toBeGreaterThan(0);
+    assert.ok(keys.length > 0);
     for (const key of keys) {
-      expect(key.startsWith(`${prefix}:{${queueName}}:`)).toBe(true);
+      assert.equal(key.startsWith(`${prefix}:{${queueName}}:`), true);
     }
     // On a cluster every key of the queue is in one slot; a single server has no slots.
     const native = bull.native;
@@ -77,7 +78,7 @@ function tagged(n: number, url: string, isCluster: boolean): void {
       native instanceof Redis
         ? new Set([0])
         : new Set(await Promise.all(keys.map((k) => native.cluster('KEYSLOT', k))));
-    expect(slots.size).toBe(1);
+    assert.equal(slots.size, 1);
   });
 }
 

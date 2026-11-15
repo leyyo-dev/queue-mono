@@ -1,5 +1,6 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { afterAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues } from '@leyyo/queue';
 import { QueueAws, sqs } from '@leyyo/queue-aws';
 
@@ -26,7 +27,7 @@ describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
     queues.$testReset();
   });
 
-  it('[4.1.1] a job that fails for good is moved to <name>--failed with its error and tries', async () => {
+  test('[4.1.1] a job that fails for good is moved to <name>--failed with its error and tries', async () => {
     await queue.connect();
     let runs = 0;
     const processor = await queue.process({
@@ -50,7 +51,7 @@ describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
       body = got.Messages?.[0]?.Body;
     }
     await processor.stop();
-    expect(runs).toBe(1);
-    expect(JSON.parse(body ?? '{}')).toMatchObject({ v: '{"id":7}', e: 'TypeError', a: 1 });
+    assert.equal(runs, 1);
+    testMatch.like(JSON.parse(body ?? '{}'), { v: '{"id":7}', e: 'TypeError', a: 1 });
   });
 });

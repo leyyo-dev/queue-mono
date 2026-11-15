@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { sourceHookTool } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues, type QueueSettings, type SourceOpened } from '@leyyo/queue';
 import {
   QueuePgboss,
@@ -44,7 +45,7 @@ afterEach(() => {
 });
 
 describe('[5.1] hooks', () => {
-  it('[5.1.1] the password of the config arrives as a digest, never in clear', async () => {
+  test('[5.1.1] the password of the config arrives as a digest, never in clear', async () => {
     const got: SourceOpened[] = [];
     queues.hook({ opened: (e) => void got.push(e) }, { digestKey: KEY });
     const queue = OfflinePgboss.create()
@@ -58,15 +59,15 @@ describe('[5.1] hooks', () => {
       .attach();
     await queue.connect();
     await testTool.settle();
-    expect(got[0]).toMatchObject({
+    testMatch.like(got[0], {
       area: 'queue',
       tech: 'pgboss',
       name: 'main',
       given: 'options',
       fields: { host: 'db.local', database: 'app', user: 'yelmer', schema: 'jobs' },
     });
-    expect(got[0]?.fields['password']).toEqual(sourceHookTool.digest('Fener77!!', KEY));
-    expect(JSON.stringify(got[0])).not.toContain('Fener77');
+    testMatch.same(got[0]?.fields['password'], sourceHookTool.digest('Fener77!!', KEY));
+    assert.ok(!JSON.stringify(got[0]).includes('Fener77'));
     await queue.close();
   });
 });
