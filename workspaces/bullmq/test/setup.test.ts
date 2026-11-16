@@ -1,5 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import type { EventEmitter } from 'node:events';
 import type { DeveloperError } from '@leyyo/core';
 import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -227,4 +228,133 @@ describe('[3.5] finished jobs', () => {
       queues.$testReset();
     }
   });
+});
+
+const liveUrl = testTool.envOf('QUEUE_BULLMQ')['url'];
+
+describe.skipIf(liveUrl === undefined)('[3.6] locks that cannot be renewed', () => {
+  test('[3.6.1] a job whose lock BullMQ could not renew has its handler stopped (fencing)', async () => {
+    const prefix = `f${String(process.pid)}x${String(Date.now())}`;
+    const bull = QueueBullmq.create(prefix)
+      .configure({ url: liveUrl ?? '', keyPrefix: prefix })
+      .attach();
+    await bull.connect();
+    const reasons: unknown[] = [];
+    const processor = await (
+      bull as unknown as {
+        work(options: object): Promise<{ stop(): Promise<void> }>;
+      }
+    ).work({
+      queue: 'emails.send-fenced',
+      concurrency: 1,
+      onJob: (job: { leaseLost?: AbortSignal }) =>
+        new Promise((resolve) => {
+          job.leaseLost?.addEventListener('abort', () => {
+            reasons.push(job.leaseLost?.reason as unknown);
+            resolve({ isOk: false, error: job.leaseLost?.reason as unknown, isFinal: false });
+          });
+        }),
+    });
+    const [running] = [
+      ...(
+        bull as unknown as {
+          _running: Set<{
+            worker: EventEmitter & { processFn: (job: object) => Promise<unknown> };
+          }>;
+        }
+      )._running,
+    ];
+    try {
+      const run = (running?.worker.processFn ?? (() => Promise.resolve()))({
+        id: 'j1',
+        data: { h: {}, v: '{}' },
+        attemptsMade: 0,
+        opts: { attempts: 1 },
+        updateProgress: () => Promise.resolve(),
+      }).catch((e: unknown) => e);
+      running?.worker.emit('lockRenewalFailed', ['j1']);
+      await run;
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof QueueUnavailableError);
+    } finally {
+      await processor.stop();
+      await bull.close();
+    }
+  });
+  test('[3.6.2] a job whose lock is not renewed in time has its handler stopped before the lock ends', async () => {
+    const prefix = `h${String(process.pid)}x${String(Date.now())}`;
+    const bull = QueueBullmq.create(prefix)
+      .configure({ url: liveUrl ?? '', keyPrefix: prefix, lockDurationMs: 2000 })
+      .attach();
+    await bull.connect();
+    const lostAfter: number[] = [];
+    const processor = await (
+      bull as unknown as {
+        work(options: object): Promise<{ stop(): Promise<void> }>;
+      }
+    ).work({
+      queue: 'emails.send-unrenewed',
+      concurrency: 1,
+      onJob: (job: { leaseLost?: AbortSignal }) =>
+        new Promise((resolve) => {
+          const started = Date.now();
+          job.leaseLost?.addEventListener('abort', () => {
+            lostAfter.push(Date.now() - started);
+            resolve({ isOk: false, error: job.leaseLost?.reason as unknown, isFinal: false });
+          });
+        }),
+    });
+    const [running] = [
+      ...(
+        bull as unknown as {
+          _running: Set<{ worker: { processFn: (job: object) => Promise<unknown> } }>;
+        }
+      )._running,
+    ];
+    try {
+      // Run past BullMQ, which never tracks it: as if every renewal of its lock hung.
+      await (running?.worker.processFn ?? (() => Promise.resolve()))({
+        id: 'j2',
+        data: { h: {}, v: '{}' },
+        attemptsMade: 0,
+        opts: { attempts: 1 },
+        updateProgress: () => Promise.resolve(),
+      }).catch((e: unknown) => e);
+      assert.equal(lostAfter.length, 1);
+      // Within the lock (2 s), after its worst renewal gap (1.5 s).
+      assert.ok((lostAfter[0] ?? 0) >= 1500 && (lostAfter[0] ?? 0) < 2000, String(lostAfter[0]));
+    } finally {
+      await processor.stop();
+      await bull.close();
+    }
+  });
+
+  test('[3.6.3] a job whose lock BullMQ renews runs past several lock durations untouched', async () => {
+    const prefix = `r${String(process.pid)}x${String(Date.now())}`;
+    const bull = QueueBullmq.create(prefix)
+      .configure({ url: liveUrl ?? '', keyPrefix: prefix, lockDurationMs: 2000 })
+      .attach();
+    await bull.connect();
+    const ended: boolean[] = [];
+    const processor = await bull.process({
+      queue: 'emails.send-long',
+      handler: async (job) => {
+        await testTool.settle(6000);
+        ended.push(job.signal.aborted);
+      },
+    });
+    try {
+      await bull.add('emails.send-long', { data: {} });
+      await vi.waitFor(
+        () => {
+          assert.equal(ended.length, 1);
+        },
+        { timeout: 15_000, interval: 200 },
+      );
+      testMatch.same(ended, [false]);
+    } finally {
+      await processor.stop();
+      await bull.close();
+    }
+  }, 20_000);
 });

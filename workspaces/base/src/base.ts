@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import {
   asl,
@@ -132,8 +133,20 @@ export interface QueueBaseLeyyo<O> {
 }
 
 /** A worker the hub may pause: its endpoint and how it starts again. */
+/** The jobs a worker's handler runs now: the calls they make run inside one. */
+interface QueueTurns {
+  readonly active: Set<QueueTurn>;
+}
+
+/** One job of a worker being run. */
+interface QueueTurn {
+  readonly owner: QueueTurns;
+}
+
 interface QueueReader {
   readonly endpoint: MessagingEndpointInput;
+  /** The jobs its handler runs now. */
+  readonly turns: QueueTurns;
   readonly start: () => Promise<WireProcessor>;
   processor: WireProcessor | undefined;
   isPaused: boolean;
@@ -305,7 +318,11 @@ export interface ProcessOptions<D = unknown> {
 /** A running worker. */
 export interface Processor {
   readonly queue: string;
-  /** Takes no more jobs, then waits for the ones running. */
+  /**
+   * Takes no more jobs, then waits for the ones running. Called from its own handler it does not
+   * wait (that would wait for the handler itself): the worker stops once the handler ends, and a
+   * failure of that stop is logged.
+   */
   stop(): Promise<void>;
 }
 
@@ -354,6 +371,13 @@ export interface WireReceived {
    * that context, after `messaging`.
    */
   readonly writeCallFields?: () => void;
+  /**
+   * Aborted by the driver when it lost the job's lease: its lock, visibility or claim could not be
+   * kept, so the server gives the job to another worker. The base then aborts the handler's signal
+   * with the reason (fencing), stops waiting for it like at its timeout, and fails the try; left
+   * out by a driver that cannot tell.
+   */
+  readonly leaseLost?: AbortSignal;
 }
 
 /**
@@ -464,20 +488,26 @@ const within = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
   }
 };
 
-/** Settles once `signal` is aborted; at once when it is already. */
-const untilAborted = (signal: AbortSignal): Promise<void> =>
+/**
+ * Settles once `running` settles or `signal` is aborted; at once when it is aborted already. Its
+ * listener leaves the signal when `running` ends first: the signal of a worker lives as long as the
+ * worker, and every overrun would leave one more behind (`prd.6.1`).
+ */
+const untilEndedOrAborted = (running: Promise<void>, signal: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
     if (signal.aborted) {
       resolve();
       return;
     }
-    signal.addEventListener(
-      'abort',
-      () => {
-        resolve();
-      },
-      { once: true },
-    );
+    const onAbort = (): void => {
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const ended = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    running.then(ended, ended);
   });
 
 /**
@@ -563,6 +593,10 @@ export abstract class QueueBase<
   private _queueResolved: O | undefined;
   private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
   private readonly _queueProcessors = new Set<WireProcessor>();
+  /** The jobs each running worker's handler runs now. */
+  private readonly _queueTurnsOf = new WeakMap<WireProcessor, QueueTurns>();
+  /** The job whose handler makes a call: a worker stopped from its own handler never waits for itself. */
+  private readonly _queueTurns = new AsyncLocalStorage<QueueTurn>();
   private readonly _queueReaders = new Set<QueueReader>();
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
@@ -744,17 +778,19 @@ export abstract class QueueBase<
 
   /**
    * Stops the workers, waits for their running jobs, then closes the connection. The same hooks as
-   * at `connect` are told (`closed`), without waiting for them.
+   * at `connect` are told (`closed`), without waiting for them. Called from a job's handler, it
+   * does not wait for that handler's own worker (that would wait for itself). The driver's close
+   * of the connection is given up after `callTimeoutMs`, with a warning.
    */
   async close(): Promise<void> {
     this._queueEpoch++;
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     this._queueReaders.clear();
-    await Promise.allSettled(running.map((p) => p.stop()));
-    try {
-      await this.disconnect();
-    } finally {
+    const isFromHandler = running.some((p) => this._queueIsOwnTurn(p));
+    // From a handler, its own worker's stop waits for that handler: it is not waited for.
+    await Promise.allSettled(running.map((p) => this._queueStopWire(p)));
+    const closing = this._disconnectWithin().finally(() => {
       // The connection counts as closed even when the driver failed to close it.
       const openedAt = this._queueOpenedAt;
       this._queueOpenedAt = undefined;
@@ -768,6 +804,41 @@ export abstract class QueueBase<
           own: this._queueOwnHooks,
         });
       }
+    });
+    if (isFromHandler) {
+      // A library whose stop waits for its running jobs (pg-boss) would wait for this handler: the
+      // close is begun, not waited for; the driver forgets its client at once, and a failure of the
+      // close is logged.
+      closing.catch((e: unknown) => {
+        log.warn('a queue connection closed from its own handler did not close', e, {
+          queue: this.name,
+        });
+      });
+      return;
+    }
+    await closing;
+  }
+
+  /**
+   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
+   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
+   * warning; the driver forgot its client already, so a later `connect` opens a new one. A
+   * connection whose options were never read (never opened) closes without a limit.
+   */
+  private async _disconnectWithin(): Promise<void> {
+    if (this._queueResolved === undefined) {
+      await this.disconnect();
+      return;
+    }
+    try {
+      await this.bounded('close', () => this.disconnect());
+    } catch (e) {
+      if (!(e instanceof QueueTimeoutError)) {
+        throw e;
+      }
+      log.warn('a queue connection did not close within callTimeoutMs; the close is given up', e, {
+        queue: this.name,
+      });
     }
   }
 
@@ -1223,6 +1294,7 @@ export abstract class QueueBase<
     messagingHookTool.declared(queueHooks, endpoint);
     const limits = this._queueLimitsOf(queue, options);
     const observe = messagingHookTool.observer(queueHooks, endpoint);
+    const turns: QueueTurns = { active: new Set() };
     const start = async (): Promise<WireProcessor> => {
       // Aborted when this worker stops: a timed-out try that still runs no longer holds its slot.
       const stopping = new AbortController();
@@ -1235,7 +1307,13 @@ export abstract class QueueBase<
             ...limits,
             onJob: (job) => {
               observe();
-              return this._queueHandle(queue, job, options.handler, stopping.signal);
+              const turn: QueueTurn = { owner: turns };
+              turns.active.add(turn);
+              return this._queueTurns
+                .run(turn, () => this._queueHandle(queue, job, options.handler, stopping.signal))
+                .finally(() => {
+                  turns.active.delete(turn);
+                });
             },
           }),
         // A worker that started after its call timed out must not take jobs.
@@ -1244,17 +1322,19 @@ export abstract class QueueBase<
           return late.stop();
         },
       );
-      return {
+      const wrapped: WireProcessor = {
         stop: () => {
           stopping.abort();
           return processor.stop();
         },
       };
+      this._queueTurnsOf.set(wrapped, turns);
+      return wrapped;
     };
     // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
     // queue meanwhile, so none is lost. It is known before it starts, so a pause or a close
     // meanwhile reaches it.
-    const reader: QueueReader = { endpoint, start, processor: undefined, isPaused: false };
+    const reader: QueueReader = { endpoint, turns, start, processor: undefined, isPaused: false };
     this._queueReaders.add(reader);
     const held = messagingCommandTool.pauseOf('queue', endpoint);
     if (held === undefined) {
@@ -1283,10 +1363,34 @@ export abstract class QueueBase<
         const processor = reader.processor;
         reader.processor = undefined;
         if (processor !== undefined && this._queueProcessors.delete(processor)) {
-          await processor.stop();
+          await this._queueStopWire(processor);
         }
       },
     };
+  }
+
+  /**
+   * Stops a worker of the driver. Called from one of its own handlers, the driver's stop waits for
+   * that handler to end, so it is begun and not waited for: it ends after the handler, and a
+   * failure of it is logged.
+   */
+  private async _queueStopWire(processor: WireProcessor): Promise<void> {
+    if (!this._queueIsOwnTurn(processor)) {
+      await processor.stop();
+      return;
+    }
+    processor.stop().catch((e: unknown) => {
+      log.warn('a queue worker stopped from its own handler did not stop', e, {
+        queue: this.name,
+      });
+    });
+  }
+
+  /** Whether the caller runs inside a handler of the worker, on a job not finished yet. */
+  private _queueIsOwnTurn(processor: WireProcessor): boolean {
+    const turns = this._queueTurnsOf.get(processor);
+    const turn = this._queueTurns.getStore();
+    return turns !== undefined && turn?.owner === turns && turns.active.has(turn);
   }
 
   /**
@@ -1768,8 +1872,9 @@ export abstract class QueueBase<
             graceMs,
             (running) => {
               // It holds its slot until it ends, or until the worker stops.
-              overrun = Promise.race([running, untilAborted(stopping)]);
+              overrun = untilEndedOrAborted(running, stopping);
             },
+            wire.leaseLost,
           );
         },
         correlationId === undefined ? {} : { correlationId },
@@ -1887,22 +1992,55 @@ export abstract class QueueBase<
    * Runs a try with a signal of its own. A try that runs longer than `timeoutMs` fails with
    * `HandlerTimeoutError`: its signal is aborted with it, and the failure is answered once the
    * handler ended or `graceMs` passed, so the driver keeps the job meanwhile. A handler still
-   * running then is given to `onOverrun`.
+   * running then is given to `onOverrun`. A lease the driver lost (`lease`) ends the wait the same
+   * way, with its reason: the job is another worker's now, so this try must stop (fencing).
    */
   private async _queueTimed(
     work: (signal: AbortSignal) => Promise<void>,
     timeoutMs: number,
     graceMs: number,
     onOverrun: (running: Promise<void>) => void,
+    lease?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
     // A handler that throws at once fails like one that rejects.
     const running = Promise.resolve().then(() => work(controller.signal));
-    if (!(await within(running, timeoutMs))) {
+    const state = { isSettled: false };
+    const settled = (): void => {
+      state.isSettled = true;
+    };
+    running.then(settled, settled);
+    let onLost: (() => void) | undefined;
+    const lost = new Promise<void>((resolve) => {
+      if (lease === undefined) {
+        return;
+      }
+      onLost = resolve;
+      if (lease.aborted) {
+        resolve();
+      } else {
+        lease.addEventListener('abort', onLost, { once: true });
+      }
+    });
+    let isTimedOut: boolean;
+    try {
+      isTimedOut = await within(Promise.race([running, lost]), timeoutMs);
+    } finally {
+      if (onLost !== undefined) {
+        lease?.removeEventListener('abort', onLost);
+      }
+    }
+    const isLost = lease?.aborted === true && !state.isSettled;
+    if (!isTimedOut && !isLost) {
       // Ended in time: its result, or its failure.
       return running;
     }
-    const error = new HandlerTimeoutError({ timeoutMs });
+    const reason: unknown = lease?.reason;
+    const error = isLost
+      ? reason instanceof Error
+        ? reason
+        : new QueueUnavailableError({ queue: this.name, op: 'lease' })
+      : new HandlerTimeoutError({ timeoutMs });
     controller.abort(error);
     const ended = running.then(
       () => undefined,

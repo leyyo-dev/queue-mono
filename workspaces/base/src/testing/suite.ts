@@ -633,4 +633,43 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       );
     });
   });
+
+  // Last: it closes the connection of the suite (and opens it again).
+  describe(`[${n}.12] from a handler`, () => {
+    test(`[${n}.12.1] a job's handler stops its own worker without waiting for itself`, async () => {
+      const queueName = name('stop-inside');
+      const finished: boolean[] = [];
+      const started = Date.now();
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: async (job) => {
+          await processor.stop();
+          finished.push(!job.signal.aborted);
+        },
+      });
+      await queue.add(queueName, { data: 1 });
+      await until(() => finished.length > 0, waitMs);
+      assert.equal(finished[0], true);
+      assert.ok(Date.now() - started < waitMs);
+    });
+
+    test(`[${n}.12.2] a job's handler closes its own connection without waiting for itself`, async () => {
+      const queueName = name('close-inside');
+      const finished: boolean[] = [];
+      await queue.process<number>({
+        queue: queueName,
+        handler: async (job) => {
+          if (finished.length === 0) {
+            await queue.close();
+            finished.push(!job.signal.aborted);
+          }
+        },
+      });
+      await queue.add(queueName, { data: 1 });
+      await until(() => finished.length > 0, waitMs);
+      assert.equal(finished[0], true);
+      assert.equal(queue.isConnected, false);
+      await queue.connect();
+    });
+  });
 }

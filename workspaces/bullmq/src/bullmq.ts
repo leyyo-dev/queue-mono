@@ -8,8 +8,10 @@ import {
   QueueSetup,
   QueueQuotaError,
   QueueTimeoutError,
+  QueueUnavailableError,
   type FailedJob,
   type JobInfo,
+  type JobOutcome,
   type JobState,
   type QueueCache,
   type QueueErrorClass,
@@ -358,17 +360,34 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
             enableOfflineQueue: true,
             redisOptions: { maxRetriesPerRequest: null },
           });
+    // The leases of the running jobs: BullMQ tells when it could not renew the lock of one (another
+    // worker took it, or it is gone), and the base stops that job's handler (fencing). A renewal
+    // that hangs (Redis unreachable for this worker only) tells nothing: `_watchLocks` fences a
+    // job whose lock was not renewed in time.
+    const leases = new Map<string, AbortController>();
+    const renewedAt = new Map<string, number>();
     const worker = new BullWorker<{ h: Record<string, string>; v: string }>(
       this._bullName(options.queue),
       async (job) => {
-        const outcome = await options.onJob({
-          id: job.id ?? '',
-          value: job.data.v,
-          headers: job.data.h,
-          attempt: job.attemptsMade + 1,
-          retries: (job.opts.attempts ?? 1) - 1,
-          setProgress: (percent) => job.updateProgress(percent),
-        });
+        const id = job.id ?? '';
+        const lease = new AbortController();
+        leases.set(id, lease);
+        renewedAt.set(id, Date.now());
+        let outcome: JobOutcome;
+        try {
+          outcome = await options.onJob({
+            id,
+            value: job.data.v,
+            headers: job.data.h,
+            attempt: job.attemptsMade + 1,
+            retries: (job.opts.attempts ?? 1) - 1,
+            setProgress: (percent) => job.updateProgress(percent),
+            leaseLost: lease.signal,
+          });
+        } finally {
+          leases.delete(id);
+          renewedAt.delete(id);
+        }
         if (outcome.isOk) {
           return;
         }
@@ -401,10 +420,33 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     worker.on('error', (e) => {
       log.warn('a bullmq worker failed', e, { queue: this.name, name: options.queue });
     });
+    worker.on('lockRenewalFailed', (ids: string[]) => {
+      for (const id of ids) {
+        const lease = leases.get(id);
+        if (lease !== undefined && !lease.signal.aborted) {
+          log.warn('the lock of a bullmq job could not be renewed; its handler is stopped', {
+            queue: this.name,
+            name: options.queue,
+            jobId: id,
+          });
+          lease.abort(new QueueUnavailableError({ queue: this.name, op: 'lock' }));
+        }
+      }
+    });
+    worker.on('locksRenewed', ({ jobIds }) => {
+      const now = Date.now();
+      for (const id of jobIds) {
+        if (renewedAt.has(id)) {
+          renewedAt.set(id, now);
+        }
+      }
+    });
+    const watch = this._watchLocks(worker.opts, leases, renewedAt, options.queue);
     const running: Running = { worker, client };
     this._running.add(running);
     return Promise.resolve({
       stop: async () => {
+        clearInterval(watch);
         if (this._running.delete(running)) {
           try {
             await worker.close();
@@ -414,6 +456,41 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         }
       },
     });
+  }
+
+  /**
+   * Fences the jobs whose lock was not renewed in time. BullMQ checks its locks every half of
+   * `lockRenewTime` and renews one older than that, so a healthy lock is renewed at most
+   * `lockDuration - lockRenewTime / 2` after the last renewal (22.5 s of 30 s by default). This
+   * watch looks every quarter of `lockRenewTime` and fences a job not renewed within
+   * `lockDuration` less one of its looks, after that worst case and before the lock expires.
+   */
+  private _watchLocks(
+    opts: { readonly lockDuration?: number; readonly lockRenewTime?: number },
+    leases: ReadonlyMap<string, AbortController>,
+    renewedAt: ReadonlyMap<string, number>,
+    name: string,
+  ): NodeJS.Timeout {
+    const lockMs = opts.lockDuration ?? 30_000;
+    const lookMs = Math.max(250, (opts.lockRenewTime ?? lockMs / 2) / 4);
+    const watch = setInterval(() => {
+      const now = Date.now();
+      for (const [id, at] of renewedAt) {
+        const lease = leases.get(id);
+        if (lease === undefined || lease.signal.aborted || now - at < lockMs - lookMs) {
+          continue;
+        }
+        log.warn('the lock of a bullmq job was not renewed in time; its handler is stopped', {
+          queue: this.name,
+          name,
+          jobId: id,
+        });
+        lease.abort(new QueueUnavailableError({ queue: this.name, op: 'lock' }));
+      }
+    }, lookMs);
+    // A watch never keeps the process alive.
+    watch.unref();
+    return watch;
   }
 
   /** The BullMQ options of a job: tries, waits and priority. */

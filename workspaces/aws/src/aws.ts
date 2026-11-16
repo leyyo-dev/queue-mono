@@ -8,6 +8,7 @@ import {
   QueueSetup,
   QueueQuotaError,
   QueueTimeoutError,
+  QueueUnavailableError,
   type JobInfo,
   type JobOutcome,
   type QueueErrorClass,
@@ -80,6 +81,8 @@ const VISIBILITY_SECONDS = 30;
 const HEARTBEAT_MS = 10_000;
 /** How long a receive waits for messages (long polling). */
 const WAIT_SECONDS = 20;
+/** The time limit of a call without `callTimeoutMs`, as in the base (`dsr.10.3`). */
+const CALL_TIMEOUT_MS = 120_000;
 /** The longest queue name SQS takes. */
 const MAX_NAME = 80;
 /** SQS sends at most 10 messages in one call. */
@@ -283,9 +286,39 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       ? QueueAuthenticationError
       : QUOTA_NAMES.has(name)
         ? QueueQuotaError
-        : TIMEOUT_NAMES.has(name)
+        : TIMEOUT_NAMES.has(name) || QueueAws._isLimitAbort(e as object, name)
           ? QueueTimeoutError
           : undefined;
+  }
+
+  /**
+   * Whether the SDK aborted a call at its time limit (`_limitOf`): an `AbortError` caused by the
+   * `TimeoutError` of `AbortSignal.timeout`.
+   */
+  private static _isLimitAbort(e: object, name: string): boolean {
+    const cause = (e as { readonly cause?: unknown }).cause;
+    return (
+      name === 'AbortError' &&
+      typeof cause === 'object' &&
+      cause !== null &&
+      (cause as { readonly name?: unknown }).name === 'TimeoutError'
+    );
+  }
+
+  /**
+   * The signal of one call a worker makes on its own (outside `bounded`): aborted after
+   * `callTimeoutMs` plus `extraMs` (`dsr.10.3`), and by `stopping` when given. The SDK has no
+   * socket timeout by default, so a call on a half-open connection would hold the worker's loop or
+   * the slot of its job forever. A settle is never cut by a stop, only by the limit.
+   */
+  private _limitOf(extraMs: number, stopping?: AbortSignal): AbortSignal {
+    const timeoutMs = this.resolved().callTimeoutMs ?? CALL_TIMEOUT_MS;
+    if (timeoutMs === 0) {
+      // No limit: only the stop ends it, or nothing.
+      return stopping ?? new AbortController().signal;
+    }
+    const limit = AbortSignal.timeout(timeoutMs + extraMs);
+    return stopping === undefined ? limit : AbortSignal.any([stopping, limit]);
   }
 
   protected findJob(): Promise<JobInfo | undefined> {
@@ -323,7 +356,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
               VisibilityTimeout: VISIBILITY_SECONDS,
               MessageSystemAttributeNames: ['ApproximateReceiveCount'],
             }),
-            { abortSignal: abort.signal },
+            // The long poll and callTimeoutMs: a receive on a half-open socket never holds the loop.
+            { abortSignal: this._limitOf(WAIT_SECONDS * 1000, abort.signal) },
           );
           messages = result.Messages ?? [];
           if (failures > 0) {
@@ -356,14 +390,27 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           continue;
         }
         for (const message of messages) {
-          const run = this._run(client, url, wireName, message, options).finally(() => {
-            running.delete(run);
-          });
+          // Observed at once: a run that fails (its handler rejected) is logged and frees its slot,
+          // never an unhandled rejection that ends the loop or the process.
+          const run = this._run(client, url, wireName, message, options)
+            .catch((e: unknown) => {
+              log.error('an sqs job could not be run', e, {
+                queue: this.name,
+                jobId: message.MessageId,
+              });
+            })
+            .finally(() => {
+              running.delete(run);
+            });
           running.add(run);
         }
       }
     };
-    const looping = loop();
+    // Observed at once, like every run: a loop that ends with an error is logged, and the stop
+    // still ends.
+    const looping = loop().catch((e: unknown) => {
+      log.error('an sqs worker stopped', e, { queue: this.name, name: options.queue });
+    });
     return {
       stop: async () => {
         state.isStopped = true;
@@ -385,7 +432,30 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     const receipt = message.ReceiptHandle ?? '';
     const envelope = this._open(message.Body ?? '');
     const attempt = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
+    // Fencing: when no renewal worked for the visibility less one beat, the message shows up for
+    // another worker before the next one; the handler is told (its signal aborts) instead of
+    // running the job a second time next to the other.
+    const lease = new AbortController();
+    const kept = { at: Date.now(), isKeeping: false };
+    const isLate = (): boolean => Date.now() - kept.at >= VISIBILITY_SECONDS * 1000 - HEARTBEAT_MS;
+    const lose = (): void => {
+      clearInterval(heartbeat);
+      if (!lease.signal.aborted) {
+        log.warn('an sqs job could not be kept hidden; its handler is stopped', {
+          queue: this.name,
+          jobId: message.MessageId,
+        });
+        lease.abort(new QueueUnavailableError({ queue: this.name, op: 'keep-hidden' }));
+      }
+    };
     const heartbeat = setInterval(() => {
+      if (kept.isKeeping) {
+        if (isLate()) {
+          lose();
+        }
+        return;
+      }
+      kept.isKeeping = true;
       client
         .send(
           new ChangeMessageVisibilityCommand({
@@ -393,14 +463,28 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             ReceiptHandle: receipt,
             VisibilityTimeout: VISIBILITY_SECONDS,
           }),
+          // Within half a beat: a renewal that hangs counts as failed before the next one.
+          { abortSignal: AbortSignal.timeout(HEARTBEAT_MS / 2) },
         )
-        .catch((e: unknown) => {
-          log.warn('keeping an sqs job hidden failed', e, { queue: this.name });
+        .then(
+          () => {
+            kept.at = Date.now();
+          },
+          (e: unknown) => {
+            log.warn('keeping an sqs job hidden failed', e, { queue: this.name });
+            if (isLate()) {
+              lose();
+            }
+          },
+        )
+        .finally(() => {
+          kept.isKeeping = false;
         });
     }, HEARTBEAT_MS);
     let outcome: JobOutcome;
     try {
       outcome = await options.onJob({
+        leaseLost: lease.signal,
         id: message.MessageId ?? '',
         value: envelope?.v ?? '',
         headers: envelope?.h ?? {},
@@ -417,8 +501,11 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       clearInterval(heartbeat);
     }
     try {
+      // A settle is never cut by a stop, only by callTimeoutMs (`_limitOf`).
       if (outcome.isOk) {
-        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
+          abortSignal: this._limitOf(0),
+        });
       } else if (!outcome.isFinal && envelope !== undefined && attempt <= envelope.r) {
         // The job's own wait before its next try, doubled with its backoff, at most what SQS hides.
         const delayMs = retryTool.delayOf(
@@ -437,6 +524,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             ReceiptHandle: receipt,
             VisibilityTimeout: Math.ceil(delayMs / 1000),
           }),
+          { abortSignal: this._limitOf(0) },
         );
       } else {
         const failed: FailedEnvelope = {
@@ -449,8 +537,11 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             QueueUrl: await this._url(wireName + FAILED),
             MessageBody: JSON.stringify(failed),
           }),
+          { abortSignal: this._limitOf(0) },
         );
-        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
+          abortSignal: this._limitOf(0),
+        });
       }
     } catch (e) {
       // The message comes back when it is no longer hidden, and runs again.

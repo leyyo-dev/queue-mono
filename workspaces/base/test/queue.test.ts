@@ -1,5 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import { asl, defineAslRules, DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -10,6 +11,7 @@ import {
   type Processor,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
+import { LeasedQueue } from './fixtures/flaky.ts';
 
 /** A connected memory queue. */
 async function open(name = 'main', retries?: number): Promise<QueueMemory> {
@@ -513,6 +515,61 @@ describe('[5.8] timed-out jobs', () => {
       );
       queues.$testReset();
     }
+  });
+
+  test('[5.8.6] a try that ended after its grace leaves no listener on the signal of its worker', async () => {
+    vi.useFakeTimers();
+    // Calls through: it only records on which targets 'abort' listeners were added.
+    const spy = vi.spyOn(EventTarget.prototype, 'addEventListener');
+    try {
+      const { processor, runs, finish } = await stuck({ jobGraceMs: 500 });
+      for (let round = 0; round < 3; round++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        finish();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      assert.equal(runs.tries, 3);
+      // The worker's own signal got one listener per overrun; every one left with its try.
+      const added = new Map<EventTarget, number>();
+      spy.mock.calls.forEach(([type], index) => {
+        const target = spy.mock.contexts[index] as EventTarget;
+        if (type === 'abort') {
+          added.set(target, (added.get(target) ?? 0) + 1);
+        }
+      });
+      const worker = [...added].filter(
+        ([target, count]) => count >= 3 && !runs.signals.includes(target as AbortSignal),
+      );
+      assert.equal(worker.length, 1);
+      assert.equal(getEventListeners(worker[0]?.[0] as AbortSignal, 'abort').length, 0);
+      await processor.stop();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('[5.8.7] a job whose lease the driver lost has its handler aborted and fails at once, not at its timeout', async () => {
+    const queue = LeasedQueue.leased('leased').configure({ jobTimeoutMs: 60_000 }).attach();
+    await queue.connect();
+    const id = await queue.add('emails.send-leased', { data: {}, retries: 0 });
+    const reasons: unknown[] = [];
+    const processor = await queue.process({
+      queue: 'emails.send-leased',
+      concurrency: 1,
+      handler: (job) =>
+        new Promise<void>((_resolve, reject) => {
+          job.signal.addEventListener('abort', () => {
+            reasons.push(job.signal.reason as unknown);
+            reject(job.signal.reason as Error);
+          });
+          queue.lease.abort(new QueueUnavailableError({ queue: 'leased', op: 'lock' }));
+        }),
+    });
+    await testTool.settle(50);
+    assert.equal(reasons.length, 1);
+    assert.ok(reasons[0] instanceof QueueUnavailableError);
+    assert.equal(queue.native.get(id)?.state, 'failed');
+    await processor.stop();
   });
 });
 

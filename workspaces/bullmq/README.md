@@ -54,6 +54,10 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
   ran out (the worker died or blocked its event loop that long) stalls and goes back to the queue,
   at most `maxStalledCount` times (1 by default, `QUEUE_BULLMQ_MAX_STALLED_COUNT`), then fails:
   delivery is at least once.
+- Fencing: a job whose lock BullMQ could not renew (`lockRenewalFailed`), or whose lock was not
+  renewed (`locksRenewed`) within `lockDurationMs` less a quarter of the renewal time (26.25 s of
+  30 s by default; BullMQ's own worst gap is 22.5 s), has its handler's signal aborted and its try
+  failed, before another worker can take it. A renewal that hangs is caught this way.
 - Retries, waits, delays and priorities are BullMQ's own. BullMQ runs a lower priority number
   first, so a Leyyo priority `p` is sent as `MAX_PRIORITY + 1 - p`.
 - A unique `key` is BullMQ's simple deduplication (`deduplication: { id: key }`), held until the

@@ -63,6 +63,9 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
     },
   });
   ```
+- A handler may stop its own worker (`processor.stop()`) or close its own connection: the call
+  does not wait for that worker to stop, which would wait for the handler itself; the worker stops
+  once the handler ends.
 - `callTimeoutMs` (120000; 0 to 3600000, `QUEUE_{DRIVER}_CALL_TIMEOUT_MS`, `0` turns it off) is
   the longest one call of the connection may take: connecting, adding jobs or a flow, reading a
   job, starting a worker, the calls on failed jobs, a progress, the health check. It only ends a

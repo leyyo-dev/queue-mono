@@ -5,6 +5,7 @@ import {
   config,
   DeveloperError,
   envSource,
+  logger,
   registry,
   Sealed,
   ServiceUnavailableError,
@@ -380,5 +381,189 @@ describe('[3.5] limits of the connection', () => {
       callTimeoutMs: 30_000,
       maxQueues: 50,
     });
+  });
+});
+
+describe('[3.6] calls of a worker outside the base', () => {
+  test('[3.6.1] a run whose handler rejects is logged, never an unhandled rejection; the loop goes on and the stop ends', async () => {
+    const queue = QueueAws.create('rejecting').configure({ region: 'us-east-1' }).attach();
+    let receives = 0;
+    const fake = {
+      send: (command: { constructor: { name: string } }) => {
+        const name = command.constructor.name;
+        if (name === 'CreateQueueCommand') {
+          return Promise.resolve({ QueueUrl: 'https://sqs/q' });
+        }
+        if (name === 'ReceiveMessageCommand') {
+          receives++;
+          // A long poll that finds nothing after a while.
+          return receives === 1
+            ? Promise.resolve({ Messages: [{ MessageId: 'm1', ReceiptHandle: 'r1', Body: '{}' }] })
+            : testTool.settle(5).then(() => ({ Messages: [] }));
+        }
+        return Promise.resolve({});
+      },
+    };
+    const inner = queue as unknown as {
+      _client: unknown;
+      work: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = fake;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    const lines = logger.$testCapture();
+    try {
+      const processor = await inner.work({
+        queue: 'emails.send-later',
+        concurrency: 1,
+        onJob: () => Promise.reject(new Error('the base failed')),
+      });
+      await testTool.settle(30);
+      await processor.stop();
+      testMatch.same(unhandled, []);
+      assert.ok(receives > 1);
+      assert.equal(
+        lines.some((l) => l.message === 'an sqs job could not be run'),
+        true,
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      logger.$testReset();
+      inner._client = undefined;
+    }
+  });
+
+  test('[3.6.2] a delete that never answers is cut at callTimeoutMs; the slot is freed and the job comes again', async () => {
+    const queue = QueueAws.create('half-open')
+      .configure({ region: 'us-east-1', callTimeoutMs: 50 })
+      .attach();
+    const cut: unknown[] = [];
+    const inner = queue as unknown as {
+      _client: unknown;
+      _run(
+        client: unknown,
+        url: string,
+        wireName: string,
+        message: object,
+        options: object,
+      ): Promise<void>;
+      mapError(e: unknown, op: string): unknown;
+    };
+    const client = {
+      send: (command: unknown, options?: { abortSignal?: AbortSignal }) => {
+        if (
+          (command as { constructor: { name: string } }).constructor.name !== 'DeleteMessageCommand'
+        ) {
+          return Promise.resolve({});
+        }
+        // A half-open socket: only the signal ends it, as the SDK does.
+        return new Promise((_resolve, reject) => {
+          options?.abortSignal?.addEventListener('abort', () => {
+            const aborted = Object.assign(new Error('Request aborted'), {
+              name: 'AbortError',
+              cause: options.abortSignal?.reason as unknown,
+            });
+            cut.push(aborted);
+            reject(aborted);
+          });
+        });
+      },
+    };
+    inner._client = client;
+    try {
+      const started = Date.now();
+      await inner._run(
+        client,
+        'https://sqs/q',
+        'emails_send-later',
+        {
+          MessageId: 'm1',
+          ReceiptHandle: 'r1',
+          Body: JSON.stringify({ v: '{}', h: {}, r: 3, d: 1000, b: false }),
+          Attributes: { ApproximateReceiveCount: '1' },
+        },
+        {
+          queue: 'emails.send-later',
+          concurrency: 1,
+          onJob: () => Promise.resolve({ isOk: true }),
+        },
+      );
+      assert.ok(Date.now() - started < 1000);
+      assert.equal(cut.length, 1);
+      assert.ok(inner.mapError(cut[0], 'delete') instanceof QueueTimeoutError);
+    } finally {
+      inner._client = undefined;
+    }
+  });
+  test('[3.6.3] a job whose message cannot be kept hidden has its handler stopped before it shows again', async () => {
+    vi.useFakeTimers();
+    const queue = QueueAws.create('fenced').configure({ region: 'us-east-1' }).attach();
+    const renewals: unknown[] = [];
+    const client = {
+      send: (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+        if (command.constructor.name === 'ChangeMessageVisibilityCommand') {
+          renewals.push(command.input['VisibilityTimeout']);
+          if (command.input['VisibilityTimeout'] === 30) {
+            return Promise.reject(Object.assign(new Error('throttled'), { name: 'Throttling' }));
+          }
+        }
+        return Promise.resolve({});
+      },
+    };
+    const inner = queue as unknown as {
+      _client: unknown;
+      _run(
+        client: unknown,
+        url: string,
+        wireName: string,
+        message: object,
+        options: object,
+      ): Promise<void>;
+    };
+    inner._client = client;
+    const lines = logger.$testCapture();
+    const reasons: unknown[] = [];
+    try {
+      const run = inner._run(
+        client,
+        'https://sqs/q',
+        'emails_send-fenced',
+        {
+          MessageId: 'm1',
+          ReceiptHandle: 'r1',
+          Body: JSON.stringify({ v: '{}', h: {}, r: 3, d: 1000, b: false }),
+          Attributes: { ApproximateReceiveCount: '1' },
+        },
+        {
+          queue: 'emails.send-fenced',
+          concurrency: 1,
+          onJob: (job: { leaseLost?: AbortSignal }) =>
+            new Promise((resolve) => {
+              job.leaseLost?.addEventListener('abort', () => {
+                reasons.push(job.leaseLost?.reason as unknown);
+                resolve({ isOk: false, error: job.leaseLost?.reason as unknown, isFinal: false });
+              });
+            }),
+        },
+      );
+      // Renewals every 10 s fail; at 20 s none worked for the visibility (30 s) less one beat.
+      await vi.advanceTimersByTimeAsync(10_500);
+      assert.equal(reasons.length, 0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await run;
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof QueueUnavailableError);
+      assert.equal(
+        lines.filter(
+          (l) => l.message === 'an sqs job could not be kept hidden; its handler is stopped',
+        ).length,
+        1,
+      );
+    } finally {
+      logger.$testReset();
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
   });
 });

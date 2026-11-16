@@ -201,3 +201,30 @@ describe('[3.4] timed-out jobs', () => {
     }
   });
 });
+
+describe('[3.5] a start that fails', () => {
+  test('[3.5.1] a pg-boss that cannot start closes the database it opened; a shared one stays open', async () => {
+    const opened = vi.spyOn(SqlPostgres.prototype, 'connect').mockResolvedValue();
+    const closed = vi.spyOn(SqlPostgres.prototype, 'close').mockResolvedValue();
+    try {
+      // Its own database: pg-boss fails on it (the stub left it closed) and it is closed again.
+      const own = QueuePgboss.create('own').configure(NOWHERE).attach();
+      await assert.rejects(own.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
+      assert.equal(opened.mock.calls.length, 1);
+      assert.equal(closed.mock.calls.length, 1);
+      // A shared database belongs to its own host: never closed here.
+      SqlPostgres.create('jobs')
+        .configure({ ...NOWHERE, port: 2 })
+        .attach();
+      const shared = QueuePgboss.create('shared')
+        .configure({ ...NOWHERE, port: 2 })
+        .attach();
+      await assert.rejects(shared.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
+      assert.equal(opened.mock.calls.length, 2);
+      assert.equal(closed.mock.calls.length, 1);
+    } finally {
+      opened.mockRestore();
+      closed.mockRestore();
+    }
+  });
+});

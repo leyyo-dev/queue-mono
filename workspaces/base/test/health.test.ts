@@ -1,6 +1,13 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, DeveloperError, ServiceUnavailableError, tasks } from '@leyyo/core';
+import {
+  config,
+  connections,
+  DeveloperError,
+  logger,
+  ServiceUnavailableError,
+  tasks,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
@@ -37,6 +44,8 @@ class RefusingQueue extends QueueMemory {
   workGate: Promise<void> | undefined;
   /** When set, a ping waits for it. */
   pingGate: Promise<void> | undefined;
+  /** When set, closing the connection waits for it (the connection counts as closed meanwhile). */
+  closeGate: Promise<void> | undefined;
   /** Workers started and not stopped. */
   running = 0;
 
@@ -60,6 +69,12 @@ class RefusingQueue extends QueueMemory {
   protected override async open(): Promise<void> {
     await this.openGate;
     await super.open();
+  }
+
+  /** Forgets the connection at once, as a driver does, then waits for `closeGate`. */
+  protected override async disconnect(): Promise<void> {
+    await super.disconnect();
+    await this.closeGate;
   }
 
   protected override async sendPing(): Promise<void> {
@@ -293,5 +308,25 @@ describe('[8.4] the time limit of a call', () => {
     const writers = (jobs as unknown as { _queueWriters: { size: number } })._queueWriters;
     assert.equal(writers.size, 2);
     await jobs.close();
+  });
+  test('[8.4.6] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+    const lines = logger.$testCapture();
+    try {
+      const jobs = RefusingQueue.refusing('stuck-close').configure({ callTimeoutMs: 30 }).attach();
+      await jobs.connect();
+      jobs.closeGate = new Promise(() => undefined);
+      const started = Date.now();
+      await jobs.close();
+      assert.ok(Date.now() - started < 1000);
+      assert.equal(jobs.isConnected, false);
+      assert.equal(
+        lines.filter((l) =>
+          l.message.startsWith('a queue connection did not close within callTimeoutMs'),
+        ).length,
+        1,
+      );
+    } finally {
+      logger.$testReset();
+    }
   });
 });

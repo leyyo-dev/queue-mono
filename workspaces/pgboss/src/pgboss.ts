@@ -200,7 +200,21 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     boss.on('error', (e) => {
       log.warn('pg-boss failed', e, { queue: this.name });
     });
-    await boss.start();
+    try {
+      await boss.start();
+    } catch (e) {
+      // Every probe of an optional connection opens again: a pool of its own left open here would
+      // stay open for each of them. A shared one belongs to its own host.
+      await boss.stop({ graceful: false, close: false }).catch(() => undefined);
+      if (shared === undefined) {
+        await database.close().catch((again: unknown) => {
+          log.warn('the database of a pg-boss that could not start did not close', again, {
+            queue: this.name,
+          });
+        });
+      }
+      throw e;
+    }
     this._database = database;
     this._boss = boss;
     if (this.resolved().isListening !== false) {
@@ -444,6 +458,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
           headers: job.data.h,
           attempt: job.retryCount + 1,
           retries: job.retryLimit,
+          // pg-boss aborts it when its heartbeat finds the claim gone (expired, failed or taken
+          // elsewhere): the base then stops the handler (fencing).
+          leaseLost: job.signal,
         });
         if (outcome.isOk) {
           return;
