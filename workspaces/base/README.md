@@ -232,10 +232,11 @@ once the connection is back. Its health check shows `required: false`, and `used
 
 ## Health and metrics
 
-When the application has imported `@leyyo/app-infra`, `QueueHost` gives every connection a
-non-critical health check, `queue-<name>` (`Queue.ping`: a cheap call within `callTimeoutMs` —
-BullMQ a Redis `PING`, pg-boss `SELECT 1`, SQS one page of `ListQueues`), and `queueMetrics`
-measures the jobs on the metrics endpoint. A host probes a connection known to be down with `ping`
+`QueueHost` gives every connection a non-critical health check, `queue-<name>` (`Queue.ping`: a cheap call within `callTimeoutMs` —
+BullMQ a Redis `PING`, pg-boss `SELECT 1`, SQS one page of `ListQueues`), through `healthChecks` of `@leyyo/core`, and `queueMetrics`
+measures the jobs through `metricFactory` of the core. `@leyyo/app-infra` plugs into these
+contracts when the application imports it, so the checks show on `/infra/ready` and the metrics on
+`/infra/metrics`; the package never imports it. A host probes a connection known to be down with `ping`
 while its client is connected, else with `connect`:
 
 | Metric                       | Labels                          |
@@ -246,8 +247,8 @@ while its client is connected, else with `connect`:
 
 Every try of a job is counted once. `result` is `completed`, `retried` (the try failed and the job
 is tried again) or `failed` (the last try failed, or a failure no try fixes, such as a
-`ValidationError`). The duration is that of one try. Without `@leyyo/app-infra` nothing is
-measured.
+`ValidationError`). The duration is that of one try. Without a metrics package plugged into the core (the
+application imports no `@leyyo/app-infra`) nothing is measured.
 
 ## Hooks
 

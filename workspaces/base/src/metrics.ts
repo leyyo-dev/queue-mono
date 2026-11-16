@@ -1,28 +1,4 @@
-import { testResets } from '@leyyo/core';
-
-/** A counter of `@leyyo/app-infra`, as far as the queue uses it. */
-interface MetricCounter {
-  inc(labels: Readonly<Record<string, string>>, value?: number): void;
-}
-
-/** A histogram of `@leyyo/app-infra`, as far as the queue uses it. */
-interface MetricHistogram {
-  observe(labels: Readonly<Record<string, string>>, value: number): void;
-}
-
-/** The part of `metrics` of `@leyyo/app-infra` the queue needs. */
-export interface MetricFactory {
-  createCounter(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricCounter;
-  createHistogram(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricHistogram;
-}
+import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
 
 /**
  * How one try of a job ended: done, failed with a try left (`retried`), or failed for good
@@ -31,17 +7,15 @@ export interface MetricFactory {
 export type JobResult = 'completed' | 'retried' | 'failed';
 
 /**
- * The Prometheus metrics of the queues. Nothing is measured until the host attaches them, which
- * it does only when the application has imported `@leyyo/app-infra`.
+ * The Prometheus metrics of the queues, created through `metricFactory` of `@leyyo/core` at their
+ * first use. Nothing is measured until the application plugs a metrics package into the core.
  */
 export interface QueueMetrics {
-  /** Creates the metrics once; later calls do nothing. */
-  attach(factory: MetricFactory): void;
   /** Counts jobs added to a queue. */
   added(connection: string, queue: string, count: number): void;
   /** Counts a try of a job by how it ended, and how long its handler ran. */
   processed(connection: string, queue: string, result: JobResult, seconds: number): void;
-  /** Only for tests: forgets the metrics, so another factory can be attached. */
+  /** Only for tests: forgets the metrics, so they are created again at their next use. */
   $testReset(): void;
 }
 
@@ -50,34 +24,28 @@ class QueueMetricsImpl implements QueueMetrics {
   private _processed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
 
-  attach(factory: MetricFactory): void {
-    if (this._added !== undefined) {
-      return;
-    }
-    this._added = factory.createCounter({
+  added(connection: string, queue: string, count: number): void {
+    this._added ??= metricFactory.createCounter({
       name: 'queue_jobs_added_total',
       help: 'Jobs added to a queue',
       labelNames: ['connection', 'queue'],
     });
-    this._processed = factory.createCounter({
+    this._added.inc({ connection, queue }, count);
+  }
+
+  processed(connection: string, queue: string, result: JobResult, seconds: number): void {
+    this._processed ??= metricFactory.createCounter({
       name: 'queue_jobs_processed_total',
       help: 'Tries of jobs, by how they ended',
       labelNames: ['connection', 'queue', 'result'],
     });
-    this._duration = factory.createHistogram({
+    this._processed.inc({ connection, queue, result });
+    this._duration ??= metricFactory.createHistogram({
       name: 'queue_job_duration_seconds',
       help: 'How long the handler of one try of a job ran',
       labelNames: ['connection', 'queue'],
     });
-  }
-
-  added(connection: string, queue: string, count: number): void {
-    this._added?.inc({ connection, queue }, count);
-  }
-
-  processed(connection: string, queue: string, result: JobResult, seconds: number): void {
-    this._processed?.inc({ connection, queue, result });
-    this._duration?.observe({ connection, queue }, seconds);
+    this._duration.observe({ connection, queue }, seconds);
   }
 
   $testReset(): void {

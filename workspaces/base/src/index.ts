@@ -23,7 +23,7 @@ export type { QueueHook } from './hooks.ts';
 export { QueueHost } from './host.ts';
 export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';
-export { queueMetrics, type JobResult, type MetricFactory, type QueueMetrics } from './metrics.ts';
+export { queueMetrics, type JobResult, type QueueMetrics } from './metrics.ts';
 export { queues, type QueuePool } from './pool.ts';
 export type { QueueCache } from './queue-cache.ts';
 export {

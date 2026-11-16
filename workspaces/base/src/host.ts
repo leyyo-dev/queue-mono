@@ -3,14 +3,13 @@ import {
   Injectable,
   type Connection,
   OnBootstrap,
+  healthChecks,
   OnShutdown,
-  packageGuard,
   tasks,
 } from '@leyyo/core';
 import type { QueueBase } from './base.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { dispatchers } from './dispatcher.ts';
-import { queueMetrics } from './metrics.ts';
 import { queues, type QueuePoolImpl } from './pool.ts';
 import { workers } from './worker.ts';
 
@@ -19,8 +18,9 @@ const queuePool = queues as QueuePoolImpl;
 
 /**
  * Puts the queue connections into the lifecycle: they open at bootstrap and close at shutdown.
- * When the application has imported `@leyyo/app-infra`, every connection gets a non-critical
- * health check, `queue-<name>`, and `queueMetrics` measures the jobs. Joins the application when the package is imported; never call it yourself.
+ * Every connection gets a non-critical health check, `queue-<name>`, through `healthChecks` of
+ * `@leyyo/core`, and `queueMetrics` measures the jobs; both reach the endpoints once the
+ * application plugs a health and metrics package into the core. Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
 export class QueueHost {
@@ -46,7 +46,7 @@ export class QueueHost {
         }),
       ),
     );
-    await this._attachInfra();
+    this._registerChecks();
     dispatchers.declare();
     if (!tasks.isTask) {
       await workers.mount();
@@ -61,27 +61,17 @@ export class QueueHost {
     await Promise.allSettled(queuePool.list().map((c) => c.close()));
   }
 
-  /**
-   * A check per connection and the metrics of `queueMetrics`, when the application has imported
-   * `@leyyo/app-infra`; it is never loaded from here, so an application without it gets no infra
-   * endpoints.
-   */
-  private async _attachInfra(): Promise<void> {
-    if (!packageGuard.has('@leyyo/app-infra')) {
-      return;
-    }
-    const infra = await import('@leyyo/app-infra');
-    queueMetrics.attach(infra.metrics);
+  /** A non-critical health check per connection, once per process. */
+  private _registerChecks(): void {
     for (const connection of queuePool.list()) {
       const name = `queue-${connection.name}`;
-      if (!queuePool.checked.has(name)) {
-        infra.health.register({
+      if (!healthChecks.has(name)) {
+        healthChecks.register({
           name,
           critical: false,
           ...this._connectionOf(connection.name),
           check: () => connection.ping(),
         });
-        queuePool.checked.add(name);
       }
     }
   }

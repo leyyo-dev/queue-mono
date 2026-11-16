@@ -51,11 +51,6 @@ export interface QueuePool {
 export class QueuePoolImpl implements QueuePool {
   private readonly _connections = new Map<string, QueueBase>();
   private readonly _pending = new Set<object>();
-  /**
-   * Names of the health checks the host registered; a check is registered once per process.
-   * `$testReset` forgets them with the connections, so a test that resets the checks gets new ones.
-   */
-  readonly checked = new Set<string>();
 
   get(name = QUEUE_DEFAULT_NAME): QueueBase {
     const found = this._connections.get(name);
@@ -82,7 +77,6 @@ export class QueuePoolImpl implements QueuePool {
   }
 
   $testReset(): void {
-    this.checked.clear();
     this._connections.clear();
     this._pending.clear();
     queueHooks.$testReset();

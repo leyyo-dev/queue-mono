@@ -1,23 +1,35 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
-import { MetricsService } from '@leyyo/app-infra';
+import { config, testResets, type MetricLabels } from '@leyyo/core';
+import { testTool, type RecordingInfra } from '@leyyo/core/testing';
 import { queueMetrics, queues } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 
-afterEach(() => {
+afterEach(async () => {
   queueMetrics.$testReset();
   queues.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
+
+/** The sum of what `name` measured under exactly `labels`, and how many measurements it took. */
+function measured(
+  infra: RecordingInfra,
+  name: string,
+  labels: MetricLabels,
+): { sum: number; count: number } {
+  const calls = (infra.metrics.get(name)?.calls ?? []).filter(
+    (c) =>
+      Object.keys(c.labels).length === Object.keys(labels).length &&
+      Object.entries(labels).every(([k, v]) => c.labels[k] === v),
+  );
+  return { sum: calls.reduce((total, c) => total + c.value, 0), count: calls.length };
+}
 
 describe('[9.1] metrics', () => {
   test('[9.1.1] added jobs are counted, and every try by how it ended', async () => {
     config.load({ sources: [testTool.source()] });
-    const service = new MetricsService();
-    queueMetrics.attach(service);
-    queueMetrics.attach(service);
+    const infra = testTool.infra();
     const queue = QueueMemory.create('main').configure({}).attach();
     await queue.connect();
     let calls = 0;
@@ -38,13 +50,12 @@ describe('[9.1] metrics', () => {
     ]);
     await testTool.settle(50);
     assert.equal(calls, 3);
-    const text = await service.render();
-    const labels = 'connection="main",queue="emails.send-welcome"';
-    assert.ok(text.includes(`queue_jobs_added_total{${labels}} 2`));
-    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="retried"} 1`));
-    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="completed"} 1`));
-    assert.ok(text.includes(`queue_jobs_processed_total{${labels},result="failed"} 1`));
-    assert.ok(text.includes(`queue_job_duration_seconds_count{${labels}} 3`));
+    const labels = { connection: 'main', queue: 'emails.send-welcome' };
+    assert.equal(measured(infra, 'queue_jobs_added_total', labels).sum, 2);
+    for (const result of ['retried', 'completed', 'failed']) {
+      assert.equal(measured(infra, 'queue_jobs_processed_total', { ...labels, result }).sum, 1);
+    }
+    assert.equal(measured(infra, 'queue_job_duration_seconds', labels).count, 3);
     await queue.close();
   });
 });

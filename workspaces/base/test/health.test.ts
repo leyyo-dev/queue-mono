@@ -7,10 +7,9 @@ import {
   logger,
   ServiceUnavailableError,
   tasks,
+  testResets,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import '@leyyo/app-infra';
-import { health } from '@leyyo/app-infra';
 import {
   Dispatcher,
   Enqueue,
@@ -110,8 +109,8 @@ afterEach(async () => {
   connections.$testReset();
   workers.$testReset();
   queues.$testReset();
-  health.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
 
 describe('[8.1] health checks', () => {
@@ -137,15 +136,15 @@ describe('[8.1] health checks', () => {
     }
     const jobs = FlakyQueue.flaky('jobs').configure({}).optional().attach();
     jobs.failOpen = new QueueUnavailableError({ queue: 'jobs', op: 'connect' });
+    const infra = testTool.infra();
     const host = new QueueHost();
     await host.connect();
     assert.equal(workers.list().length, 0);
-    testMatch.like((await health.check()).components['queue-jobs'], {
-      status: 'DOWN',
-      critical: false,
-      required: false,
-      usedBy: [ReportDispatcher.name, ReportWorker.name],
-    });
+    const check = infra.checks.get('queue-jobs');
+    assert.equal(check?.critical, false);
+    assert.equal(check.connection?.isRequired, false);
+    testMatch.same(check.connection.users, [ReportDispatcher.name, ReportWorker.name]);
+    await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(jobs.add('reports.build-report', { data: 1 }), QueueUnavailableError);
     jobs.failOpen = undefined;
     await vi.advanceTimersByTimeAsync(1000);

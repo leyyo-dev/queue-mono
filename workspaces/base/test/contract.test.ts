@@ -1,6 +1,4 @@
 import { connections } from '@leyyo/core';
-import '@leyyo/app-infra';
-import { health, metrics, MetricsService } from '@leyyo/app-infra';
 import { QueueHost, queueMetrics, queues, QueueUnavailableError } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 import { dataSourceContractSuite } from '@leyyo/test/vitest';
@@ -44,19 +42,9 @@ dataSourceContractSuite(11, {
       ? new QueueUnavailableError({ queue: queue.name, op: 'connect' })
       : undefined;
   },
-  health,
-  metrics: {
-    service: () => new MetricsService(),
-    attach: (service) => {
-      queueMetrics.attach(service);
-    },
-    render: (service) => service.render(),
-  },
+  infra: true,
   reset: () => {
     connections.$testReset();
-    health.$testReset();
-    queueMetrics.$testReset();
-    // The host attaches the metrics to the service of the process; a new attach needs it empty.
-    metrics.registry.clear();
+    queueMetrics.$testReset(); // forgets its metrics; they are created again at their first use
   },
 });

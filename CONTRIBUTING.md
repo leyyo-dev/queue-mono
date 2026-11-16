@@ -102,8 +102,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
   the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per
   process.
-- When the application has imported `@leyyo/app-infra`, `QueueHost` registers a non-critical
-  health check per connection (`queue-<name>`); the package never loads it itself.
+- `QueueHost` registers a non-critical health check per connection (`queue-<name>`) through
+  `healthChecks` of `@leyyo/core`, and `queueMetrics` creates its metrics through `metricFactory`
+  at their first use (`inf.8`); `@leyyo/app-infra` plugs into these contracts when the application
+  imports it. The package never depends on it or imports it, not even in its tests: they plug
+  `testTool.infra()` of `@leyyo/core/testing` (`infra: true` of the contract suite).
 - Hooks (`docs/hooks.md` of leyyo/common-mono): `queues.hook(...)` adds to the `HookSet<QueueHook>`
   of `src/hooks.ts`. The base's `connect()` calls the driver's `open()` and sends `opened` through
   `sourceHookTool` the first time it is open; `close()` calls the driver's `disconnect()` and sends
