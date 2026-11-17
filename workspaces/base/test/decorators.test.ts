@@ -27,10 +27,10 @@ import {
 import { QueueMemory } from '@leyyo/queue/testing';
 
 class SendWelcome {
-  @Field('text')
+  @Field('leyyo.core.PlainText')
   to!: string;
 
-  @Field('integer')
+  @Field('leyyo.core.Integer')
   templateId!: number;
 }
 

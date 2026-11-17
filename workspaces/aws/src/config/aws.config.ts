@@ -29,24 +29,27 @@ export interface QueueAwsOptions extends QueueOptions {
 @Config(QUEUE_AWS_CONFIG, { prefix: 'QUEUE_AWS', onDemand: true })
 export class QueueAwsConfig implements QueueAwsOptions {
   /** `QUEUE_AWS_REGION`, or `AWS_REGION`. */
-  @Field('text | undefined') @Alias('AWS_REGION') @Sealed() region: string | undefined;
-  /** `QUEUE_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL`. */
-  @Field('text | undefined') @Alias('AWS_ENDPOINT_URL_SQS', 'AWS_ENDPOINT_URL') @Sealed() endpoint:
+  @Field('leyyo.core.PlainText | undefined') @Alias('AWS_REGION') @Sealed() region:
     string | undefined;
+  /** `QUEUE_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL`. */
+  @Field('leyyo.core.PlainText | undefined')
+  @Alias('AWS_ENDPOINT_URL_SQS', 'AWS_ENDPOINT_URL')
+  @Sealed()
+  endpoint: string | undefined;
   /** `QUEUE_AWS_RETRIES`: tries of a failed job after the first; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `QUEUE_AWS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_AWS_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
   /** `QUEUE_AWS_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
-  @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') jobTimeoutMs: number | undefined;
   /** `QUEUE_AWS_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') jobGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') jobGraceMs: number | undefined;
   /** `QUEUE_AWS_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `QUEUE_AWS_MAX_QUEUES`: the most queues the connection keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxQueues: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxQueues: number | undefined;
   /** `QUEUE_AWS_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
 }

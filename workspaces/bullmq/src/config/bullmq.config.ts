@@ -45,33 +45,33 @@ export interface QueueBullmqOptions extends CacheIoredisOptions, QueueOptions {
 @Config(QUEUE_BULLMQ_CONFIG, { prefix: 'QUEUE_BULLMQ', onDemand: true, fallback: 'CACHE_IOREDIS' })
 export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmqOptions {
   /** `QUEUE_BULLMQ_KEY_PREFIX`: the prefix of BullMQ's keys; `bull` when missing. */
-  @Field('text | undefined') @Sealed() keyPrefix: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Sealed() keyPrefix: string | undefined;
   /** `QUEUE_BULLMQ_RETRIES`: tries of a failed job after the first; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `QUEUE_BULLMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `QUEUE_BULLMQ_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
   @Field('boolean | undefined') isBackoff: boolean | undefined;
   /** `QUEUE_BULLMQ_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `QUEUE_BULLMQ_MAX_QUEUES`: the most queues the connection keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxQueues: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxQueues: number | undefined;
   /** `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
-  @Field('integer | undefined') jobTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') jobTimeoutMs: number | undefined;
   /** `QUEUE_BULLMQ_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') jobGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') jobGraceMs: number | undefined;
   /** `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS`: how long a completed job stays in Redis; 86400 when missing. */
-  @Field('integer | undefined') completedKeepSeconds: number | undefined;
+  @Field('leyyo.core.Integer | undefined') completedKeepSeconds: number | undefined;
   /** `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`: the most completed jobs of a queue in Redis; 1000 when missing. */
-  @Field('integer | undefined') completedKeepCount: number | undefined;
+  @Field('leyyo.core.Integer | undefined') completedKeepCount: number | undefined;
   /** `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`: how long a failed job stays in Redis; 604800 when missing. */
-  @Field('integer | undefined') failedKeepSeconds: number | undefined;
+  @Field('leyyo.core.Integer | undefined') failedKeepSeconds: number | undefined;
   /** `QUEUE_BULLMQ_FAILED_KEEP_COUNT`: the most failed jobs of a queue in Redis; 10000 when missing. */
-  @Field('integer | undefined') failedKeepCount: number | undefined;
+  @Field('leyyo.core.Integer | undefined') failedKeepCount: number | undefined;
   /** `QUEUE_BULLMQ_LOCK_DURATION_MS`: the lock of a running job; 30000 when missing. */
-  @Field('integer | undefined') lockDurationMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') lockDurationMs: number | undefined;
   /** `QUEUE_BULLMQ_MAX_STALLED_COUNT`: stalls of a job before it fails; 1 when missing. */
-  @Field('integer | undefined') maxStalledCount: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxStalledCount: number | undefined;
 }
