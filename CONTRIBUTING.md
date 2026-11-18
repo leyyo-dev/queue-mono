@@ -160,7 +160,8 @@ to one of them is made in all four:
   `isConnected ? ping() : connect()`.
 - Pause and resume of readers: a worker is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the worker stays paused
-  for the next resume, and the other workers still resume.
+  and is tried again in the background with the waits of `retryDelayOf` until it runs, a pause
+  holds it, it stops or the connection closes (2026-11-18), and the other workers still resume.
 - Errors of the library: Unavailable (503, marks the connection down), Quota (429), Timeout (504),
   and `QueueAuthenticationError` (500, refused credentials or grants, never marks the connection
   down), per driver in `errorClassOf`.

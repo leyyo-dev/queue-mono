@@ -1,6 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  logger,
   messagingCommandTool,
   messagingHookTool,
   messagingPolicyTool,
@@ -371,6 +372,60 @@ describe('[10.2] endpoints', () => {
     );
     await first.stop();
     await second.stop();
+    await item.close();
+    messagingHookTool.$testReset();
+  });
+
+  test('[10.2.8] a resume whose worker cannot start is tried again in the background until it runs', async () => {
+    messagingHookTool.$testReset();
+    messagingCommandTool.$testReset();
+    const item = QueueMemory.create('resume-retry').configure({}).attach();
+    await item.connect();
+    const got: number[] = [];
+    const processor = await item.process({
+      queue: 'emails.send-welcome',
+      handler: (job) => {
+        got.push((job.data as { id: number }).id);
+        return Promise.resolve();
+      },
+    });
+    await item.$leyyo.pauseReaders({ target: 'emails.send-welcome' });
+    // The worker cannot start twice: the resume and the first try in the background fail.
+    let failures = 2;
+    const inner = item as unknown as { work: (options: unknown) => Promise<unknown> };
+    const work = inner.work.bind(item);
+    inner.work = (options) => {
+      if (failures > 0) {
+        failures--;
+        return Promise.reject(new Error('down'));
+      }
+      return work(options);
+    };
+    const lines = logger.$testCapture();
+    vi.useFakeTimers();
+    try {
+      await item.$leyyo.resumeReaders({ target: 'emails.send-welcome' });
+      assert.equal(failures, 1);
+      // No other resume comes: the waits of the tries (about 1 s, then 2 s) start it.
+      await vi.advanceTimersByTimeAsync(5_000);
+      assert.equal(failures, 0);
+      assert.equal(
+        lines.filter((l) => l.message === 'a paused worker could not start again; trying later')
+          .length,
+        2,
+      );
+    } finally {
+      vi.useRealTimers();
+      logger.$testReset();
+    }
+    await item.add('emails.send-welcome', { data: { id: 1 } });
+    await vi.waitFor(
+      () => {
+        testMatch.same(got, [1]);
+      },
+      { timeout: 2000 },
+    );
+    await processor.stop();
     await item.close();
     messagingHookTool.$testReset();
   });

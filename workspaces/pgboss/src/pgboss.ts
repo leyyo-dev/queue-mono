@@ -99,6 +99,13 @@ const pollingOf = (seconds: number | undefined): { pollingIntervalSeconds?: numb
 /** How long after `jobTimeoutMs` and `jobGraceMs` pg-boss takes a running job as lost. */
 const EXPIRY_MARGIN_SECONDS = 60;
 
+/** The code pg-boss gives the error of a queue that does not exist. */
+const QUEUE_NOT_FOUND = 'PGBOSS_QUEUE_NOT_FOUND';
+/** PostgreSQL's undefined table: the own table of a queue (`partition`) that was deleted. */
+const UNDEFINED_TABLE = '42P01';
+/** pg-boss's message for a missing queue, when it leaves the error without its code. */
+const QUEUE_MISSING = /^Queue .+ does not exist$/;
+
 /**
  * A job queue on pg-boss, in PostgreSQL, over a connection of `@leyyo/sql-postgres`:
  * `QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach()` reads `QUEUE_PGBOSS_*`,
@@ -293,20 +300,27 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     for (const job of jobs) {
       const envelope: Envelope = { h: { ...job.headers }, v: job.value };
-      if (job.debounceMs !== undefined && job.key !== undefined) {
-        ids.push(await this._debounce(boss, queue, envelope, job, job.key, job.debounceMs));
+      const { debounceMs, throttleMs, key } = job;
+      if (debounceMs !== undefined && key !== undefined) {
+        ids.push(
+          await this._again([queue], () =>
+            this._debounce(boss, queue, envelope, job, key, debounceMs),
+          ),
+        );
         continue;
       }
-      if (job.throttleMs !== undefined && job.key !== undefined) {
+      if (throttleMs !== undefined && key !== undefined) {
         // The key goes as an argument of its own; as `singletonKey` it would hold until finished.
         const options = this._options(job, false);
-        const seconds = Math.max(1, Math.ceil(job.throttleMs / 1000));
-        const id = await boss.sendThrottled(queue, envelope, options, seconds, job.key);
-        ids.push(id ?? (await this._holder(queue, job.key, true)));
+        const seconds = Math.max(1, Math.ceil(throttleMs / 1000));
+        const id = await this._again([queue], () =>
+          boss.sendThrottled(queue, envelope, options, seconds, key),
+        );
+        ids.push(id ?? (await this._holder(queue, key, true)));
         continue;
       }
-      const id = await boss.send(queue, envelope, this._options(job));
-      ids.push(id ?? (job.key === undefined ? '' : await this._holder(queue, job.key)));
+      const id = await this._again([queue], () => boss.send(queue, envelope, this._options(job)));
+      ids.push(id ?? (key === undefined ? '' : await this._holder(queue, key)));
     }
     await this._notify([queue]);
     return ids;
@@ -320,14 +334,16 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     for (const queue of queues) {
       await this._ensure(queue);
     }
-    const ids = await boss.flow(
-      jobs.map((j) => ({
-        ref: j.ref,
-        name: j.queue,
-        data: { h: { ...j.headers }, v: j.value } satisfies Envelope,
-        options: this._options(j),
-        ...(j.dependsOn.length === 0 ? {} : { dependsOn: [...j.dependsOn] }),
-      })),
+    const ids = await this._again(queues, () =>
+      boss.flow(
+        jobs.map((j) => ({
+          ref: j.ref,
+          name: j.queue,
+          data: { h: { ...j.headers }, v: j.value } satisfies Envelope,
+          options: this._options(j),
+          ...(j.dependsOn.length === 0 ? {} : { dependsOn: [...j.dependsOn] }),
+        })),
+      ),
     );
     await this._notify(queues);
     return ids;
@@ -645,6 +661,40 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       state: states[job.state],
       attempts: job.state === 'created' ? 0 : job.retryCount + 1,
     };
+  }
+
+  /**
+   * Runs a send; when it fails because a queue it writes to is gone (deleted on the server after
+   * it was created here), forgets the queues, creates them again and runs the send once more.
+   */
+  private async _again<T>(queues: readonly string[], send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (e) {
+      if (!this._isMissing(e)) {
+        throw e;
+      }
+      for (const queue of queues) {
+        this._created.delete(queue);
+      }
+      for (const queue of queues) {
+        await this._ensure(queue);
+      }
+      return await send();
+    }
+  }
+
+  /** Whether an error of pg-boss says that a queue (or its own table) does not exist. */
+  private _isMissing(e: unknown): boolean {
+    if (typeof e !== 'object' || e === null) {
+      return false;
+    }
+    const { code, message } = e as { readonly code?: unknown; readonly message?: unknown };
+    return (
+      code === QUEUE_NOT_FOUND ||
+      code === UNDEFINED_TABLE ||
+      (typeof message === 'string' && QUEUE_MISSING.test(message))
+    );
   }
 
   /** Creates the queue once; another process may create it at the same time. */

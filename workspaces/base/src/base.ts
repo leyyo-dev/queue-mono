@@ -150,6 +150,8 @@ interface QueueReader {
   readonly start: () => Promise<WireProcessor>;
   processor: WireProcessor | undefined;
   isPaused: boolean;
+  /** Ends the tries in the background after a resume that failed (`_queueRetryResume`). */
+  resuming?: AbortController | undefined;
 }
 
 /** A job to add. */
@@ -786,6 +788,7 @@ export abstract class QueueBase<
     this._queueEpoch++;
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
+    this._queueReaders.forEach((r) => r.resuming?.abort());
     this._queueReaders.clear();
     const isFromHandler = running.some((p) => this._queueIsOwnTurn(p));
     // From a handler, its own worker's stop waits for that handler: it is not waited for.
@@ -1360,6 +1363,7 @@ export abstract class QueueBase<
       queue,
       stop: async () => {
         this._queueReaders.delete(reader);
+        reader.resuming?.abort();
         const processor = reader.processor;
         reader.processor = undefined;
         if (processor !== undefined && this._queueProcessors.delete(processor)) {
@@ -1437,7 +1441,12 @@ export abstract class QueueBase<
   /** Stops the workers the command names; their jobs wait in the queue. */
   private async _queuePauseReaders(command: MessagingReaderCommand): Promise<void> {
     for (const reader of [...this._queueReaders]) {
-      if (reader.isPaused || !messagingCommandTool.matches(command, reader.endpoint)) {
+      if (!messagingCommandTool.matches(command, reader.endpoint)) {
+        continue;
+      }
+      // A pause ends the tries of a failed resume; the next resume begins them again.
+      reader.resuming?.abort();
+      if (reader.isPaused) {
         continue;
       }
       reader.isPaused = true;
@@ -1450,39 +1459,111 @@ export abstract class QueueBase<
     }
   }
 
-  /** Starts again the paused workers the command names, when no other pause holds them. */
+  /**
+   * Starts again the paused workers the command names, when no other pause holds them. A worker
+   * that cannot start is logged, stays paused (never a worker lost between the two states) and is
+   * tried again in the background with a growing wait (`_queueRetryResume`), so it never stays
+   * paused once nothing holds it; the other workers still resume.
+   */
   private async _queueResumeReaders(command: MessagingReaderCommand): Promise<void> {
     for (const reader of [...this._queueReaders]) {
-      if (
-        !reader.isPaused ||
-        !messagingCommandTool.matches(command, reader.endpoint) ||
-        messagingCommandTool.pauseOf('queue', reader.endpoint) !== undefined
-      ) {
+      if (!messagingCommandTool.matches(command, reader.endpoint)) {
         continue;
       }
-      reader.isPaused = false;
-      let processor: WireProcessor;
-      try {
-        processor = await reader.start();
-      } catch (e) {
-        // Still paused: a later resume tries again; never a worker lost between the two states.
-        // The other workers still resume.
-        reader.isPaused = true;
-        log.error('a paused worker could not start again; it stays paused', e, {
+      const result = await this._queueTryResume(reader, command);
+      if (result !== undefined) {
+        log.error('a paused worker could not start again; trying later', result, {
           queue: this.name,
           name: reader.endpoint.target,
         });
-        continue;
+        this._queueRetryResume(reader, command);
       }
-      // Stopped or paused again meanwhile: the worker, the connection or a pause came first.
-      if (!this._queueIsWanted(reader)) {
-        await processor.stop();
-        continue;
-      }
-      reader.processor = processor;
-      this._queueProcessors.add(processor);
-      this._queueTellPaused(reader, command, false);
     }
+  }
+
+  /**
+   * One try to start a paused worker again: `undefined` when it runs or need not (it is not paused,
+   * gone, or a pause holds it), otherwise why it could not start. It stays paused then.
+   */
+  private async _queueTryResume(
+    reader: QueueReader,
+    command: MessagingReaderCommand,
+  ): Promise<unknown> {
+    if (
+      !reader.isPaused ||
+      !this._queueReaders.has(reader) ||
+      messagingCommandTool.pauseOf('queue', reader.endpoint) !== undefined
+    ) {
+      return undefined;
+    }
+    reader.isPaused = false;
+    let processor: WireProcessor;
+    try {
+      processor = await reader.start();
+    } catch (e) {
+      reader.isPaused = true;
+      return e ?? new QueueUnavailableError({ queue: this.name, op: 'resume' });
+    }
+    // Stopped or paused again meanwhile: the worker, the connection or a pause came first.
+    if (!this._queueIsWanted(reader)) {
+      await processor.stop();
+      return undefined;
+    }
+    reader.processor = processor;
+    this._queueProcessors.add(processor);
+    this._queueTellPaused(reader, command, false);
+    return undefined;
+  }
+
+  /**
+   * Tries to start a worker whose resume failed again in the background, with the growing wait of
+   * `retryDelayOf`, until it runs, a pause holds it, it is stopped or the connection closes. Each
+   * failure is logged.
+   */
+  private _queueRetryResume(reader: QueueReader, command: MessagingReaderCommand): void {
+    if (reader.resuming !== undefined && !reader.resuming.signal.aborted) {
+      return;
+    }
+    const controller = new AbortController();
+    reader.resuming = controller;
+    const signal = controller.signal;
+    // Read anew after every await: the compiler would narrow `signal.aborted`.
+    const isStopped = (): boolean => signal.aborted;
+    void (async () => {
+      for (let failures = 1; !isStopped(); failures++) {
+        await this.wait(this.retryDelayOf(failures), signal);
+        if (isStopped()) {
+          return;
+        }
+        let result: unknown;
+        try {
+          result = await this._queueTryResume(reader, command);
+        } catch (e) {
+          result = e;
+        }
+        if (result === undefined) {
+          if (!reader.isPaused) {
+            log.info('a paused worker started again', {
+              queue: this.name,
+              name: reader.endpoint.target,
+            });
+          }
+          return;
+        }
+        if (isStopped()) {
+          return;
+        }
+        log.warn('a paused worker could not start again; trying later', result, {
+          queue: this.name,
+          name: reader.endpoint.target,
+          failures,
+        });
+      }
+    })().finally(() => {
+      if (reader.resuming === controller) {
+        reader.resuming = undefined;
+      }
+    });
   }
 
   /** Whether a worker still runs and is not paused; read anew after an await. */

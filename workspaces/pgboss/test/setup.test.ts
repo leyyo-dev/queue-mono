@@ -228,3 +228,54 @@ describe('[3.5] a start that fails', () => {
     }
   });
 });
+
+describe('[3.6] a queue deleted on the server', () => {
+  test('[3.6.1] a send to a queue deleted after it was created creates it again and is sent once more', async () => {
+    const queue = QueuePgboss.create('deleted').configure(NOWHERE).attach();
+    const queues = new Map<string, object>();
+    const calls: string[] = [];
+    const inner = queue as unknown as {
+      _boss: unknown;
+      enqueue(queue: string, jobs: readonly object[]): Promise<string[]>;
+    };
+    inner._boss = {
+      getQueue: (name: string) => Promise.resolve(queues.get(name) ?? null),
+      createQueue: (name: string, options: object) => {
+        calls.push(`create ${name}`);
+        queues.set(name, { name, policy: 'standard', ...options });
+        return Promise.resolve();
+      },
+      send: (name: string) => {
+        if (!queues.has(name)) {
+          calls.push(`missing ${name}`);
+          // As pg-boss throws it for a queue its insert finds deleted.
+          return Promise.reject(
+            Object.assign(new Error(`Queue ${name} does not exist`), {
+              code: 'PGBOSS_QUEUE_NOT_FOUND',
+            }),
+          );
+        }
+        calls.push(`send ${name}`);
+        return Promise.resolve(`id${String(calls.length)}`);
+      },
+    };
+    const job = { headers: {}, value: '{}', retries: 0, retryDelayMs: 0, isBackoff: false };
+    const wire = { ...job, priority: 0, delayMs: 0 };
+    try {
+      await inner.enqueue('emails.send-welcome', [wire]);
+      // Deleted on the server; the connection still remembers it as created.
+      queues.delete('emails.send-welcome');
+      const ids = await inner.enqueue('emails.send-welcome', [wire]);
+      testMatch.same(calls, [
+        'create emails.send-welcome',
+        'send emails.send-welcome',
+        'missing emails.send-welcome',
+        'create emails.send-welcome',
+        'send emails.send-welcome',
+      ]);
+      testMatch.same(ids, ['id5']);
+    } finally {
+      inner._boss = undefined;
+    }
+  });
+});
