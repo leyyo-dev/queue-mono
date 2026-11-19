@@ -465,7 +465,7 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 
-const log = logger.named('leyyo.queue');
+const log = logger.named('leyyo.queue.QueueBase');
 
 /** The waits of `retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %. */
 const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 } as const;
@@ -716,6 +716,7 @@ export abstract class QueueBase<
     if (shared !== undefined) {
       log.info('a queue connection shares a connection', {
         queue: this.name,
+        driver: this.tech,
         connection: shared.name,
       });
     }
@@ -815,6 +816,7 @@ export abstract class QueueBase<
       closing.catch((e: unknown) => {
         log.warn('a queue connection closed from its own handler did not close', e, {
           queue: this.name,
+          driver: this.tech,
         });
       });
       return;
@@ -841,6 +843,7 @@ export abstract class QueueBase<
       }
       log.warn('a queue connection did not close within callTimeoutMs; the close is given up', e, {
         queue: this.name,
+        driver: this.tech,
       });
     }
   }
@@ -938,6 +941,7 @@ export abstract class QueueBase<
       .catch((e: unknown) => {
         log.warn('what a timed-out call made later could not be released', e, {
           queue: this.name,
+          driver: this.tech,
           op,
         });
       });
@@ -1386,6 +1390,7 @@ export abstract class QueueBase<
     processor.stop().catch((e: unknown) => {
       log.warn('a queue worker stopped from its own handler did not stop', e, {
         queue: this.name,
+        driver: this.tech,
       });
     });
   }
@@ -1474,6 +1479,7 @@ export abstract class QueueBase<
       if (result !== undefined) {
         log.error('a paused worker could not start again; trying later', result, {
           queue: this.name,
+          driver: this.tech,
           name: reader.endpoint.target,
         });
         this._queueRetryResume(reader, command);
@@ -1545,6 +1551,7 @@ export abstract class QueueBase<
           if (!reader.isPaused) {
             log.info('a paused worker started again', {
               queue: this.name,
+              driver: this.tech,
               name: reader.endpoint.target,
             });
           }
@@ -1555,6 +1562,7 @@ export abstract class QueueBase<
         }
         log.warn('a paused worker could not start again; trying later', result, {
           queue: this.name,
+          driver: this.tech,
           name: reader.endpoint.target,
           failures,
         });
@@ -1895,6 +1903,7 @@ export abstract class QueueBase<
     ) {
       // No try reads it better: it fails for good, never with a NaN version to the handler.
       log.error('a job with an invalid data-version fails', {
+        driver: this.tech,
         queue,
         jobId: wire.id,
         dataVersion: version.slice(0, 32),
@@ -1911,6 +1920,7 @@ export abstract class QueueBase<
     } catch (e) {
       // The native message of a parse error quotes the payload; only its name and the size go out.
       log.error('a job is not JSON', {
+        driver: this.tech,
         queue,
         jobId: wire.id,
         error: e instanceof Error ? e.name : typeof e,
@@ -1968,11 +1978,17 @@ export abstract class QueueBase<
         log.error(
           'a timed-out job did not end within its grace; it is given back while its handler still runs',
           e,
-          { queue, jobId: wire.id, attempt: wire.attempt, timeoutMs, graceMs },
+          { driver: this.tech, queue, jobId: wire.id, attempt: wire.attempt, timeoutMs, graceMs },
         );
         return { isOk: false, error: e, isFinal, overrun };
       }
-      log.error('a job failed', e, { queue, jobId: wire.id, attempt: wire.attempt, isFinal });
+      log.error('a job failed', e, {
+        driver: this.tech,
+        queue,
+        jobId: wire.id,
+        attempt: wire.attempt,
+        isFinal,
+      });
       return { isOk: false, error: e, isFinal };
     }
   }

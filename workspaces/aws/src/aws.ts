@@ -93,7 +93,7 @@ const FAILED_RETENTION_SECONDS = 1_209_600;
 /** The suffix SQS gives the name of a FIFO queue. */
 const FIFO = '.fifo';
 
-const log = logger.named('leyyo.queue.aws');
+const log = logger.named('leyyo.queue.QueueAws');
 
 /** Whether SQS answered that the queue does not exist (it was deleted, or its URL is stale). */
 const isMissingQueue = (e: unknown): boolean =>

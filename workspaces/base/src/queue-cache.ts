@@ -24,7 +24,7 @@ export interface QueueCache<V> {
   clear(): V[];
 }
 
-const log = logger.named('leyyo.queue');
+const log = logger.named('leyyo.queue.QueueCache');
 
 /** A `QueueCache` on a `Map`, which keeps its keys in the order they were set. */
 export class QueueCacheImpl<V> implements QueueCache<V> {

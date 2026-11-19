@@ -59,7 +59,7 @@ interface Envelope {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const log = logger.named('leyyo.queue.pgboss');
+const log = logger.named('leyyo.queue.QueuePgboss');
 
 /**
  * SQLSTATEs of refused credentials or grants: invalid authorization (28000), a wrong password

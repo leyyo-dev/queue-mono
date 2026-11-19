@@ -319,6 +319,7 @@ describe('[5.6] what a worker takes from a job', () => {
     assert.equal(calls, 0);
     const line = lines.find((l) => l.message === 'a job is not JSON');
     testMatch.same(line?.fields, {
+      driver: 'memory',
       queue: 'emails.send-welcome',
       jobId: id,
       error: 'SyntaxError',

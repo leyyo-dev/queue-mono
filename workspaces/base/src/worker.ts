@@ -20,7 +20,7 @@ import type { Job, ProcessOptions, Processor } from './base.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { queues } from './pool.ts';
 
-const log = logger.named('leyyo.queue.workers');
+const log = logger.named('leyyo.queue.WorkerPool');
 
 /** A worker method of an optional connection that is down, started once the connection is back. */
 interface WaitingWorker {

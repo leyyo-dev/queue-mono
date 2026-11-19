@@ -64,7 +64,7 @@ const FAILED_KEEP_SECONDS = 604_800;
 /** The most failed jobs of a queue BullMQ keeps by default. */
 const FAILED_KEEP_COUNT = 10_000;
 
-const log = logger.named('leyyo.queue.bullmq');
+const log = logger.named('leyyo.queue.QueueBullmq');
 
 /** The start of a Redis reply that refuses the credentials or a command of the user (ACL). */
 const AUTH_REPLY = /^(NOAUTH|WRONGPASS|NOPERM)\b/;
