@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { randomUUID } from 'node:crypto';
 import { asl, DeveloperError, messaging, ValidationError } from '@leyyo/core';
 import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
@@ -15,15 +15,6 @@ export interface QueueSuiteTarget {
 export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
-async function until(check: () => boolean | Promise<boolean>, timeoutMs: number): Promise<void> {
-  const end = Date.now() + timeoutMs;
-  while (!(await check())) {
-    if (Date.now() > end) {
-      throw new Error('timed out');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
 
 /**
  * The behaviour every queue driver must have:
@@ -54,10 +45,13 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       return undefined;
     }
     let info: JobInfo | undefined;
-    await until(async () => {
-      info = await queue.getJob(queueName, id);
-      return info?.state === state;
-    }, waitMs);
+    await testTool.until(
+      async () => {
+        info = await queue.getJob(queueName, id);
+        return info?.state === state;
+      },
+      { timeoutMs: waitMs, intervalMs: 25 },
+    );
     return info;
   };
 
@@ -96,7 +90,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           queue.add(queueName, { data: { to: 'a' }, dataVersion: 2, headers: { tenant: 't1' } }),
         { correlationId: 'corr-1' },
       );
-      await until(() => got.length === 1, waitMs);
+      await testTool.until(() => got.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       const info = await settled(queueName, id, 'completed');
       testMatch.like(got[0], { queue: queueName, id, data: { to: 'a' }, dataVersion: 2 });
       assert.equal(got[0]?.attempt, 1);
@@ -123,7 +117,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         [1, 2, 3, 4, 5, 6].map((data) => ({ data })),
       );
       assert.equal(new Set(ids).size, 6);
-      await until(() => runs.length >= 6, waitMs);
+      await testTool.until(() => runs.length >= 6, { timeoutMs: waitMs, intervalMs: 25 });
       await pause(200);
       testMatch.same([...runs].sort(), [1, 2, 3, 4, 5, 6]);
       await Promise.all([one.stop(), two.stop()]);
@@ -153,7 +147,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 3, retryDelayMs: 10 });
-      await until(() => attempts.length === 3, waitMs);
+      await testTool.until(() => attempts.length === 3, { timeoutMs: waitMs, intervalMs: 25 });
       const info = await settled(queueName, id, 'completed');
       await pause(500);
       testMatch.same(attempts, [1, 2, 3]);
@@ -172,7 +166,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 1, retryDelayMs: 10 });
-      await until(() => runs === 2, waitMs);
+      await testTool.until(() => runs === 2, { timeoutMs: waitMs, intervalMs: 25 });
       const info = await settled(queueName, id, 'failed');
       await pause(1500);
       assert.equal(runs, 2);
@@ -191,7 +185,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {}, retries: 3, retryDelayMs: 10 });
-      await until(() => runs === 1, waitMs);
+      await testTool.until(() => runs === 1, { timeoutMs: waitMs, intervalMs: 25 });
       const info = await settled(queueName, id, 'failed');
       await pause(1500);
       assert.equal(runs, 1);
@@ -216,7 +210,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       if (queue.hasJobState) {
         assert.equal((await queue.getJob(queueName, id))?.state, 'delayed');
       }
-      await until(() => ranAt > 0, waitMs);
+      await testTool.until(() => ranAt > 0, { timeoutMs: waitMs, intervalMs: 25 });
       assert.ok(ranAt - addedAt >= 1900);
       await processor.stop();
     });
@@ -241,7 +235,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           return Promise.resolve();
         },
       });
-      await until(() => order.length === 3, waitMs);
+      await testTool.until(() => order.length === 3, { timeoutMs: waitMs, intervalMs: 25 });
       testMatch.same(order, ['high', 'mid', 'low']);
       await processor.stop();
     });
@@ -259,7 +253,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       await queue.add(queueName, { data: {} });
-      await until(() => isStarted, waitMs);
+      await testTool.until(() => isStarted, { timeoutMs: waitMs, intervalMs: 25 });
       await processor.stop();
       assert.equal(isDone, true);
     });
@@ -282,7 +276,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: {} });
-      await until(() => isDone, waitMs);
+      await testTool.until(() => isDone, { timeoutMs: waitMs, intervalMs: 25 });
       const info = await settled(queueName, id, 'completed');
       if (queue.hasProgress) {
         testMatch.same(errors, []);
@@ -319,12 +313,12 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           return Promise.resolve();
         },
       });
-      await until(() => runs.length === 1, waitMs);
+      await testTool.until(() => runs.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       await settled(queueName, first, 'completed');
       await pause(300);
       const later = await queue.add(queueName, { data: 4, key: 'user-1' });
       assert.notEqual(later, first);
-      await until(() => runs.length === 2, waitMs);
+      await testTool.until(() => runs.length === 2, { timeoutMs: waitMs, intervalMs: 25 });
       testMatch.same(runs, [1, 4]);
       await processor.stop();
     });
@@ -353,7 +347,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           return Promise.resolve();
         },
       });
-      await until(() => runs.length === 1, waitMs);
+      await testTool.until(() => runs.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       await settled(queueName, first, 'completed');
       const again = await queue.add(queueName, { data: 2, key: 'user-1', throttleMs: 10_000 });
       assert.equal(again, first);
@@ -403,7 +397,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         { data: 'a', group: 'a' },
         { data: 'b', group: 'b' },
       ]);
-      await until(() => done === 4, waitMs * 2);
+      await testTool.until(() => done === 4, { timeoutMs: waitMs * 2, intervalMs: 25 });
       assert.equal(most.get('a'), 1);
       await processor.stop();
     }, 60_000);
@@ -431,7 +425,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
           return Promise.resolve();
         },
       });
-      await until(() => startedAt.length === 4, waitMs);
+      await testTool.until(() => startedAt.length === 4, { timeoutMs: waitMs, intervalMs: 25 });
       assert.ok((startedAt[2] ?? 0) - (startedAt[0] ?? 0) >= 900);
       await processor.stop();
     }, 60_000);
@@ -460,7 +454,10 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         { data: 1, retries: 0 },
         { data: 2, retries: 0 },
       ]);
-      await until(async () => (await queue.listFailed(queueName)).pagination.total === 2, waitMs);
+      await testTool.until(async () => (await queue.listFailed(queueName)).pagination.total === 2, {
+        timeoutMs: waitMs,
+        intervalMs: 25,
+      });
       const page = await queue.listFailed(queueName, { limit: 1, offset: 0 });
       testMatch.same(page.pagination, { limit: 1, offset: 0, total: 2 });
       assert.equal(page.items.length, 1);
@@ -473,10 +470,16 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       );
       isFailing = false;
       await queue.retryFailed(queueName, [first, 'no-such-job']);
-      await until(() => runs.filter((r) => r === 1).length === 2, waitMs);
+      await testTool.until(() => runs.filter((r) => r === 1).length === 2, {
+        timeoutMs: waitMs,
+        intervalMs: 25,
+      });
       await settled(queueName, first, 'completed');
       await queue.removeFailed(queueName, [second]);
-      await until(async () => (await queue.listFailed(queueName)).pagination.total === 0, waitMs);
+      await testTool.until(async () => (await queue.listFailed(queueName)).pagination.total === 0, {
+        timeoutMs: waitMs,
+        intervalMs: 25,
+      });
       assert.equal(runs.filter((r) => r === 2).length, 1);
       await processor.stop();
     }, 60_000);
@@ -495,7 +498,10 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const id = await queue.add(queueName, { data: 1, retries: 1, retryDelayMs: 0 });
-      await until(async () => (await queue.listFailed(queueName)).pagination.total === 1, waitMs);
+      await testTool.until(async () => (await queue.listFailed(queueName)).pagination.total === 1, {
+        timeoutMs: waitMs,
+        intervalMs: 25,
+      });
       const { items } = await queue.listFailed(queueName);
       assert.equal(tries, 2);
       testMatch.same(
@@ -540,7 +546,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       });
       const ids = await queue.addFlow([report, ...parts]);
       testMatch.same(Object.keys(ids).sort(), ['a', 'b', 'report']);
-      await until(() => order.length === 3, waitMs * 2);
+      await testTool.until(() => order.length === 3, { timeoutMs: waitMs * 2, intervalMs: 25 });
       assert.equal(order[2], 'report');
       await settled(queueName, ids['report'] ?? '', 'completed');
       await processor.stop();
@@ -574,7 +580,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       if (queue.hasJobState) {
         assert.equal((await queue.getJob(queueName, ids[2] ?? ''))?.state, 'delayed');
       }
-      await until(() => runs.length === 1, waitMs);
+      await testTool.until(() => runs.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       await pause(2500);
       testMatch.same(
         runs.map((r) => r.data),
@@ -606,11 +612,11 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       const first = await queue.add(queueName, { data: 1, key: 'index-1', debounceMs: 500 });
-      await until(() => runs.length === 1, waitMs);
+      await testTool.until(() => runs.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       const during = await queue.add(queueName, { data: 2, key: 'index-1', debounceMs: 500 });
       assert.notEqual(during, first);
       release();
-      await until(() => runs.length === 2, waitMs);
+      await testTool.until(() => runs.length === 2, { timeoutMs: waitMs, intervalMs: 25 });
       await pause(1500);
       testMatch.same(runs, [
         { id: first, data: 1 },
@@ -648,7 +654,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       await queue.add(queueName, { data: 1 });
-      await until(() => finished.length > 0, waitMs);
+      await testTool.until(() => finished.length > 0, { timeoutMs: waitMs, intervalMs: 25 });
       assert.equal(finished[0], true);
       assert.ok(Date.now() - started < waitMs);
     });
@@ -666,7 +672,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
         },
       });
       await queue.add(queueName, { data: 1 });
-      await until(() => finished.length > 0, waitMs);
+      await testTool.until(() => finished.length > 0, { timeoutMs: waitMs, intervalMs: 25 });
       assert.equal(finished[0], true);
       assert.equal(queue.isConnected, false);
       await queue.connect();

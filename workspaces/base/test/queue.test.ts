@@ -288,7 +288,7 @@ describe('[5.6] what a worker takes from a job', () => {
       tenant.set('tenantId', 't-7');
       await queue.add('emails.send-welcome', { data: {} });
     });
-    await until(() => isDone);
+    await testTool.until(() => isDone, { timeoutMs: 1000 });
     await processor.stop();
     const [job] = queue.native.values();
     assert.equal(job?.wire.headers['baggage'], 'test.queue.Tenant.tenantId=%22t-7%22');
@@ -321,7 +321,7 @@ describe('[5.6] what a worker takes from a job', () => {
         return Promise.resolve();
       },
     });
-    await until(() => queue.native.get(id)?.state === 'failed');
+    await testTool.until(() => queue.native.get(id)?.state === 'failed', { timeoutMs: 1000 });
     await processor.stop();
     assert.equal(calls, 0);
     const line = lines.find((l) => l.message === 'a job is not JSON');
@@ -395,12 +395,6 @@ describe('[5.7] job timeout', () => {
 });
 
 /** Waits until `check` holds, at most a second. */
-async function until(check: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 100 && !check(); tries++) {
-    await testTool.settle(10);
-  }
-  assert.equal(check(), true);
-}
 
 describe('[5.8] timed-out jobs', () => {
   afterEach(() => {
@@ -634,7 +628,9 @@ describe('[5.9] data versions', () => {
         return Promise.resolve();
       },
     });
-    await until(() => queue.native.get(bad)?.state === 'failed' && got.length === 1);
+    await testTool.until(() => queue.native.get(bad)?.state === 'failed' && got.length === 1, {
+      timeoutMs: 1000,
+    });
     await processor.stop();
     testMatch.same(got, [['none', 1]]);
     assert.equal(queue.native.get(bad)?.attempts, 1);
