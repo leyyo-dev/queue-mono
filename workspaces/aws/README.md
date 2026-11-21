@@ -18,6 +18,16 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 queue
+🟩 aws
+🟩 sqs
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/queue-aws
 
 The AWS drivers of the Leyyo job queue: jobs in Amazon SQS, for services that run on AWS. Events

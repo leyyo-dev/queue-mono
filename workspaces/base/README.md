@@ -12,6 +12,15 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 queue
+🟩 jobs
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/queue
 
 The job queue base of the Leyyo platform for Node.js: named queue connections, jobs taken by one

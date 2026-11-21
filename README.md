@@ -18,6 +18,13 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 monorepo
+
+🟦 typescript
+
+🟥 x-monorepo
+
 # @leyyo/queue-mono
 
 Job queues of the Leyyo platform for Node.js: the queue base and its drivers. A queue connection

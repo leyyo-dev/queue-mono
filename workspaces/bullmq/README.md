@@ -22,6 +22,16 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 queue
+🟩 bullmq
+🟩 redis
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/queue-bullmq
 
 The BullMQ driver of the Leyyo job queue: jobs in Redis, on a connection of

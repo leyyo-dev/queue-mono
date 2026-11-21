@@ -22,6 +22,16 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 queue
+🟩 pg-boss
+🟩 postgres
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/queue-pgboss
 
 The pg-boss driver of the Leyyo job queue: jobs in PostgreSQL, on a database of
