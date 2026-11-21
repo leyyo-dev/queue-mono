@@ -199,7 +199,10 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       ['endpoint', endpoint],
     ] as const) {
       if (value !== undefined && this._library[key] !== undefined) {
-        log.warn(`${key} of .native(...) is overridden by the options`, { queue: this.name });
+        log.warn('an option of .native(...) is overridden by the options', {
+          option: key,
+          queue: this.name,
+        });
       }
     }
     const client = new SQSClient({
