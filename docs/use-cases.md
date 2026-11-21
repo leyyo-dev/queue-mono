@@ -160,7 +160,7 @@ processor; versions go into the queue name or the payload.
 **What Leyyo offers.** Every job runs in an `event` context with the correlation id of the call
 that added it, and the `messaging` fields (driver, queue, job id, try). `add` takes a `dataVersion`
 that travels as `data-version`; propagated context fields go in the W3C `baggage` header, taken
-only when the connection trusts it (`isBaggageTrusted`, off by default).
+only when the connection trusts it (`propagation.fromInbound`: the connection's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); `isBaggageTrusted`, `PROPAGATION_TRUSTED_KINDS=event`).
 
 **What it brings.**
 

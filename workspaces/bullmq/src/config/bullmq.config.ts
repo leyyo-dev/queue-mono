@@ -56,7 +56,11 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `QUEUE_BULLMQ_MAX_QUEUES`: the most queues the connection keeps clients and markers for; 1000 when missing. */
   @Field('leyyo.core.Integer | undefined') maxQueues: number | undefined;
-  /** `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header; off when missing. */
+  /**
+   * `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header. The connection's own
+   * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
+   * default).
+   */
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
   /** `QUEUE_BULLMQ_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
   @Field('leyyo.core.Integer | undefined') jobTimeoutMs: number | undefined;

@@ -67,8 +67,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Every job runs in an `event` context (`ctx.9.3`): `messaging` holds the driver as `system`, the
   queue as `destination`, the job id as `messageId` and the try as `attempt`. The correlation id
   travels in `correlation-id`, the fields marked `propagate` in `baggage`, as in the broker; a
-  worker reads the baggage only when the connection trusts it (`isBaggageTrusted`, off by
-  default). A job that is not JSON is logged with its size and the error's name, never the parse
+  worker reads the baggage only when the connection trusts it (`propagation.fromInbound`:
+  the connection's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); `isBaggageTrusted`). A job that is not JSON is logged with its size and the error's name, never the parse
   error's text, which quotes the payload.
 - A failed job keeps only the name of its error (the `reason` of `listFailed`), in every driver:
   never the handler's message or stack, which may hold the job's data.

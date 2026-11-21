@@ -90,8 +90,9 @@ export interface QueueOptions {
   readonly maxQueues?: number | undefined;
   /**
    * Whether a worker takes the context fields of a job's W3C `baggage` header (the fields marked
-   * `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can add a job cannot
-   * set them. Turn it on only for a queue inside the platform, where every producer is a service
+   * `propagate`, `propagation` of `@leyyo/core`). The connection's own setting wins; without one
+   * `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default), so whoever can add a
+   * job cannot set them. Turn it on only for a queue inside the platform, where every producer is a service
    * of it. The connection writes the header when it adds a job either way.
    */
   readonly isBaggageTrusted?: boolean | undefined;
@@ -1938,7 +1939,8 @@ export abstract class QueueBase<
       progress: (percent) => this._queueProgress(wire, percent),
     };
     const correlationId = correlation.fromEvent(wire.headers);
-    const isBaggageTrusted = this.resolved().isBaggageTrusted === true;
+    // The connection's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
+    const trusted = this.resolved().isBaggageTrusted;
     const timeoutMs = this.jobTimeoutMs();
     const graceMs = this.jobGraceMs();
     // A timed-out try that did not end within its grace: it still runs.
@@ -1953,9 +1955,7 @@ export abstract class QueueBase<
             messageId: wire.id,
             attempt: wire.attempt,
           });
-          if (isBaggageTrusted) {
-            propagation.fromHeaders(wire.headers);
-          }
+          propagation.fromInbound(wire.headers, { trusted });
           wire.writeCallFields?.();
           return this._queueTimed(
             (signal) => handler({ ...job, signal }),

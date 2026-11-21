@@ -1,7 +1,14 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { getEventListeners } from 'node:events';
-import { asl, defineAslRules, DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
+import {
+  asl,
+  config,
+  defineAslRules,
+  DeveloperError,
+  HandlerTimeoutError,
+  logger,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   MAX_PRIORITY,
@@ -327,6 +334,25 @@ describe('[5.6] what a worker takes from a job', () => {
     });
     assert.ok(!JSON.stringify(lines).includes('s3cr3t'));
     logger.$testReset();
+  });
+
+  test('[5.6.4] without a setting of the connection, PROPAGATION_TRUSTED_KINDS decides by the worker kind', async () => {
+    const load = (kinds: string): void => {
+      config.$testReset();
+      config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: kinds }, 'env')] });
+    };
+    try {
+      load('grpc;event');
+      testMatch.same(await seenTenant(), ['t-7']);
+      queues.$testReset();
+      // The connection's own setting wins over the list.
+      testMatch.same(await seenTenant(false), [undefined]);
+      queues.$testReset();
+      load('grpc');
+      testMatch.same(await seenTenant(), [undefined]);
+    } finally {
+      config.$testReset();
+    }
   });
 });
 

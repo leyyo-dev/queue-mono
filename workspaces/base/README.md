@@ -85,9 +85,9 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
   when its lock ran out (`lockDurationMs`, `maxStalledCount`), SQS when the message shows again.
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the connection
   always writes when it adds a job. A worker takes them only when the connection trusts it:
-  `isBaggageTrusted: true` (`QUEUE_{DRIVER}_IS_BAGGAGE_TRUSTED`), off by default, since whoever can
-  add a job could set them otherwise. A queue inside the platform, where every producer is a
-  service of it, turns it on.
+  `isBaggageTrusted: true` (`QUEUE_{DRIVER}_IS_BAGGAGE_TRUSTED`). The connection's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); workers run in the `event` kind
+  (`PROPAGATION_TRUSTED_KINDS=event`). Whoever can add a job could set them otherwise, so only a
+  queue inside the platform, where every producer is a service of it, turns it on.
 - A job that is not JSON fails at once and is logged with its queue, id, the error's name and its
   size; never with the parse error's own text, which quotes the payload.
 - BullMQ and pg-boss run on a connection of `@leyyo/cache-ioredis` and `@leyyo/sql-postgres`
