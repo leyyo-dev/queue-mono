@@ -59,11 +59,11 @@ function tagged(n: number, url: string, isCluster: boolean): void {
     const end = Date.now() + 10_000;
     let state: string | undefined;
     while (state !== 'completed' && Date.now() < end) {
-      state = (await bull.getJob(queueName, id))?.state;
+      state = (await bull.findJob(queueName, id))?.state;
       await testTool.settle(25);
     }
     testMatch.same(got, [{ queue: queueName, id }]);
-    testMatch.like(await bull.getJob(queueName, id), { queue: queueName, id });
+    testMatch.like(await bull.findJob(queueName, id), { queue: queueName, id });
     assert.equal(processor.queue, queueName);
     await processor.stop();
 

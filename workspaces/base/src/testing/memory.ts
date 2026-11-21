@@ -120,7 +120,7 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     return Promise.resolve(ids);
   }
 
-  protected findJob(queue: string, id: string): Promise<JobInfo | undefined> {
+  protected readJob(queue: string, id: string): Promise<JobInfo | undefined> {
     const job = this._jobs.get(id);
     if (job?.queue !== queue) {
       return Promise.resolve(undefined);

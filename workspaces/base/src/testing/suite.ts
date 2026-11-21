@@ -47,7 +47,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     let info: JobInfo | undefined;
     await testTool.until(
       async () => {
-        info = await queue.getJob(queueName, id);
+        info = await queue.findJob(queueName, id);
         return info?.state === state;
       },
       { timeoutMs: waitMs, intervalMs: 25 },
@@ -125,10 +125,10 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
 
     test(`[${n}.1.3] knows no job it never had, or says it cannot tell`, async () => {
       if (queue.hasJobState) {
-        assert.equal(await queue.getJob(name('send-mail'), randomUUID()), undefined);
+        assert.equal(await queue.findJob(name('send-mail'), randomUUID()), undefined);
       } else {
         await assert.rejects(
-          queue.getJob(name('send-mail'), randomUUID()),
+          queue.findJob(name('send-mail'), randomUUID()),
           testMatch.error({ code: 'leyyo.queue.no-job-state' }),
         );
       }
@@ -208,7 +208,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       const addedAt = Date.now();
       const id = await queue.add(queueName, { data: {}, delayMs: 2000 });
       if (queue.hasJobState) {
-        assert.equal((await queue.getJob(queueName, id))?.state, 'delayed');
+        assert.equal((await queue.findJob(queueName, id))?.state, 'delayed');
       }
       await testTool.until(() => ranAt > 0, { timeoutMs: waitMs, intervalMs: 25 });
       assert.ok(ranAt - addedAt >= 1900);
@@ -578,7 +578,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       }
       const lastAt = Date.now() - 400;
       if (queue.hasJobState) {
-        assert.equal((await queue.getJob(queueName, ids[2] ?? ''))?.state, 'delayed');
+        assert.equal((await queue.findJob(queueName, ids[2] ?? ''))?.state, 'delayed');
       }
       await testTool.until(() => runs.length === 1, { timeoutMs: waitMs, intervalMs: 25 });
       await pause(2500);

@@ -122,7 +122,7 @@ describe('[7.1] worker', () => {
     });
     await testTool.settle(20);
     assert.equal(got.length, 0);
-    testMatch.like(await queue.getJob('emails.send-welcome', id), {
+    testMatch.like(await queue.findJob('emails.send-welcome', id), {
       state: 'failed',
       attempts: 1,
     });

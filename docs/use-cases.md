@@ -281,7 +281,7 @@ shutdown.
 
 - Retries with a fixed or doubling wait, delays, priorities and unique keys: `@nestjs/bullmq` has
   them through BullMQ.
-- Job state and progress (`getJob`, `job.progress`) on drivers that keep them.
+- Job state and progress (`findJob`, `job.progress`) on drivers that keep them.
 - Prometheus metrics (`queue_jobs_added_total`, `queue_jobs_processed_total`,
   `queue_job_duration_seconds`) and a health check per connection, with no code once
   `@leyyo/app-infra` is imported (Nest: `@willsoto/nestjs-prometheus`, `@nestjs/terminus`).

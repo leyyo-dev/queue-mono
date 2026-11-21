@@ -43,7 +43,7 @@ describe('[5.1] checks', () => {
       );
     }
     assert.equal(
-      await testTool.rejectionCodeOf(() => queue.getJob('emails', '1')),
+      await testTool.rejectionCodeOf(() => queue.findJob('emails', '1')),
       'leyyo.queue.invalid-queue',
     );
   });
@@ -158,7 +158,7 @@ describe('[5.3] progress', () => {
     const id = await queue.add('emails.send-welcome', { data: {} });
     await testTool.settle(20);
     testMatch.same(codes, ['leyyo.queue.invalid-progress']);
-    assert.equal((await queue.getJob('emails.send-welcome', id))?.state, 'completed');
+    assert.equal((await queue.findJob('emails.send-welcome', id))?.state, 'completed');
   });
 });
 
@@ -189,7 +189,7 @@ describe('[5.4] what a driver cannot do', () => {
     );
     const id = await queue.add('emails.send-welcome', { data: {}, priority: 0 });
     assert.equal(
-      await testTool.rejectionCodeOf(() => queue.getJob('emails.send-welcome', id)),
+      await testTool.rejectionCodeOf(() => queue.findJob('emails.send-welcome', id)),
       'leyyo.queue.no-job-state',
     );
     assert.equal(

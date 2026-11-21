@@ -125,14 +125,14 @@ await queues.get().process({
   },
 });
 
-await queues.get().getJob('emails.send-welcome', id); // { state, attempts, progress }
+await queues.get().findJob('emails.send-welcome', id); // { state, attempts, progress }
 ```
 
 - Queue names are `<domain>.<command>` in kebab-case.
 - Every job runs in an `event` context with the correlation id of the call that added it;
   `messaging` holds the driver, the queue, the job id and the try.
 - A driver says what its system cannot do: `hasPriority`, `hasProgress`, `hasJobState`,
-  `hasUniqueKey`; a priority above 0, `job.progress`, `getJob` and a `key` are refused there.
+  `hasUniqueKey`; a priority above 0, `job.progress`, `findJob` and a `key` are refused there.
 - A rejection is a failed try. A `ValidationError` fails the job at once; after its last try a job
   stays `failed` (`JobState`: `waiting`, `delayed`, `active`, `completed`, `failed`).
 - `throttleMs` with a `key` is a throttle: once a job with the key is added, adds of the key within
@@ -204,7 +204,7 @@ export class MailDispatcher {
 
 A queue may be given by its policy (`MessagingPolicy` of `@leyyo/core`, section 7.2 of
 `docs/hooks.md` of leyyo/common-mono) wherever it is given by its name: `process`, `add`,
-`addMany`, `getJob`, `declare`, `@OnJob`, `@Enqueue`. The owner keeps it in its types package:
+`addMany`, `findJob`, `declare`, `@OnJob`, `@Enqueue`. The owner keeps it in its types package:
 
 ```ts
 export const SendWelcome = {
@@ -233,7 +233,7 @@ QueueBullmq.create('reports').configure(QUEUE_BULLMQ_CONFIG).optional();
 ```
 
 When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
-in the background; its calls (`add`, `addMany`, `getJob`, ...) fail at once with
+in the background; its calls (`add`, `addMany`, `findJob`, ...) fail at once with
 `QueueUnavailableError` until it is back, logged once too. A call that fails with
 `QueueUnavailableError` marks it down the same way. Its workers do not stop the start: they start
 once the connection is back. Its health check shows `required: false`, and `usedBy` lists its

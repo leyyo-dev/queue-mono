@@ -88,7 +88,7 @@ QueuePgboss.create('jobs')
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.
 - Retry waits are whole seconds, rounded up; with `isBackoff` pg-boss adds some jitter.
-- A job that fails at once (`ValidationError`) is cancelled; `getJob` reports a cancelled job as
+- A job that fails at once (`ValidationError`) is cancelled; `findJob` reports a cancelled job as
   `failed`. pg-boss keeps no progress (`hasProgress` is `false`).
 - Job ids are UUIDs.
 - `pg-boss` is re-exported for what Leyyo does not offer: `import { pgboss } from '@leyyo/queue-pgboss'`.

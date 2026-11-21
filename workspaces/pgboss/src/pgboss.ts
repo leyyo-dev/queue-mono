@@ -439,7 +439,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
           : undefined;
   }
 
-  protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
+  protected async readJob(queue: string, id: string): Promise<JobInfo | undefined> {
     // pg-boss ids are UUIDs; anything else is a job it never had.
     if (!UUID.test(id)) {
       return undefined;

@@ -321,8 +321,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     return stopping === undefined ? limit : AbortSignal.any([stopping, limit]);
   }
 
-  protected findJob(): Promise<JobInfo | undefined> {
-    // Never called: the base refuses `getJob` when `hasJobState` is false.
+  protected readJob(): Promise<JobInfo | undefined> {
+    // Never called: the base refuses `findJob` when `hasJobState` is false.
     return Promise.resolve(undefined);
   }
 

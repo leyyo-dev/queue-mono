@@ -202,7 +202,7 @@ describe('[10.2] endpoints', () => {
     const processor = await item.process({ queue: mine, handler: () => Promise.resolve() });
     assert.equal(processor.queue, 'reports.build-daily');
     const id = await item.add(closed, { data: { id: 1 } });
-    assert.equal((await item.getJob(closed, id))?.queue, 'emails.send-welcome');
+    assert.equal((await item.findJob(closed, id))?.queue, 'emails.send-welcome');
     await testTool.settle();
     testMatch.like(declared, [
       { role: 'writer', target: 'reports.build-daily', policy: mine },

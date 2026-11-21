@@ -330,7 +330,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
           : undefined;
   }
 
-  protected async findJob(queue: string, id: string): Promise<JobInfo | undefined> {
+  protected async readJob(queue: string, id: string): Promise<JobInfo | undefined> {
     const job = await this._queue(queue).getJob(id);
     if (job === undefined) {
       return undefined;

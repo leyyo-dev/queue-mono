@@ -273,13 +273,13 @@ export interface Job<D = unknown> {
    */
   readonly signal: AbortSignal;
   /**
-   * Reports how far the job is, from 0 to 100; read back with `getJob`.
+   * Reports how far the job is, from 0 to 100; read back with `findJob`.
    * @throws {DeveloperError} `leyyo.queue.no-progress` on a driver without progress.
    */
   progress(percent: number): Promise<void>;
 }
 
-/** What `getJob` knows about a job. */
+/** What `findJob` knows about a job. */
 export interface JobInfo {
   readonly queue: string;
   readonly id: string;
@@ -556,7 +556,7 @@ export abstract class QueueBase<
   readonly hasProgress: boolean = true;
   /** Whether waiting jobs are taken by their `priority`; a priority above 0 is refused without it. */
   readonly hasPriority: boolean = true;
-  /** Whether the system can tell where a job is; `getJob` throws on a driver without it. */
+  /** Whether the system can tell where a job is; `findJob` throws on a driver without it. */
   readonly hasJobState: boolean = true;
   /** Whether jobs may carry a unique `key`; a key is refused without it. */
   readonly hasUniqueKey: boolean = true;
@@ -1230,7 +1230,7 @@ export abstract class QueueBase<
    * after the time the system keeps finished jobs).
    * @throws {DeveloperError} `leyyo.queue.no-job-state` on a driver that cannot tell.
    */
-  async getJob(target: MessagingTarget, id: string): Promise<JobInfo | undefined> {
+  async findJob(target: MessagingTarget, id: string): Promise<JobInfo | undefined> {
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     if (!this.hasJobState) {
@@ -1240,11 +1240,11 @@ export abstract class QueueBase<
         {
           queue: this.name,
           hint: `The ${this.tech} system cannot read a job by its id (hasJobState is false).`,
-          fix: 'Check hasJobState before getJob(...), keep the state of the job yourself (e.g. from its handler), or use a driver with job states (QueueBullmq, QueuePgboss).',
+          fix: 'Check hasJobState before findJob(...), keep the state of the job yourself (e.g. from its handler), or use a driver with job states (QueueBullmq, QueuePgboss).',
         },
       );
     }
-    return this._queueRun('getJob', () => this.findJob(queue, id));
+    return this._queueRun('findJob', () => this.readJob(queue, id));
   }
 
   /**
@@ -1583,7 +1583,7 @@ export abstract class QueueBase<
   /** Adds jobs to a queue and answers their ids, in the same order. */
   protected abstract enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]>;
   /** Reads a job, or `undefined` when there is none. */
-  protected abstract findJob(queue: string, id: string): Promise<JobInfo | undefined>;
+  protected abstract readJob(queue: string, id: string): Promise<JobInfo | undefined>;
   /** Starts a worker. */
   protected abstract work(options: WireProcessOptions): Promise<WireProcessor>;
   /** Closes the connection; workers are stopped already. */
