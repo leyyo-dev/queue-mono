@@ -18,6 +18,7 @@ import {
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
+import { awsCredentials } from '@leyyo/cloud-aws';
 import { retryTool } from '@leyyo/util-retry';
 import {
   ChangeMessageVisibilityCommand,
@@ -186,17 +187,21 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
 
   /**
    * Makes the client and asks SQS for an answer, so a wrong address or account fails at start. The
-   * region and the endpoint of the options win over those of `.native(...)`.
+   * region, the endpoint and the credentials of the options win over those of `.native(...)`.
    * @throws {ConfigLoadError} when the config of the connection is wrong.
+   * @throws {DeveloperError} `leyyo.cloud.aws.*` when the credential options don't fit together.
    */
   protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const { region, endpoint } = this.resolved();
+    const options = this.resolved();
+    const { region, endpoint } = options;
+    const credentials = awsCredentials.sdkProviderOf(options);
     for (const [key, value] of [
       ['region', region],
       ['endpoint', endpoint],
+      ['credentials', credentials],
     ] as const) {
       if (value !== undefined && this._library[key] !== undefined) {
         log.warn('an option of .native(...) is overridden by the options', {
@@ -209,6 +214,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       ...this._library,
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
+      ...(credentials === undefined ? {} : { credentials }),
     });
     try {
       await client.send(new ListQueuesCommand({ MaxResults: 1 }));

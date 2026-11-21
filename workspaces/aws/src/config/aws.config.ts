@@ -1,16 +1,16 @@
 import { Alias, Config, Field, Sealed } from '@leyyo/core';
 import type { QueueOptions } from '@leyyo/queue';
+import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
 
 /** The FQN of `QueueAwsConfig`, its token in `.configure(...)`. */
 export const QUEUE_AWS_CONFIG = 'leyyo.queue.aws.QueueAwsConfig';
 
 /**
- * The options of an SQS queue connection. Credentials come from the default chain of the AWS SDK
- * or from `.native({ credentials })`.
+ * The options of an SQS queue connection: the region and the credentials of `@leyyo/cloud-aws`
+ * (keys, profile, role, web identity; the default chain of the AWS SDK without them), and those of
+ * SQS. A credential provider of `.native({ credentials })` is used when the options name none.
  */
-export interface QueueAwsOptions extends QueueOptions {
-  /** The AWS region; the SDK's own (the profile) when missing. */
-  readonly region?: string | undefined;
+export interface QueueAwsOptions extends QueueOptions, AwsCredentialsOptions {
   /** Another endpoint, e.g. ElasticMQ or LocalStack. */
   readonly endpoint?: string | undefined;
   /**
@@ -23,14 +23,13 @@ export interface QueueAwsOptions extends QueueOptions {
 
 /**
  * The config of an SQS queue connection, `QUEUE_AWS_*`, read only when a connection uses it
- * (`.configure(QUEUE_AWS_CONFIG)`). The AWS SDK's own variables are aliases: `AWS_REGION`, and
- * `AWS_ENDPOINT_URL_SQS` or `AWS_ENDPOINT_URL`.
+ * (`.configure(QUEUE_AWS_CONFIG)`). The credential fields come from `@leyyo/cloud-aws`
+ * (`QUEUE_AWS_REGION` or `AWS_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`,
+ * `_PROFILE`, `_ROLE_ARN`, `_ROLE_SESSION_NAME`, `_EXTERNAL_ID`, `_WEB_IDENTITY_TOKEN_FILE`). The
+ * endpoint falls back to `AWS_ENDPOINT_URL_SQS` or `AWS_ENDPOINT_URL`.
  */
 @Config(QUEUE_AWS_CONFIG, { prefix: 'QUEUE_AWS', onDemand: true })
-export class QueueAwsConfig implements QueueAwsOptions {
-  /** `QUEUE_AWS_REGION`, or `AWS_REGION`. */
-  @Field('leyyo.core.PlainText | undefined') @Alias('AWS_REGION') @Sealed() region:
-    string | undefined;
+export class QueueAwsConfig extends awsCredentials.fieldsOf(Object) implements QueueAwsOptions {
   /** `QUEUE_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL`. */
   @Field('leyyo.core.PlainText | undefined')
   @Alias('AWS_ENDPOINT_URL_SQS', 'AWS_ENDPOINT_URL')

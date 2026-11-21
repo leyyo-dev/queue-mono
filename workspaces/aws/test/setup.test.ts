@@ -77,6 +77,29 @@ describe('[3.2] config', () => {
       ['region', 'endpoint', 'isBaggageTrusted'],
     );
   });
+
+  test('[3.2.3] the credential fields of @leyyo/cloud-aws are read under QUEUE_AWS_*, sealed', () => {
+    vi.stubEnv('QUEUE_AWS_PROFILE', 'dev');
+    vi.stubEnv('QUEUE_AWS_ROLE_ARN', 'arn:aws:iam::1:role/jobs');
+    vi.stubEnv('QUEUE_AWS_EXTERNAL_ID', 'ext');
+    const queue = QueueAws.create().configure(QUEUE_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    testMatch.like(queue.$leyyo.options(), {
+      profile: 'dev',
+      roleArn: 'arn:aws:iam::1:role/jobs',
+      externalId: 'ext',
+    });
+    const sealed = registry.get(Sealed);
+    assert.equal(registry.has(QueueAwsConfig, sealed, 'profile'), true);
+  });
+
+  test('[3.2.4] credential options that do not fit together fail at connect, before SQS', async () => {
+    const queue = QueueAws.create('partial')
+      .configure({ region: 'eu-west-1', accessKeyId: 'AKIDTEST' })
+      .attach();
+    const error = await testTool.rejectionOf(queue.connect());
+    assert.equal((error as DeveloperError).code, 'leyyo.cloud.aws.partial-credentials');
+  });
 });
 
 /** A fake SQS client: answers by the name of the command, counting the calls. */

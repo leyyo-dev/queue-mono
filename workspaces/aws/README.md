@@ -41,14 +41,19 @@ npm install @leyyo/core @leyyo/queue @leyyo/queue-aws
 QueueAws.configure(QUEUE_AWS_CONFIG); // QUEUE_AWS_*, or AWS_REGION
 QueueAws.create('local')
   .configure({ region: 'us-east-1', endpoint: 'http://localhost:9324' }) // ElasticMQ
-  .native({ credentials })
+  .attach();
+QueueAws.create('other-account')
+  .configure({ region: 'eu-west-1', roleArn: 'arn:aws:iam::123456789012:role/jobs' })
   .attach();
 ```
 
 - `QUEUE_AWS_*` (`QueueAwsConfig`) is read at bootstrap when the connection is configured with it;
-  `AWS_REGION`, `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL` are its aliases. Credentials and the
-  other options of the SQS client go to `.native(...)`. `connect` lists one queue, so a wrong
-  address or account fails at start.
+  `AWS_REGION`, `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL` are its aliases. The credentials
+  are those of `@leyyo/cloud-aws`: keys and session token, a profile, a role (with a session name
+  and an external id) or a web identity token file; without them the SDK's default chain
+  (environment, profile, IRSA, instance role). A credential provider of `.native({ credentials })`
+  is used only when the options name none; the other options of the SQS client go there too.
+  `connect` lists one queue, so a wrong address or account fails at start.
 - A Leyyo queue is an SQS standard queue of the same name with `_` for `.`
   (`emails.send-welcome` → `emails_send-welcome`), created the first time it is used. With
   `--failed` it is at most 80 characters.
@@ -90,14 +95,22 @@ QueueAws.create('local')
 
 ## Environment variables
 
-| Key                            | Type                 | Default    | Secret | Aliases                                    |
-| ------------------------------ | -------------------- | ---------- | ------ | ------------------------------------------ |
-| `QUEUE_AWS_REGION`             | text \| undefined    | (optional) |        | `AWS_REGION`                               |
-| `QUEUE_AWS_ENDPOINT`           | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` |
-| `QUEUE_AWS_RETRIES`            | integer \| undefined | (optional) |        |                                            |
-| `QUEUE_AWS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                                            |
-| `QUEUE_AWS_IS_BACKOFF`         | boolean \| undefined | (optional) |        |                                            |
-| `QUEUE_AWS_IS_BAGGAGE_TRUSTED` | boolean \| undefined | (optional) |        |                                            |
+| Key                                 | Type                 | Default    | Secret | Aliases                                    |
+| ----------------------------------- | -------------------- | ---------- | ------ | ------------------------------------------ |
+| `QUEUE_AWS_REGION`                  | text \| undefined    | (optional) |        | `AWS_REGION`                               |
+| `QUEUE_AWS_ACCESS_KEY_ID`           | text \| undefined    | (optional) | yes    |                                            |
+| `QUEUE_AWS_SECRET_ACCESS_KEY`       | text \| undefined    | (optional) | yes    |                                            |
+| `QUEUE_AWS_SESSION_TOKEN`           | text \| undefined    | (optional) | yes    |                                            |
+| `QUEUE_AWS_PROFILE`                 | text \| undefined    | (optional) |        |                                            |
+| `QUEUE_AWS_ROLE_ARN`                | text \| undefined    | (optional) |        |                                            |
+| `QUEUE_AWS_ROLE_SESSION_NAME`       | text \| undefined    | (optional) |        |                                            |
+| `QUEUE_AWS_EXTERNAL_ID`             | text \| undefined    | (optional) |        |                                            |
+| `QUEUE_AWS_WEB_IDENTITY_TOKEN_FILE` | text \| undefined    | (optional) |        |                                            |
+| `QUEUE_AWS_ENDPOINT`                | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` |
+| `QUEUE_AWS_RETRIES`                 | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_RETRY_DELAY_MS`          | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_IS_BACKOFF`              | boolean \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_IS_BAGGAGE_TRUSTED`      | boolean \| undefined | (optional) |        |                                            |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
