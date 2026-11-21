@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['waiting', 'delayed', 'active', 'completed', 'failed'] as const;
 /**
  * Where a job is: `waiting` for a worker, `delayed` until its time or its next try, `active` in a
