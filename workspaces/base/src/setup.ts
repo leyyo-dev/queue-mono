@@ -11,10 +11,9 @@ import {
 } from '@leyyo/core';
 import type { QueueHook } from './hooks.ts';
 import { QUEUE_DEFAULT_NAME, type QueueBase, type QueueSettings } from './base.ts';
-import { queues, type QueuePoolImpl } from './pool.ts';
+import { queues } from './pool.ts';
 
 // The pool with the methods the package uses itself.
-const queuePool = queues as QueuePoolImpl;
 
 /** Creates a queue connection from where its settings come from, its name and `.native(...)`. */
 export type QueueFactory<D extends QueueBase, O extends object, C extends object, L> = (
@@ -72,7 +71,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       owner: '@leyyo/queue',
       skipCreator: true,
     });
-    queuePool.track(this);
+    queues.$leyyo.track(this);
   }
 
   /**
@@ -145,7 +144,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._assertOpen();
     attachGuard.check({ kind: 'queue connection', name: this._name, owner: '@leyyo/queue' });
     const queue = this._build();
-    queuePool.add(this, queue);
+    queues.$leyyo.add(this, queue);
     return queue;
   }
 
@@ -158,7 +157,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
       build: () => {
         this._assertOpen();
         const queue = this._build();
-        queuePool.untrack(this);
+        queues.$leyyo.untrack(this);
         return queue;
       },
     };

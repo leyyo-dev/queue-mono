@@ -11,11 +11,10 @@ import {
 import type { QueueBase } from './base.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { dispatchers } from './dispatcher.ts';
-import { queues, type QueuePoolImpl } from './pool.ts';
+import { queues } from './pool.ts';
 import { workers } from './worker.ts';
 
 // The pool with the methods the package uses itself.
-const queuePool = queues as QueuePoolImpl;
 
 /**
  * Puts the queue connections into the lifecycle: they open at bootstrap and close at shutdown.
@@ -35,9 +34,9 @@ export class QueueHost {
    */
   @OnBootstrap()
   async connect(): Promise<void> {
-    queuePool.verify();
+    queues.$leyyo.verify();
     await Promise.all(
-      queuePool.list().map((q) =>
+      queues.list().map((q) =>
         connections.open({
           area: 'queue',
           name: q.name,
@@ -61,7 +60,7 @@ export class QueueHost {
     await workers.stop();
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
-      queuePool
+      queues
         .list()
         .map((c) => closing.quietly(() => c.close(), { area: 'queue', connection: c.name })),
     );
@@ -69,7 +68,7 @@ export class QueueHost {
 
   /** A non-critical health check per connection, once per process. */
   private _registerChecks(): void {
-    for (const connection of queuePool.list()) {
+    for (const connection of queues.list()) {
       const name = `queue-${connection.name}`;
       if (!healthChecks.has(name)) {
         healthChecks.register({
