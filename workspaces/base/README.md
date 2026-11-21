@@ -355,7 +355,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | Code                                 | Message                                                          |
 | ------------------------------------ | ---------------------------------------------------------------- |
 | `leyyo.queue.ambiguous-share`        | Several connections have the parameters of this queue connection |
-| `leyyo.queue.attached`               | This queue setup is already attached; create a new one           |
+| `leyyo.core.setup.attached`          | This queue setup is already attached; create a new one           |
 | `leyyo.queue.debounce-with-throttle` | A key is either throttled or debounced                           |
 | `leyyo.queue.debounce-without-key`   | A debounce needs a key                                           |
 | `leyyo.queue.duplicate-name`         | A queue connection of this name is already attached              |
@@ -380,7 +380,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-unique-key`          | The ${this.tech} driver keeps no unique keys                     |
 | `leyyo.queue.not-a-dispatcher`       | An @Enqueue method runs only in a @Dispatcher class              |
 | `leyyo.queue.not-found`              | No queue connection of this name                                 |
-| `leyyo.queue.repeated-option`        | .${method}() can be called once on a queue setup                 |
+| `leyyo.core.setup.repeated-option`   | .${method}() can be called once on a queue setup                 |
 | `leyyo.queue.reserved-header`        | The connection writes this header                                |
 
 ## Literals

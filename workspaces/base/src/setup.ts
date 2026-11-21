@@ -1,12 +1,13 @@
 import {
   attachGuard,
-  connections,
-  DeveloperError,
-  sourceSettings,
   type ConfigClass,
   type ConfigRef,
+  connections,
+  DeveloperError,
   HookSet,
   type HookTransport,
+  setupChecks,
+  sourceSettings,
   type TransportHookOptions,
 } from '@leyyo/core';
 import type { QueueHook } from './hooks.ts';
@@ -31,7 +32,7 @@ export interface QueueSetupLeyyo<D extends QueueBase> {
    * Creates the queue without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `queues`; the package opens and closes it.
    * @throws {DeveloperError} `leyyo.queue.missing-options`, `leyyo.queue.no-config`,
-   * `leyyo.queue.attached`.
+   * `leyyo.core.setup.attached`.
    */
   build(): D;
 }
@@ -79,7 +80,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * bootstrap from the environment and the config files: the FQN token (`QUEUE_BULLMQ_CONFIG`), the
    * config class, or an arrow returning it. A connection named other than `main` reads
    * `<PREFIX>_<NAME>_*` (`QUEUE_BULLMQ_JOBS_URL`).
-   * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   configure(value: O | ConfigRef<C>): this {
     this._assertOpen();
@@ -91,7 +92,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   /**
    * The library's own options, which no environment variable carries (TLS objects, credentials,
    * timeouts of the client). Leyyo's own settings win over them; the driver says which.
-   * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   native(options: L): this {
     this._assertOpen();
@@ -105,7 +106,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * logged once as down and tried again in the background; its calls fail at once with
    * `QueueUnavailableError` until it is back, and its workers start once it is back. Every
    * connection is required otherwise.
-   * @throws {DeveloperError} `leyyo.queue.repeated-option`, `leyyo.queue.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   optional(): this {
     this._assertOpen();
@@ -123,7 +124,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * unless one of those was attached with `override` (`docs/hooks.md` of leyyo/common-mono,
    * section 1.1). With a `digestKey`, secrets of the config go out as digests. Only the
    * application attaches.
-   * @throws {DeveloperError} `leyyo.queue.attached`, `leyyo.core.pool.attach-in-construction`,
+   * @throws {DeveloperError} `leyyo.core.setup.attached`, `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package`.
    */
   hook(value: QueueHook | HookTransport, options?: TransportHookOptions): this {
@@ -137,7 +138,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * Creates the queue and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.queue.missing-options` without
-   * `.configure(...)`, `leyyo.queue.no-config`, `leyyo.queue.attached`,
+   * `.configure(...)`, `leyyo.queue.no-config`, `leyyo.core.setup.attached`,
    * `leyyo.queue.duplicate-name` and the checks of the queue.
    */
   attach(): D {
@@ -193,31 +194,10 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   }
 
   private _assertOnce(value: unknown, method: string): void {
-    if (value !== undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.repeated-option',
-        `.${method}() can be called once on a queue setup`,
-        {
-          method,
-          name: this._name,
-          hint: 'A setup takes its options and its native options once, so it is clear which apply; only .hook(...) repeats.',
-          fix: `Merge the values into one .${method}(...) call on the "${this._name}" setup.`,
-        },
-      );
-    }
+    setupChecks.once(value, method, { area: 'queue', name: this._name, className: 'QueueBullmq' });
   }
 
   private _assertOpen(): void {
-    if (this._isUsed) {
-      throw new DeveloperError(
-        'leyyo.queue.attached',
-        'This queue setup is already attached; create a new one',
-        {
-          name: this._name,
-          hint: 'A setup builds its connection once; a call after that would not reach the connection.',
-          fix: "Make every call on the setup before .attach(); for another connection create a new setup with another name: QueueBullmq.named('other').configure(...).",
-        },
-      );
-    }
+    setupChecks.open(this._isUsed, { area: 'queue', name: this._name, className: 'QueueBullmq' });
   }
 }
