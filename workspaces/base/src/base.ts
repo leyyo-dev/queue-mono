@@ -7,21 +7,22 @@ import {
   correlation,
   DeveloperError,
   HandlerTimeoutError,
+  type HookSet,
   logger,
   messaging,
+  messagingCommandTool,
+  type MessagingEndpointInput,
+  messagingHookTool,
+  type MessagingPolicy,
+  messagingPolicyTool,
+  type MessagingReaderCommand,
+  type MessagingTarget,
   propagation,
   sourceHookTool,
-  messagingHookTool,
-  messagingCommandTool,
-  type MessagingReaderCommand,
-  messagingPolicyTool,
-  type MessagingEndpointInput,
-  type MessagingPolicy,
-  type MessagingTarget,
   sourceSettings,
-  type HookSet,
-  ValidationError,
   type SourceSettings,
+  timeLimits,
+  ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import type { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
@@ -470,26 +471,6 @@ const log = logger.named('leyyo.queue.QueueBase');
 
 /** The waits of `retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %. */
 const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 } as const;
-
-/** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
-const within = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work.then(
-        () => false,
-        () => false,
-      ),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(true);
-        }, ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-};
 
 /**
  * Settles once `running` settles or `signal` is aborted; at once when it is aborted already. Its
@@ -2082,7 +2063,7 @@ export abstract class QueueBase<
    * timeout by default, at least a second, as in every messaging area of Leyyo.
    */
   protected jobGraceMs(): number {
-    return this.resolved().jobGraceMs ?? Math.max(1000, Math.ceil(this.jobTimeoutMs() / 20));
+    return this.resolved().jobGraceMs ?? timeLimits.graceOf(this.jobTimeoutMs());
   }
 
   /**
@@ -2121,7 +2102,7 @@ export abstract class QueueBase<
     });
     let isTimedOut: boolean;
     try {
-      isTimedOut = await within(Promise.race([running, lost]), timeoutMs);
+      isTimedOut = await timeLimits.outlasts(Promise.race([running, lost]), timeoutMs);
     } finally {
       if (onLost !== undefined) {
         lease?.removeEventListener('abort', onLost);
@@ -2143,7 +2124,7 @@ export abstract class QueueBase<
       () => undefined,
       () => undefined,
     );
-    if (await within(ended, graceMs)) {
+    if (await timeLimits.outlasts(ended, graceMs)) {
       onOverrun(ended);
     }
     throw error;

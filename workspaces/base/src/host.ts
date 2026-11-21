@@ -1,9 +1,10 @@
 import {
-  connections,
-  Injectable,
+  closing,
   type Connection,
-  OnBootstrap,
+  connections,
   healthChecks,
+  Injectable,
+  OnBootstrap,
   OnShutdown,
   tasks,
 } from '@leyyo/core';
@@ -58,7 +59,12 @@ export class QueueHost {
   async close(): Promise<void> {
     connections.stop('queue');
     await workers.stop();
-    await Promise.allSettled(queuePool.list().map((c) => c.close()));
+    // One failed close never stops the others, and it is logged, never swallowed.
+    await Promise.all(
+      queuePool
+        .list()
+        .map((c) => closing.quietly(() => c.close(), { area: 'queue', connection: c.name })),
+    );
   }
 
   /** A non-critical health check per connection, once per process. */
@@ -81,7 +87,7 @@ export class QueueHost {
    * it start (not in a task of `leyyo run`).
    */
   private async _probe(queue: QueueBase): Promise<void> {
-    await (queue.isConnected ? queue.ping() : queue.connect());
+    await connections.probe(queue);
     // Up before the workers start, or their calls would fail at once again.
     connections.find('queue', queue.name)?.report();
     if (!tasks.isTask) {
