@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  containerOf,
   healthChecks,
   Injectable,
   OnBootstrap,
@@ -47,9 +48,11 @@ export class QueueHost {
       ),
     );
     this._registerChecks();
-    dispatchers.declare();
+    // The handlers of the application this host runs in, not every class of the process.
+    const container = containerOf(this);
+    dispatchers.declare(container);
     if (!tasks.isTask) {
-      await workers.mount();
+      await workers.mount({ container });
     }
   }
 

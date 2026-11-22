@@ -1,6 +1,7 @@
 import {
   builtin,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -9,6 +10,7 @@ import {
   registry,
   stereotypes,
   type AnyClass,
+  type Container,
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
@@ -118,14 +120,16 @@ export interface DispatcherPool {
    * Declares the queue of every `@Enqueue` method to its connection, so the central application
    * learns of the producers at start. `QueueHost` calls it at bootstrap, after the connections
    * open.
+   * Only the `@Dispatcher` classes of `container` (the global one by default) are declared, so an
+   * application with its own `classes` declares only its own.
    * @throws {DeveloperError} `leyyo.queue.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(): void;
+  declare(container?: Container): void;
 }
 
 class DispatcherPoolImpl implements DispatcherPool {
-  declare(): void {
-    for (const cls of registry.classesBy(dispatcherDef)) {
+  declare(container: Container = globalContainer): void {
+    for (const cls of container.classesBy(dispatcherDef)) {
       const [host] = registry.decoratorsOf(cls, { def: dispatcherDef });
       const queue = queues.get((host?.options as DispatcherOptions | undefined)?.connection);
       // The class adds jobs to the connection (`usedBy` of /infra/ready).

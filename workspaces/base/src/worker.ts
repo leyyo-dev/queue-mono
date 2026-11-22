@@ -2,6 +2,7 @@ import {
   builtin,
   compileHandler,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -117,7 +118,10 @@ export const OnJob = onJobDef.factory(
 
 /** Options of `workers.mount`. */
 export interface WorkerMountOptions extends CompileOptions {
-  /** The worker classes; every `@Worker` class by default. */
+  /**
+   * The worker classes; by default every `@Worker` class of `container` (the global one by
+   * default), so an application with its own `classes` mounts only its own.
+   */
   readonly workers?: readonly AnyClass[];
 }
 
@@ -150,7 +154,12 @@ class WorkerPoolImpl implements WorkerPool {
   private readonly _waiting: WaitingWorker[] = [];
 
   async mount(options: WorkerMountOptions = {}): Promise<void> {
-    const { workers = registry.classesBy(workerDef), ...compile } = options;
+    const {
+      container = globalContainer,
+      workers = container.classesBy(workerDef),
+      ...given
+    } = options;
+    const compile = { ...given, container };
     try {
       for (const cls of workers) {
         await this._start(cls, compile);
