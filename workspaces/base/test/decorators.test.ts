@@ -7,6 +7,7 @@ import {
   Input,
   logger,
   messaging,
+  Output,
   stereotypes,
   ValidationError,
   type HandlerContext,
@@ -40,6 +41,7 @@ const got: { data: unknown; job: Job; correlationId: string | undefined; system:
 class WelcomeMailWorker {
   @OnJob('emails.send-welcome', { concurrency: 2 })
   @Input(SendWelcome)
+  @Output('undefined')
   send(data: SendWelcome, ctx: HandlerContext): Promise<void> {
     got.push({
       data,
@@ -91,8 +93,8 @@ afterEach(async () => {
   got.length = 0;
 });
 
-describe('[7.1] worker', () => {
-  test('[7.1.1] runs a job with its input, job and correlation id', async () => {
+describe('worker', () => {
+  test('[queue-t69] runs a job with its input, job and correlation id', async () => {
     const queue = await open();
     await workers.mount({ workers: [WelcomeMailWorker] });
     const id = await asl.run(
@@ -113,7 +115,7 @@ describe('[7.1] worker', () => {
     assert.equal(stereotypes.of(WelcomeMailWorker)?.kind, 'worker');
   });
 
-  test('[7.1.2] data that breaks the input fails the job at once', async () => {
+  test('[queue-t70] data that breaks the input fails the job at once', async () => {
     const queue = await open();
     await workers.mount({ workers: [WelcomeMailWorker] });
     const id = await queue.add('emails.send-welcome', {
@@ -128,7 +130,7 @@ describe('[7.1] worker', () => {
     });
   });
 
-  test('[7.1.3] a worker takes the connection of its options', async () => {
+  test('[queue-t71] a worker takes the connection of its options', async () => {
     await open();
     await assert.rejects(
       workers.mount({ workers: [ElsewhereWorker] }),
@@ -136,7 +138,7 @@ describe('[7.1] worker', () => {
     );
   });
 
-  test('[7.1.4] a queue has one worker method per process', async () => {
+  test('[queue-t72] a queue has one worker method per process', async () => {
     await open();
     const error = await workers
       .mount({ workers: [WelcomeMailWorker, SecondMailWorker] })
@@ -146,8 +148,8 @@ describe('[7.1] worker', () => {
   });
 });
 
-describe('[7.2] dispatcher', () => {
-  test('[7.2.1] adds the checked data as a job with its version and options', async () => {
+describe('dispatcher', () => {
+  test('[queue-t73] adds the checked data as a job with its version and options', async () => {
     const queue = await open();
     const id = await new MailDispatcher().sendWelcome(
       { to: 'a@b.c', templateId: 1 },
@@ -162,7 +164,7 @@ describe('[7.2] dispatcher', () => {
     await queue.close();
   });
 
-  test('[7.2.2] data that breaks the input is not added', async () => {
+  test('[queue-t74] data that breaks the input is not added', async () => {
     const queue = await open();
     await assert.rejects(
       new MailDispatcher().sendWelcome({
@@ -174,7 +176,7 @@ describe('[7.2] dispatcher', () => {
     assert.equal(queue.native.size, 0);
   });
 
-  test('[7.2.3] an @Enqueue method outside a dispatcher is a developer error', () => {
+  test('[queue-t75] an @Enqueue method outside a dispatcher is a developer error', () => {
     assert.throws(() => enqueued({}), DeveloperError);
     assert.throws(
       () => {

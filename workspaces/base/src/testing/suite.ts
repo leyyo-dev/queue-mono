@@ -25,8 +25,7 @@ export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
  * The jobs of `<prefix>.unique-mail` carry unique keys; a driver that keys a queue by its setup
  * (pg-boss) sets that queue up for them.
  */
-export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_000): void {
-  const n = String(file);
+export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10_000): void {
   const prefix = `t${String(process.pid)}x${String(Date.now())}`;
   const name = (job: string): string => `${prefix}.${job}`;
   let target: QueueSuiteTarget | undefined;
@@ -71,8 +70,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     await target.dispose?.();
   });
 
-  describe(`[${n}.1] add and run`, () => {
-    test(`[${n}.1.1] runs the job with its data, version, headers and correlation id`, async () => {
+  describe(`add and run`, () => {
+    test(`[queue-t45] runs the job with its data, version, headers and correlation id`, async () => {
       const queueName = name('send-mail');
       const got: Job<{ to: string }>[] = [];
       const seen: (string | number | undefined)[] = [];
@@ -103,7 +102,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
 
-    test(`[${n}.1.2] each job runs once, also with two workers`, async () => {
+    test(`[queue-t46] each job runs once, also with two workers`, async () => {
       const queueName = name('resize-image');
       const runs: number[] = [];
       const handler = (job: Job<number>): Promise<void> => {
@@ -123,7 +122,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await Promise.all([one.stop(), two.stop()]);
     });
 
-    test(`[${n}.1.3] knows no job it never had, or says it cannot tell`, async () => {
+    test(`[queue-t47] knows no job it never had, or says it cannot tell`, async () => {
       if (queue.hasJobState) {
         assert.equal(await queue.findJob(name('send-mail'), randomUUID()), undefined);
       } else {
@@ -135,8 +134,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     });
   });
 
-  describe(`[${n}.2] failures`, () => {
-    test(`[${n}.2.1] tries a failed job again until it passes`, async () => {
+  describe(`failures`, () => {
+    test(`[queue-t48] tries a failed job again until it passes`, async () => {
       const queueName = name('charge-card');
       const attempts: number[] = [];
       const processor = await queue.process({
@@ -155,7 +154,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
 
-    test(`[${n}.2.2] keeps a job as failed after its last try`, async () => {
+    test(`[queue-t49] keeps a job as failed after its last try`, async () => {
       const queueName = name('call-partner');
       let runs = 0;
       const processor = await queue.process({
@@ -174,7 +173,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
 
-    test(`[${n}.2.3] a validation error fails the job at once`, async () => {
+    test(`[queue-t50] a validation error fails the job at once`, async () => {
       const queueName = name('import-row');
       let runs = 0;
       const processor = await queue.process({
@@ -194,8 +193,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     });
   });
 
-  describe(`[${n}.3] timing and order`, () => {
-    test(`[${n}.3.1] a delayed job waits for its time`, async () => {
+  describe(`timing and order`, () => {
+    test(`[queue-t51] a delayed job waits for its time`, async () => {
       const queueName = name('remind-user');
       let ranAt = 0;
       const processor = await queue.process({
@@ -215,7 +214,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
 
-    test(`[${n}.3.2] waiting jobs of a higher priority run first, or priorities are refused`, async () => {
+    test(`[queue-t52] waiting jobs of a higher priority run first, or priorities are refused`, async () => {
       const queueName = name('build-report');
       if (!queue.hasPriority) {
         await assert.rejects(
@@ -240,7 +239,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     });
 
-    test(`[${n}.3.3] stopping a worker waits for its running job`, async () => {
+    test(`[queue-t53] stopping a worker waits for its running job`, async () => {
       const queueName = name('export-data');
       let isDone = false;
       let isStarted = false;
@@ -259,8 +258,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     });
   });
 
-  describe(`[${n}.4] progress`, () => {
-    test(`[${n}.4.1] a job reports its progress, or the driver says it keeps none`, async () => {
+  describe(`progress`, () => {
+    test(`[queue-t54] a job reports its progress, or the driver says it keeps none`, async () => {
       const queueName = name('encode-video');
       const errors: unknown[] = [];
       let isDone = false;
@@ -291,8 +290,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     });
   });
 
-  describe(`[${n}.5] unique keys`, () => {
-    test(`[${n}.5.1] a key adds a job once until it is finished, or the driver refuses keys`, async () => {
+  describe(`unique keys`, () => {
+    test(`[queue-t55] a key adds a job once until it is finished, or the driver refuses keys`, async () => {
       const queueName = name('unique-mail');
       if (!queue.hasUniqueKey) {
         await assert.rejects(
@@ -324,8 +323,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     });
   });
 
-  describe(`[${n}.6] throttles`, () => {
-    test(`[${n}.6.1] a throttled key adds one job for its window, also after it finished, or the driver refuses windows`, async () => {
+  describe(`throttles`, () => {
+    test(`[queue-t56] a throttled key adds one job for its window, also after it finished, or the driver refuses windows`, async () => {
       const queueName = name('send-digest');
       if (!queue.hasKeyWindows) {
         await assert.rejects(
@@ -357,8 +356,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     }, 60_000);
   });
 
-  describe(`[${n}.7] groups`, () => {
-    test(`[${n}.7.1] a worker runs at most groupConcurrency jobs of one group, or the driver refuses groups`, async () => {
+  describe(`groups`, () => {
+    test(`[queue-t57] a worker runs at most groupConcurrency jobs of one group, or the driver refuses groups`, async () => {
       const queueName = name('sync-tenant');
       if (!queue.hasGroups) {
         await assert.rejects(
@@ -403,8 +402,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     }, 60_000);
   });
 
-  describe(`[${n}.8] rate limits`, () => {
-    test(`[${n}.8.1] a worker starts at most max jobs in durationMs, or the driver refuses rate limits`, async () => {
+  describe(`rate limits`, () => {
+    test(`[queue-t58] a worker starts at most max jobs in durationMs, or the driver refuses rate limits`, async () => {
       const queueName = name('call-api');
       const rateLimit = { max: 2, durationMs: 1000 };
       if (!queue.hasRateLimit) {
@@ -431,8 +430,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     }, 60_000);
   });
 
-  describe(`[${n}.9] failed jobs`, () => {
-    test(`[${n}.9.1] failed jobs are listed, tried again and removed, or the driver refuses them`, async () => {
+  describe(`failed jobs`, () => {
+    test(`[queue-t59] failed jobs are listed, tried again and removed, or the driver refuses them`, async () => {
       const queueName = name('render-pdf');
       if (!queue.hasFailedJobs) {
         await assert.rejects(
@@ -484,7 +483,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     }, 60_000);
 
-    test(`[${n}.9.2] a failed job keeps only the name of its error, also after a try again`, async () => {
+    test(`[queue-t60] a failed job keeps only the name of its error, also after a try again`, async () => {
       const queueName = name('render-invoice');
       if (!queue.hasFailedJobs) {
         return;
@@ -512,8 +511,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     }, 60_000);
   });
 
-  describe(`[${n}.10] flows`, () => {
-    test(`[${n}.10.1] a job of a flow runs after the jobs it depends on, or the driver refuses flows`, async () => {
+  describe(`flows`, () => {
+    test(`[queue-t61] a job of a flow runs after the jobs it depends on, or the driver refuses flows`, async () => {
       const queueName = name('build-bundle');
       const report = { queue: queueName, ref: 'report', data: 'report', dependsOn: ['a', 'b'] };
       const parts = [
@@ -553,8 +552,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
     }, 60_000);
   });
 
-  describe(`[${n}.11] debounce`, () => {
-    test(`[${n}.11.1] adds of a debounced key run once, after the last add, with its data, or the driver refuses debounce`, async () => {
+  describe(`debounce`, () => {
+    test(`[queue-t62] adds of a debounced key run once, after the last add, with its data, or the driver refuses debounce`, async () => {
       const queueName = name('reindex-product');
       if (!queue.hasDebounce) {
         await assert.rejects(
@@ -592,7 +591,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     }, 60_000);
 
-    test(`[${n}.11.2] an add while the debounced job runs starts a new job`, async () => {
+    test(`[queue-t63] an add while the debounced job runs starts a new job`, async () => {
       const queueName = name('rebuild-index');
       if (!queue.hasDebounce) {
         return;
@@ -625,7 +624,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       await processor.stop();
     }, 60_000);
 
-    test(`[${n}.11.3] a debounce needs a key and is no throttle`, async () => {
+    test(`[queue-t64] a debounce needs a key and is no throttle`, async () => {
       const queueName = name('reindex-product');
       const code = (others: string): string =>
         queue.hasDebounce ? others : 'leyyo.queue.no-debounce';
@@ -641,8 +640,8 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
   });
 
   // Last: it closes the connection of the suite (and opens it again).
-  describe(`[${n}.12] from a handler`, () => {
-    test(`[${n}.12.1] a job's handler stops its own worker without waiting for itself`, async () => {
+  describe(`from a handler`, () => {
+    test(`[queue-t65] a job's handler stops its own worker without waiting for itself`, async () => {
       const queueName = name('stop-inside');
       const finished: boolean[] = [];
       const started = Date.now();
@@ -659,7 +658,7 @@ export function queueSuite(file: number, create: QueueSuiteFactory, waitMs = 10_
       assert.ok(Date.now() - started < waitMs);
     });
 
-    test(`[${n}.12.2] a job's handler closes its own connection without waiting for itself`, async () => {
+    test(`[queue-t66] a job's handler closes its own connection without waiting for itself`, async () => {
       const queueName = name('close-inside');
       const finished: boolean[] = [];
       await queue.process<number>({

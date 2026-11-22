@@ -8,7 +8,7 @@ import { QueueBullmq } from '@leyyo/queue-bullmq';
 // skipped otherwise. The keys of a run carry a prefix of their own and are removed at the end.
 const url = testTool.envOf('QUEUE_BULLMQ')['url'];
 
-describe.skipIf(url === undefined)('[2] bullmq', () => {
+describe.skipIf(url === undefined)('bullmq', () => {
   queueSuite(
     2,
     async (prefix) => {

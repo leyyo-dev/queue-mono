@@ -11,7 +11,7 @@ import { server } from './server.ts';
 // the attached connection of the run, which drops the run's schema at the end.
 const schema = `p${String(process.pid)}x${String(Date.now())}`;
 
-describe.skipIf(server === undefined)('[4.1] policies', () => {
+describe.skipIf(server === undefined)('policies', () => {
   const options = server ?? { host: '', database: '', user: '' };
   const database = SqlPostgres.create(`${schema}-db`).configure(options).attach();
 
@@ -36,7 +36,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     sqls.$testReset();
   });
 
-  test('[4.1.1] a key on a queue that is not exclusive is a developer error', async () => {
+  test('[queue-t151] a key on a queue that is not exclusive is a developer error', async () => {
     const queue = await open('plain');
     const error = await queue
       .add('mails.send-plain', { data: {}, key: 'k' })
@@ -44,7 +44,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.key-needs-exclusive');
   });
 
-  test('[4.1.2] a queue that exists with another policy is a developer error', async () => {
+  test('[queue-t152] a queue that exists with another policy is a developer error', async () => {
     const plain = await open('first');
     await plain.add('mails.send-twice', { data: {} });
     const exclusive = await open('second', { 'mails.send-twice': 'exclusive' });
@@ -54,7 +54,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.policy-mismatch');
   });
 
-  test('[4.1.3] a debounced key on a queue that is not standard is a developer error', async () => {
+  test('[queue-t153] a debounced key on a queue that is not standard is a developer error', async () => {
     const queue = await open('debounced', { 'mails.send-digest': 'exclusive' });
     const error = await queue
       .add('mails.send-digest', { data: {}, key: 'k', debounceMs: 1000 })
@@ -62,7 +62,7 @@ describe.skipIf(server === undefined)('[4.1] policies', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.debounce-needs-standard');
   });
 
-  test('[4.1.4] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
+  test('[queue-t154] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
     await database.connect();
     const queue = QueuePgboss.create('limits')
       .configure({ ...options, schema, jobTimeoutMs: 120_000, heartbeatSeconds: 30 })

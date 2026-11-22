@@ -40,7 +40,7 @@ function tagged(n: number, url: string, isCluster: boolean): void {
     await root?.close();
   });
 
-  test(`[4.${String(n)}.1] the keys carry the tagged name, the job the plain one`, async () => {
+  test(`[queue-t147] the keys carry the tagged name, the job the plain one`, async () => {
     if (isCluster) {
       root = CacheIoredis.create(`${prefix}-cache`).configure({ url }).cluster().attach();
     }
@@ -82,10 +82,10 @@ function tagged(n: number, url: string, isCluster: boolean): void {
   });
 }
 
-describe.skipIf(single === undefined)('[4.1] hash tags on a single server', () => {
+describe.skipIf(single === undefined)('hash tags on a single server', () => {
   tagged(1, single ?? '', false);
 });
 
-describe.skipIf(clustered === undefined)('[4.2] hash tags on a Redis Cluster', () => {
+describe.skipIf(clustered === undefined)('hash tags on a Redis Cluster', () => {
   tagged(2, clustered ?? '', true);
 });

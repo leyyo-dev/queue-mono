@@ -29,8 +29,8 @@ afterEach(() => {
   queues.$testReset();
 });
 
-describe('[3.1] setup without a server', () => {
-  test('[3.1.1] nothing works before connecting, and SQS says what it lacks', () => {
+describe('setup without a server', () => {
+  test('[queue-t29] nothing works before connecting, and SQS says what it lacks', () => {
     const queue = QueueAws.create('early').configure({ region: 'us-east-1' }).attach();
     assert.equal(queue.isConnected, false);
     testMatch.same(
@@ -42,8 +42,8 @@ describe('[3.1] setup without a server', () => {
   });
 });
 
-describe('[3.2] config', () => {
-  test('[3.2.1] QUEUE_AWS_* wins over the SDK variables, which are aliases', () => {
+describe('config', () => {
+  test('[queue-t30] QUEUE_AWS_* wins over the SDK variables, which are aliases', () => {
     // The keys themselves would win over their aliases.
     vi.stubEnv('QUEUE_AWS_REGION', undefined);
     vi.stubEnv('QUEUE_AWS_ENDPOINT', undefined);
@@ -62,7 +62,7 @@ describe('[3.2] config', () => {
     testMatch.like(jobs.$leyyo.options(), { region: 'eu-central-1' });
   });
 
-  test('[3.2.2] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+  test('[queue-t31] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
     const sealed = registry.get(Sealed);
     const fields: (keyof QueueAwsConfig)[] = [
       'region',
@@ -78,7 +78,7 @@ describe('[3.2] config', () => {
     );
   });
 
-  test('[3.2.3] the credential fields of @leyyo/cloud-aws are read under QUEUE_AWS_*, sealed', () => {
+  test('[queue-t32] the credential fields of @leyyo/cloud-aws are read under QUEUE_AWS_*, sealed', () => {
     vi.stubEnv('QUEUE_AWS_PROFILE', 'dev');
     vi.stubEnv('QUEUE_AWS_ROLE_ARN', 'arn:aws:iam::1:role/jobs');
     vi.stubEnv('QUEUE_AWS_EXTERNAL_ID', 'ext');
@@ -93,7 +93,7 @@ describe('[3.2] config', () => {
     assert.equal(registry.has(QueueAwsConfig, sealed, 'profile'), true);
   });
 
-  test('[3.2.4] credential options that do not fit together fail at connect, before SQS', async () => {
+  test('[queue-t33] credential options that do not fit together fail at connect, before SQS', async () => {
     const queue = QueueAws.create('partial')
       .configure({ region: 'eu-west-1', accessKeyId: 'AKIDTEST' })
       .attach();
@@ -121,8 +121,8 @@ function fakeSqs(answer: (name: string, input: Record<string, unknown>) => unkno
   };
 }
 
-describe('[3.3] failures of SQS', () => {
-  test('[3.3.1] a batch that fails after others were sent says which jobs are in the queue', async () => {
+describe('failures of SQS', () => {
+  test('[queue-t34] a batch that fails after others were sent says which jobs are in the queue', async () => {
     const queue = QueueAws.create('batches').configure({ region: 'us-east-1' }).attach();
     let batch = 0;
     const fake = fakeSqs((name, input) => {
@@ -160,7 +160,7 @@ describe('[3.3] failures of SQS', () => {
     testMatch.same(ids.slice(10), ['', '']);
   });
 
-  test('[3.3.2] a receive that fails waits longer each time, and a missing queue is looked up again', async () => {
+  test('[queue-t35] a receive that fails waits longer each time, and a missing queue is looked up again', async () => {
     const queue = QueueAws.create('receiving').configure({ region: 'us-east-1' }).attach();
     let receives = 0;
     const fake = fakeSqs((name) => {
@@ -192,7 +192,7 @@ describe('[3.3] failures of SQS', () => {
     inner._client = undefined;
   });
 
-  test('[3.3.3] refused credentials and throttled calls fail the call only, not the connection', async () => {
+  test('[queue-t36] refused credentials and throttled calls fail the call only, not the connection', async () => {
     const queue = QueueAws.create('refusing').configure({ region: 'us-east-1' }).attach();
     let failure: Error = new Error('nothing');
     const fake = fakeSqs((name) => {
@@ -227,7 +227,7 @@ describe('[3.3] failures of SQS', () => {
     inner._client = undefined;
   });
 
-  test('[3.3.4] entries SQS refused as sent are QueueJobRejectedError (400), entries it failed on its side QueueBatchError; neither marks the connection down', async () => {
+  test('[queue-t37] entries SQS refused as sent are QueueJobRejectedError (400), entries it failed on its side QueueBatchError; neither marks the connection down', async () => {
     const queue = QueueAws.create('partial').configure({ region: 'us-east-1' }).attach();
     let failure: { Id: string; Code: string; SenderFault: boolean } = {
       Id: '1',
@@ -273,8 +273,8 @@ describe('[3.3] failures of SQS', () => {
   });
 });
 
-describe('[3.4] queues and timed-out jobs', () => {
-  test('[3.4.1] the failed queue keeps its jobs 14 days, the SQS maximum', async () => {
+describe('queues and timed-out jobs', () => {
+  test('[queue-t38] the failed queue keeps its jobs 14 days, the SQS maximum', async () => {
     const queue = QueueAws.create('retention').configure({ region: 'us-east-1' }).attach();
     const created: Record<string, unknown>[] = [];
     const fake = fakeSqs((name, input) => {
@@ -295,7 +295,7 @@ describe('[3.4] queues and timed-out jobs', () => {
     testMatch.same(created[1], { QueueName: 'emails_send-welcome' });
   });
 
-  test('[3.4.2] a timed-out job that still runs stays hidden with its slot, and is settled only when it ended', async () => {
+  test('[queue-t39] a timed-out job that still runs stays hidden with its slot, and is settled only when it ended', async () => {
     vi.useFakeTimers();
     const queue = QueueAws.create('overrun').configure({ region: 'us-east-1' }).attach();
     const hidden: unknown[] = [];
@@ -366,7 +366,7 @@ describe('[3.4] queues and timed-out jobs', () => {
     }
   });
 
-  test('[3.4.3] a failed queue made before with another retention is given the 14 days', async () => {
+  test('[queue-t40] a failed queue made before with another retention is given the 14 days', async () => {
     const queue = QueueAws.create('older').configure({ region: 'us-east-1' }).attach();
     const sent: [string, Record<string, unknown>][] = [];
     const fake = fakeSqs((name, input) => {
@@ -390,8 +390,8 @@ describe('[3.4] queues and timed-out jobs', () => {
   });
 });
 
-describe('[3.5] limits of the connection', () => {
-  test('[3.5.1] QUEUE_AWS_JOB_TIMEOUT_MS, _JOB_GRACE_MS, _CALL_TIMEOUT_MS and _MAX_QUEUES are read like on the other drivers', () => {
+describe('limits of the connection', () => {
+  test('[queue-t41] QUEUE_AWS_JOB_TIMEOUT_MS, _JOB_GRACE_MS, _CALL_TIMEOUT_MS and _MAX_QUEUES are read like on the other drivers', () => {
     vi.stubEnv('QUEUE_AWS_JOB_TIMEOUT_MS', '600000');
     vi.stubEnv('QUEUE_AWS_JOB_GRACE_MS', '20000');
     vi.stubEnv('QUEUE_AWS_CALL_TIMEOUT_MS', '30000');
@@ -407,8 +407,8 @@ describe('[3.5] limits of the connection', () => {
   });
 });
 
-describe('[3.6] calls of a worker outside the base', () => {
-  test('[3.6.1] a run whose handler rejects is logged, never an unhandled rejection; the loop goes on and the stop ends', async () => {
+describe('calls of a worker outside the base', () => {
+  test('[queue-t42] a run whose handler rejects is logged, never an unhandled rejection; the loop goes on and the stop ends', async () => {
     const queue = QueueAws.create('rejecting').configure({ region: 'us-east-1' }).attach();
     let receives = 0;
     const fake = {
@@ -457,7 +457,7 @@ describe('[3.6] calls of a worker outside the base', () => {
     }
   });
 
-  test('[3.6.2] a delete that never answers is cut at callTimeoutMs; the slot is freed and the job comes again', async () => {
+  test('[queue-t43] a delete that never answers is cut at callTimeoutMs; the slot is freed and the job comes again', async () => {
     const queue = QueueAws.create('half-open')
       .configure({ region: 'us-east-1', callTimeoutMs: 50 })
       .attach();
@@ -519,7 +519,7 @@ describe('[3.6] calls of a worker outside the base', () => {
       inner._client = undefined;
     }
   });
-  test('[3.6.3] a job whose message cannot be kept hidden has its handler stopped before it shows again', async () => {
+  test('[queue-t44] a job whose message cannot be kept hidden has its handler stopped before it shows again', async () => {
     vi.useFakeTimers();
     const queue = QueueAws.create('fenced').configure({ region: 'us-east-1' }).attach();
     const renewals: unknown[] = [];

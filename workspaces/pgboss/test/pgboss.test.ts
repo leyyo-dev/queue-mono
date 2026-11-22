@@ -7,7 +7,7 @@ import { server } from './server.ts';
 // Runs against a real server when QUEUE_PGBOSS_HOST is set (with `_PORT`, `_DATABASE`, `_USER`,
 // `_PASSWORD`); skipped otherwise. Every run keeps its tables in a schema of its own and drops it
 // at the end. The queue opens its own connection; the cleanup opens another.
-describe.skipIf(server === undefined)('[2] pgboss', () => {
+describe.skipIf(server === undefined)('pgboss', () => {
   queueSuite(
     2,
     async (prefix) => {

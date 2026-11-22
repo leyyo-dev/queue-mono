@@ -4,7 +4,9 @@ import {
   config,
   connections,
   DeveloperError,
+  Input,
   logger,
+  Output,
   ServiceUnavailableError,
   tasks,
   testResets,
@@ -113,16 +115,18 @@ afterEach(async () => {
   await testResets.$testRun();
 });
 
-describe('[8.1] health checks', () => {
+describe('health checks', () => {
   // Last: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
-  test('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and starts its workers', async () => {
+  test('[queue-t76] an optional connection that cannot open lets the start go on, fails fast, comes back and starts its workers', async () => {
     vi.useFakeTimers();
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Worker({ connection: 'jobs' })
     class ReportWorker {
       @OnJob('reports.build-report')
-      build(data: unknown): Promise<void> {
+      @Input('number')
+      @Output('undefined')
+      build(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -157,16 +161,18 @@ describe('[8.1] health checks', () => {
   });
 });
 
-describe('[8.2] tasks of leyyo run', () => {
-  // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
-  test('[8.2.1] a task run opens the connection and declares the dispatchers but starts no worker', async () => {
+describe('tasks of leyyo run', () => {
+  // After queue-t76: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
+  test('[queue-t77] a task run opens the connection and declares the dispatchers but starts no worker', async () => {
     vi.useFakeTimers();
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Worker({ connection: 'jobs' })
     class MailWorker {
       @OnJob('mails.send-mail')
-      send(data: unknown): Promise<void> {
+      @Input('number')
+      @Output('undefined')
+      send(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -191,9 +197,9 @@ describe('[8.2] tasks of leyyo run', () => {
   });
 });
 
-describe('[8.3] what a failed call tells of the connection', () => {
-  // After [8.1.3]: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
-  test('[8.3.1] a refused grant or a timed-out call fails that call only; the connection stays up', async () => {
+describe('what a failed call tells of the connection', () => {
+  // After queue-t76: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
+  test('[queue-t78] a refused grant or a timed-out call fails that call only; the connection stays up', async () => {
     config.load({ sources: [testTool.source()] });
     const jobs = RefusingQueue.refusing('jobs').configure({}).optional().attach();
     const host = new QueueHost();
@@ -214,8 +220,8 @@ describe('[8.3] what a failed call tells of the connection', () => {
   });
 });
 
-describe('[8.4] the time limit of a call', () => {
-  test('[8.4.1] an add past callTimeoutMs fails with QueueTimeoutError (504); the connection stays up', async () => {
+describe('the time limit of a call', () => {
+  test('[queue-t79] an add past callTimeoutMs fails with QueueTimeoutError (504); the connection stays up', async () => {
     config.load({ sources: [testTool.source()] });
     const jobs = RefusingQueue.refusing('jobs')
       .configure({ callTimeoutMs: 20 })
@@ -236,7 +242,7 @@ describe('[8.4] the time limit of a call', () => {
     }
   });
 
-  test('[8.4.2] a worker that starts after its call timed out is stopped at once', async () => {
+  test('[queue-t80] a worker that starts after its call timed out is stopped at once', async () => {
     const jobs = RefusingQueue.refusing('late').configure({ callTimeoutMs: 20 }).attach();
     await jobs.connect();
     let open: () => void = () => undefined;
@@ -253,7 +259,7 @@ describe('[8.4] the time limit of a call', () => {
     await jobs.close();
   });
 
-  test('[8.4.3] a ping past callTimeoutMs fails with QueueTimeoutError; an open past it leaves the connection open once it ends', async () => {
+  test('[queue-t81] a ping past callTimeoutMs fails with QueueTimeoutError; an open past it leaves the connection open once it ends', async () => {
     const jobs = RefusingQueue.refusing('slow').configure({ callTimeoutMs: 20 }).attach();
     let open: () => void = () => undefined;
     jobs.openGate = new Promise((resolve) => {
@@ -271,7 +277,7 @@ describe('[8.4] the time limit of a call', () => {
     await jobs.close();
   });
 
-  test('[8.4.4] callTimeoutMs 0 turns the limit off; callTimeoutMs and maxQueues out of their range are refused', async () => {
+  test('[queue-t82] callTimeoutMs 0 turns the limit off; callTimeoutMs and maxQueues out of their range are refused', async () => {
     const jobs = RefusingQueue.refusing('unbounded').configure({ callTimeoutMs: 0 }).attach();
     await jobs.connect();
     let open: () => void = () => undefined;
@@ -297,7 +303,7 @@ describe('[8.4] the time limit of a call', () => {
     }
   });
 
-  test('[8.4.5] maxQueues bounds the producer markers of the queues a connection adds to', async () => {
+  test('[queue-t83] maxQueues bounds the producer markers of the queues a connection adds to', async () => {
     const jobs = QueueMemory.create('few-queues').configure({ maxQueues: 2 }).attach();
     await jobs.connect();
     for (const queue of ['mails.send-a', 'mails.send-b', 'mails.send-c']) {
@@ -308,7 +314,7 @@ describe('[8.4] the time limit of a call', () => {
     assert.equal(writers.size, 2);
     await jobs.close();
   });
-  test('[8.4.6] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+  test('[queue-t84] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
     const lines = logger.$testCapture();
     try {
       const jobs = RefusingQueue.refusing('stuck-close').configure({ callTimeoutMs: 30 }).attach();

@@ -32,8 +32,8 @@ afterEach(() => {
   queues.$testReset();
 });
 
-describe('[5.1] checks', () => {
-  test('[5.1.1] a queue is <domain>.<command> in kebab-case', async () => {
+describe('checks', () => {
+  test('[queue-t102] a queue is <domain>.<command> in kebab-case', async () => {
     const queue = await open();
     for (const name of ['emails', 'Emails.send', 'emails.send_welcome', 'emails.*']) {
       assert.equal(
@@ -48,7 +48,7 @@ describe('[5.1] checks', () => {
     );
   });
 
-  test('[5.1.2] the connection writes its own headers', async () => {
+  test('[queue-t103] the connection writes its own headers', async () => {
     const queue = await open();
     assert.equal(
       await testTool.rejectionCodeOf(() =>
@@ -58,7 +58,7 @@ describe('[5.1] checks', () => {
     );
   });
 
-  test('[5.1.3] delays, priorities, retries and concurrency are counts', async () => {
+  test('[queue-t104] delays, priorities, retries and concurrency are counts', async () => {
     const queue = await open();
     const add = (options: object): Promise<string> =>
       queue.add('emails.send-welcome', { data: {}, ...options });
@@ -95,7 +95,7 @@ describe('[5.1] checks', () => {
     testMatch.same(await queue.addMany('emails.send-welcome', []), []);
   });
 
-  test('[5.1.4] a closed connection takes nothing', async () => {
+  test('[queue-t105] a closed connection takes nothing', async () => {
     const queue = await open();
     await queue.close();
     await assert.rejects(queue.add('emails.send-welcome', { data: {} }), QueueUnavailableError);
@@ -103,8 +103,8 @@ describe('[5.1] checks', () => {
   });
 });
 
-describe('[5.2] retries', () => {
-  test('[5.2.1] the connection gives the default tries, a job its own', async () => {
+describe('retries', () => {
+  test('[queue-t106] the connection gives the default tries, a job its own', async () => {
     const queue = await open('main', 0);
     const runs: string[] = [];
     await queue.process<string>({
@@ -121,7 +121,7 @@ describe('[5.2] retries', () => {
     assert.equal(runs.filter((r) => r === 'own').length, 2);
   });
 
-  test('[5.2.2] with backoff the wait doubles before each further try', async () => {
+  test('[queue-t107] with backoff the wait doubles before each further try', async () => {
     const queue = await open();
     const times: number[] = [];
     await queue.process({
@@ -145,8 +145,8 @@ describe('[5.2] retries', () => {
   });
 });
 
-describe('[5.3] progress', () => {
-  test('[5.3.1] a progress is from 0 to 100', async () => {
+describe('progress', () => {
+  test('[queue-t108] a progress is from 0 to 100', async () => {
     const queue = await open();
     const codes: (string | undefined)[] = [];
     await queue.process({
@@ -177,8 +177,8 @@ class PlainQueue extends QueueMemory {
   }
 }
 
-describe('[5.4] what a driver cannot do', () => {
-  test('[5.4.1] a priority and a job state are refused', async () => {
+describe('what a driver cannot do', () => {
+  test('[queue-t109] a priority and a job state are refused', async () => {
     const queue = PlainQueue.create('plain').configure({}).attach();
     await queue.connect();
     assert.equal(
@@ -216,8 +216,8 @@ class DebounceQueue extends QueueMemory {
   }
 }
 
-describe('[5.5] debounce', () => {
-  test('[5.5.1] a debounce needs a key, a wait, and neither a throttle nor a delay', async () => {
+describe('debounce', () => {
+  test('[queue-t110] a debounce needs a key, a wait, and neither a throttle nor a delay', async () => {
     const queue = DebounceQueue.create('debounce').configure({}).attach();
     await queue.connect();
     const add = (options: object): Promise<string> =>
@@ -252,7 +252,7 @@ describe('[5.5] debounce', () => {
     );
   });
 
-  test('[5.5.2] a driver without debounce refuses it', async () => {
+  test('[queue-t111] a driver without debounce refuses it', async () => {
     const queue = await open();
     assert.equal(
       await testTool.rejectionCodeOf(() =>
@@ -263,7 +263,7 @@ describe('[5.5] debounce', () => {
   });
 });
 
-describe('[5.6] what a worker takes from a job', () => {
+describe('what a worker takes from a job', () => {
   const tenant = defineAslRules<{ tenantId: string }>('test.queue.Tenant', {
     tenantId: { type: 'leyyo.core.PlainText', propagate: true },
   });
@@ -295,17 +295,17 @@ describe('[5.6] what a worker takes from a job', () => {
     return seen;
   }
 
-  test('[5.6.1] with isBaggageTrusted the propagated context fields reach the worker', async () => {
+  test('[queue-t112] with isBaggageTrusted the propagated context fields reach the worker', async () => {
     testMatch.same(await seenTenant(true), ['t-7']);
   });
 
-  test('[5.6.2] without isBaggageTrusted the baggage header is written but never read', async () => {
+  test('[queue-t113] without isBaggageTrusted the baggage header is written but never read', async () => {
     testMatch.same(await seenTenant(), [undefined]);
     queues.$testReset();
     testMatch.same(await seenTenant(false), [undefined]);
   });
 
-  test('[5.6.3] a job that is not JSON is logged with its size, never its payload', async () => {
+  test('[queue-t114] a job that is not JSON is logged with its size, never its payload', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = await open();
@@ -336,7 +336,7 @@ describe('[5.6] what a worker takes from a job', () => {
     logger.$testReset();
   });
 
-  test('[5.6.4] without a setting of the connection, PROPAGATION_TRUSTED_KINDS decides by the worker kind', async () => {
+  test('[queue-t115] without a setting of the connection, PROPAGATION_TRUSTED_KINDS decides by the worker kind', async () => {
     const load = (kinds: string): void => {
       config.$testReset();
       config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: kinds }, 'env')] });
@@ -356,8 +356,8 @@ describe('[5.6] what a worker takes from a job', () => {
   });
 });
 
-describe('[5.7] job timeout', () => {
-  test('[5.7.1] a try that runs longer than jobTimeoutMs fails with HandlerTimeoutError', async () => {
+describe('job timeout', () => {
+  test('[queue-t116] a try that runs longer than jobTimeoutMs fails with HandlerTimeoutError', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = QueueMemory.create('slow').configure({ jobTimeoutMs: 1000 }).attach();
@@ -383,7 +383,7 @@ describe('[5.7] job timeout', () => {
     logger.$testReset();
   });
 
-  test('[5.7.2] a jobTimeoutMs under a second or over a day is refused', () => {
+  test('[queue-t117] a jobTimeoutMs under a second or over a day is refused', () => {
     for (const jobTimeoutMs of [999, 86_400_001, 1.5]) {
       assert.throws(
         () => QueueMemory.create('bad').configure({ jobTimeoutMs }).attach(),
@@ -396,7 +396,7 @@ describe('[5.7] job timeout', () => {
 
 /** Waits until `check` holds, at most a second. */
 
-describe('[5.8] timed-out jobs', () => {
+describe('timed-out jobs', () => {
   afterEach(() => {
     vi.useRealTimers();
     logger.$testReset();
@@ -449,7 +449,7 @@ describe('[5.8] timed-out jobs', () => {
     };
   }
 
-  test('[5.8.1] a timed-out try is aborted and keeps its job for the grace; then it is given back', async () => {
+  test('[queue-t118] a timed-out try is aborted and keeps its job for the grace; then it is given back', async () => {
     vi.useFakeTimers();
     const lines = logger.$testCapture();
     const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500, concurrency: 2 });
@@ -470,7 +470,7 @@ describe('[5.8] timed-out jobs', () => {
     finish();
   });
 
-  test('[5.8.2] with one slot the next job waits until the timed-out try ended', async () => {
+  test('[queue-t119] with one slot the next job waits until the timed-out try ended', async () => {
     vi.useFakeTimers();
     const { queue, id, processor, runs, finish } = await stuck({ jobGraceMs: 500 });
     await vi.advanceTimersByTimeAsync(10_000);
@@ -485,7 +485,7 @@ describe('[5.8] timed-out jobs', () => {
     await processor.stop();
   });
 
-  test('[5.8.3] a try that honours its signal ends within the grace and is tried again', async () => {
+  test('[queue-t120] a try that honours its signal ends within the grace and is tried again', async () => {
     vi.useFakeTimers();
     const queue = QueueMemory.create('honoured').configure({ jobTimeoutMs: 1000 }).attach();
     await queue.connect();
@@ -515,7 +515,7 @@ describe('[5.8] timed-out jobs', () => {
     await processor.stop();
   });
 
-  test('[5.8.4] a stop does not wait for a try that ignores its signal', async () => {
+  test('[queue-t121] a stop does not wait for a try that ignores its signal', async () => {
     vi.useFakeTimers();
     const { processor, finish } = await stuck({ jobGraceMs: 500 });
     await vi.advanceTimersByTimeAsync(10_000);
@@ -528,7 +528,7 @@ describe('[5.8] timed-out jobs', () => {
     finish();
   });
 
-  test('[5.8.5] a jobGraceMs out of its limits is refused', () => {
+  test('[queue-t122] a jobGraceMs out of its limits is refused', () => {
     for (const jobGraceMs of [-1, 3_600_001, 1.5]) {
       assert.throws(
         () => QueueMemory.create('bad').configure({ jobGraceMs }).attach(),
@@ -538,7 +538,7 @@ describe('[5.8] timed-out jobs', () => {
     }
   });
 
-  test('[5.8.6] a try that ended after its grace leaves no listener on the signal of its worker', async () => {
+  test('[queue-t123] a try that ended after its grace leaves no listener on the signal of its worker', async () => {
     vi.useFakeTimers();
     // Calls through: it only records on which targets 'abort' listeners were added.
     const spy = vi.spyOn(EventTarget.prototype, 'addEventListener');
@@ -569,7 +569,7 @@ describe('[5.8] timed-out jobs', () => {
     }
   });
 
-  test('[5.8.7] a job whose lease the driver lost has its handler aborted and fails at once, not at its timeout', async () => {
+  test('[queue-t124] a job whose lease the driver lost has its handler aborted and fails at once, not at its timeout', async () => {
     const queue = LeasedQueue.leased('leased').configure({ jobTimeoutMs: 60_000 }).attach();
     await queue.connect();
     const id = await queue.add('emails.send-leased', { data: {}, retries: 0 });
@@ -594,8 +594,8 @@ describe('[5.8] timed-out jobs', () => {
   });
 });
 
-describe('[5.9] data versions', () => {
-  test('[5.9.1] add refuses a data version that is not a positive integer', async () => {
+describe('data versions', () => {
+  test('[queue-t125] add refuses a data version that is not a positive integer', async () => {
     const queue = await open();
     for (const dataVersion of [0, -1, 1.5, Number.NaN]) {
       await assert.rejects(
@@ -605,7 +605,7 @@ describe('[5.9] data versions', () => {
     }
   });
 
-  test('[5.9.2] a job with an invalid data-version fails at once; a missing one is 1', async () => {
+  test('[queue-t126] a job with an invalid data-version fails at once; a missing one is 1', async () => {
     logger.$testReset();
     const lines = logger.$testCapture();
     const queue = await open();
@@ -642,8 +642,8 @@ describe('[5.9] data versions', () => {
   });
 });
 
-describe('[5.10] defaults', () => {
-  test('[5.10.1] the grace of a timed-out job is 5 % of its timeout by default, at least a second', () => {
+describe('defaults', () => {
+  test('[queue-t127] the grace of a timed-out job is 5 % of its timeout by default, at least a second', () => {
     const graceOf = (jobTimeoutMs: number): number =>
       (
         QueueMemory.create(`grace-${String(jobTimeoutMs)}`)

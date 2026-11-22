@@ -25,8 +25,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[3.1] setup without a server', () => {
-  test('[3.1.1] nothing works before connecting', () => {
+describe('setup without a server', () => {
+  test('[queue-t130] nothing works before connecting', () => {
     const bull = QueueBullmq.create('early').configure({ url: NOWHERE }).attach();
     assert.equal(bull.isConnected, false);
     assert.equal(bull.hasProgress, true);
@@ -34,13 +34,13 @@ describe('[3.1] setup without a server', () => {
     assert.equal(stereotypes.of(bull)?.sub, 'bullmq');
   });
 
-  test('[3.1.2] connecting without the URL of the config fails on the config', async () => {
+  test('[queue-t131] connecting without the URL of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const bull = QueueBullmq.create('none').configure(QUEUE_BULLMQ_CONFIG).attach();
     await assert.rejects(bull.connect(), ConfigLoadError);
   });
 
-  test('[3.1.3] the config falls back to CACHE_IOREDIS_*, except the secret URL', () => {
+  test('[queue-t132] the config falls back to CACHE_IOREDIS_*, except the secret URL', () => {
     vi.stubEnv('CACHE_IOREDIS_URL', 'redis://cache:6379/0');
     vi.stubEnv('CACHE_IOREDIS_PREFIX', 'svc');
     vi.stubEnv('QUEUE_BULLMQ_URL', 'redis://jobs:6379/1');
@@ -54,7 +54,7 @@ describe('[3.1] setup without a server', () => {
     });
   });
 
-  test('[3.1.4] refused credentials and timed-out commands do not mark the connection down', () => {
+  test('[queue-t133] refused credentials and timed-out commands do not mark the connection down', () => {
     const bull = QueueBullmq.create('errors').configure({ url: NOWHERE }).attach();
     const map = (e: unknown): unknown =>
       (bull as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(e, 'add');
@@ -69,7 +69,7 @@ describe('[3.1] setup without a server', () => {
     assert.ok(map(new Error('Connection is closed.')) instanceof QueueUnavailableError);
   });
 
-  test('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+  test('[queue-t134] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
     const sealed = registry.get(Sealed);
     const fields: (keyof QueueBullmqConfig)[] = [
       'keyPrefix',
@@ -87,7 +87,7 @@ describe('[3.1] setup without a server', () => {
     );
   });
 
-  test('[3.1.6] a Redis limit (OOM, maxclients) is QueueQuotaError (429) and does not mark the connection down', () => {
+  test('[queue-t135] a Redis limit (OOM, maxclients) is QueueQuotaError (429) and does not mark the connection down', () => {
     const bull = QueueBullmq.create('limits').configure({ url: NOWHERE }).attach();
     const map = (e: unknown): unknown =>
       (bull as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(e, 'add');
@@ -99,8 +99,8 @@ describe('[3.1] setup without a server', () => {
   });
 });
 
-describe('[3.2] sharing (dsr.5.5)', () => {
-  test('[3.2.1] an attached ioredis connection with the same parameters is shared', async () => {
+describe('sharing (dsr.5.5)', () => {
+  test('[queue-t136] an attached ioredis connection with the same parameters is shared', async () => {
     const root = CacheIoredis.create('jobs').configure({ url: NOWHERE }).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const bull = QueueBullmq.create().configure({ url: NOWHERE, keyPrefix: 'x' }).attach();
@@ -111,20 +111,20 @@ describe('[3.2] sharing (dsr.5.5)', () => {
     await bull.close();
   });
 
-  test('[3.2.2] several matching connections stop the start', async () => {
+  test('[queue-t137] several matching connections stop the start', async () => {
     CacheIoredis.create('one').configure({ url: NOWHERE }).attach();
     CacheIoredis.create('two').configure({ url: NOWHERE }).attach();
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
     await assert.rejects(bull.connect(), testMatch.error({ code: 'leyyo.queue.ambiguous-share' }));
   });
 
-  test('[3.2.3] a connection with other parameters is not shared', async () => {
+  test('[queue-t138] a connection with other parameters is not shared', async () => {
     CacheIoredis.create('other').configure({ url: NOWHERE, prefix: 'other' }).attach();
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
     await assert.rejects(bull.connect());
   });
 
-  test('[3.2.4] a shared connection behind a proxy stops the start', async () => {
+  test('[queue-t139] a shared connection behind a proxy stops the start', async () => {
     const root = CacheIoredis.create('twem').configure({ url: NOWHERE }).proxy().attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
@@ -141,8 +141,8 @@ describe('[3.2] sharing (dsr.5.5)', () => {
   });
 });
 
-describe('[3.3] queue names (hash tags)', () => {
-  test('[3.3.1] a queue name with braces is refused before anything is sent', async () => {
+describe('queue names (hash tags)', () => {
+  test('[queue-t140] a queue name with braces is refused before anything is sent', async () => {
     const bull = QueueBullmq.create('braces').configure({ url: NOWHERE }).attach();
     for (const queue of ['{orders}.send', 'orders.{send}', 'orders.send}']) {
       await assert.rejects(
@@ -160,8 +160,8 @@ describe('[3.3] queue names (hash tags)', () => {
   });
 });
 
-describe('[3.4] stalled jobs', () => {
-  test('[3.4.1] lockDurationMs and maxStalledCount reach the worker; values out of range are refused', () => {
+describe('stalled jobs', () => {
+  test('[queue-t141] lockDurationMs and maxStalledCount reach the worker; values out of range are refused', () => {
     const bull = QueueBullmq.create('stalls')
       .configure({ url: NOWHERE, lockDurationMs: 60_000, maxStalledCount: 2 })
       .attach();
@@ -177,7 +177,7 @@ describe('[3.4] stalled jobs', () => {
   });
 });
 
-describe('[3.5] finished jobs', () => {
+describe('finished jobs', () => {
   /** The keeps of a connection and the BullMQ options of a plain job. */
   function keepsOf(options: Record<string, unknown>): { keeps: object; opts: object } {
     const bull = QueueBullmq.create(`keeps${String(Math.random()).slice(2, 8)}`)
@@ -198,7 +198,7 @@ describe('[3.5] finished jobs', () => {
     };
   }
 
-  test('[3.5.1] completed jobs are kept a day (at most 1000), failed ones 7 days (at most 10000)', () => {
+  test('[queue-t142] completed jobs are kept a day (at most 1000), failed ones 7 days (at most 10000)', () => {
     const { keeps, opts } = keepsOf({});
     const expected = {
       removeOnComplete: { age: 86_400, count: 1000 },
@@ -208,7 +208,7 @@ describe('[3.5] finished jobs', () => {
     testMatch.like(opts, expected);
   });
 
-  test('[3.5.2] the keeps are options of the connection; values out of range are refused', () => {
+  test('[queue-t143] the keeps are options of the connection; values out of range are refused', () => {
     const { keeps } = keepsOf({
       completedKeepSeconds: 3600,
       completedKeepCount: 10,
@@ -232,8 +232,8 @@ describe('[3.5] finished jobs', () => {
 
 const liveUrl = testTool.envOf('QUEUE_BULLMQ')['url'];
 
-describe.skipIf(liveUrl === undefined)('[3.6] locks that cannot be renewed', () => {
-  test('[3.6.1] a job whose lock BullMQ could not renew has its handler stopped (fencing)', async () => {
+describe.skipIf(liveUrl === undefined)('locks that cannot be renewed', () => {
+  test('[queue-t144] a job whose lock BullMQ could not renew has its handler stopped (fencing)', async () => {
     const prefix = `f${String(process.pid)}x${String(Date.now())}`;
     const bull = QueueBullmq.create(prefix)
       .configure({ url: liveUrl ?? '', keyPrefix: prefix })
@@ -281,7 +281,7 @@ describe.skipIf(liveUrl === undefined)('[3.6] locks that cannot be renewed', () 
       await bull.close();
     }
   });
-  test('[3.6.2] a job whose lock is not renewed in time has its handler stopped before the lock ends', async () => {
+  test('[queue-t145] a job whose lock is not renewed in time has its handler stopped before the lock ends', async () => {
     const prefix = `h${String(process.pid)}x${String(Date.now())}`;
     const bull = QueueBullmq.create(prefix)
       .configure({ url: liveUrl ?? '', keyPrefix: prefix, lockDurationMs: 2000 })
@@ -329,7 +329,7 @@ describe.skipIf(liveUrl === undefined)('[3.6] locks that cannot be renewed', () 
     }
   });
 
-  test('[3.6.3] a job whose lock BullMQ renews runs past several lock durations untouched', async () => {
+  test('[queue-t146] a job whose lock BullMQ renews runs past several lock durations untouched', async () => {
     const prefix = `r${String(process.pid)}x${String(Date.now())}`;
     const bull = QueueBullmq.create(prefix)
       .configure({ url: liveUrl ?? '', keyPrefix: prefix, lockDurationMs: 2000 })

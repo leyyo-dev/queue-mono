@@ -30,7 +30,7 @@ afterEach(() => {
   sqls.$testReset();
 });
 
-describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => {
+describe.skipIf(server === undefined)('the listener of added jobs', () => {
   const options = server ?? { host: '', database: '', user: '' };
 
   /** Runs a test on a queue in a schema of its own, dropped at the end. */
@@ -56,7 +56,7 @@ describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => 
     }
   }
 
-  test('[6.1.1] a listener that breaks, and cannot be taken again at once, comes back later', async () => {
+  test('[queue-t149] a listener that breaks, and cannot be taken again at once, comes back later', async () => {
     await withQueue('l', async (queue, admin) => {
       const first = listenerOf(queue);
       assert.notEqual(first, undefined);
@@ -84,7 +84,7 @@ describe.skipIf(server === undefined)('[6.1] the listener of added jobs', () => 
     });
   }, 60_000);
 
-  test('[6.1.2] a listener that cannot start never fails the open; it listens later', async () => {
+  test('[queue-t150] a listener that cannot start never fails the open; it listens later', async () => {
     const listen = vi
       .spyOn(QueuePgboss.prototype as unknown as { _listen: () => Promise<void> }, '_listen')
       .mockRejectedValueOnce(new Error('pool exhausted'));

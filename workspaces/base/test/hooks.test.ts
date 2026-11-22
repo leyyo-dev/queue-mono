@@ -35,8 +35,8 @@ afterEach(() => {
   sourceHooks.$testReset();
 });
 
-describe('[10.1] hooks', () => {
-  test('[10.1.1] a hook object and a transport get opened and closed', async () => {
+describe('hooks', () => {
+  test('[queue-t85] a hook object and a transport get opened and closed', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
     const transport = testTool.transport();
@@ -71,7 +71,7 @@ describe('[10.1] hooks', () => {
     testMatch.same(transport.sent[0]?.data, opened[0]);
   });
 
-  test('[10.1.2] without a hook nothing is built', async () => {
+  test('[queue-t86] without a hook nothing is built', async () => {
     const item = QueueMemory.create().configure({}).attach();
     let read = 0;
     // Only building an event reads the driver's class.
@@ -87,7 +87,7 @@ describe('[10.1] hooks', () => {
     assert.equal(read, 0);
   });
 
-  test('[10.1.4] a driver that shares a connection names it in opened', async () => {
+  test('[queue-t87] a driver that shares a connection names it in opened', async () => {
     const opened: SourceOpened[] = [];
     queues.hook({ opened: (e) => void opened.push(e) });
     const queue = SharingQueue.create().configure({}).attach();
@@ -97,7 +97,7 @@ describe('[10.1] hooks', () => {
     await queue.close();
   });
 
-  test('[10.1.10] the own hooks of a driver that shares a connection get its name', async () => {
+  test('[queue-t88] the own hooks of a driver that shares a connection get its name', async () => {
     const opened: SourceOpened[] = [];
     const queue = SharingQueue.create('jobs')
       .configure({})
@@ -113,8 +113,8 @@ describe('[10.1] hooks', () => {
   });
 });
 
-describe('[10.2] endpoints', () => {
-  test('[10.2.1] a worker is declared when it starts and observed at its first job; a producer at its first add', async () => {
+describe('endpoints', () => {
+  test('[queue-t89] a worker is declared when it starts and observed at its first job; a producer at its first add', async () => {
     messagingHookTool.$testReset();
     const declared: object[] = [];
     const observed: object[] = [];
@@ -168,7 +168,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  test('[10.2.2] a queue given by its policy: workers and declared producers outside it are refused, the endpoints carry it', async () => {
+  test('[queue-t90] a queue given by its policy: workers and declared producers outside it are refused, the endpoints carry it', async () => {
     messagingHookTool.$testReset();
     const declared: object[] = [];
     queues.hook({ endpointDeclared: (e) => void declared.push(e) });
@@ -214,7 +214,7 @@ describe('[10.2] endpoints', () => {
     messagingPolicyTool.$testReset();
   });
 
-  test('[10.2.4] a command of the hub pauses a worker and a resume starts it again', async () => {
+  test('[queue-t91] a command of the hub pauses a worker and a resume starts it again', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const changes: string[] = [];
@@ -258,7 +258,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  test('[10.2.5] a resume whose worker cannot start keeps it paused, and a later resume starts it', async () => {
+  test('[queue-t92] a resume whose worker cannot start keeps it paused, and a later resume starts it', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const item = QueueMemory.create('failing-resume').configure({}).attach();
@@ -294,7 +294,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  test('[10.2.6] a pause while a worker starts leaves it stopped; a resume starts it', async () => {
+  test('[queue-t93] a pause while a worker starts leaves it stopped; a resume starts it', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const item = QueueMemory.create('pause-while-start').configure({}).attach();
@@ -336,7 +336,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  test('[10.2.7] a resume whose worker cannot start still resumes the other workers', async () => {
+  test('[queue-t94] a resume whose worker cannot start still resumes the other workers', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const item = QueueMemory.create('resume-others').configure({}).attach();
@@ -376,7 +376,7 @@ describe('[10.2] endpoints', () => {
     messagingHookTool.$testReset();
   });
 
-  test('[10.2.8] a resume whose worker cannot start is tried again in the background until it runs', async () => {
+  test('[queue-t95] a resume whose worker cannot start is tried again in the background until it runs', async () => {
     messagingHookTool.$testReset();
     messagingCommandTool.$testReset();
     const item = QueueMemory.create('resume-retry').configure({}).attach();

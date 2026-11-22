@@ -37,6 +37,12 @@ const id = await queues.get().add('emails.send-welcome', { data: { userId }, del
 PostgreSQL. BullMQ needs a Redis that keeps its data (AOF), never the cache Redis, which runs
 without a disk and loses everything when it restarts.
 
+**queue-u13** queue-t99, queue-t102, queue-t157, queue-t161, queue-t132, queue-t136, queue-t30
+
+**queue-e167** queue-t149, queue-t150, queue-t165, queue-t166, queue-t138
+
+**queue-d168** queue-t162, queue-t137, queue-t139, queue-t140, queue-t33
+
 ## BullMQ's features on pg-boss too
 
 **Situation.** A team picked pg-boss to avoid Redis, then needs a debounce ("reindex a product
@@ -69,6 +75,10 @@ const ids = await queue.addFlow([
 - An add during a debounced job's run starts a new job, so a change made during a run is never
   lost.
 
+**queue-u14** queue-t28, queue-t142
+
+**queue-d169** queue-t110, queue-t151, queue-t152, queue-t153
+
 ## Concurrency per tenant on pg-boss
 
 **Situation.** One large customer adds ten thousand export jobs at once. With a worker
@@ -97,6 +107,8 @@ await queue.process({
 - `rateLimit: { max, durationMs }` on a worker caps how many jobs start over every worker (BullMQ's
   limiter, `hasRateLimit`), for a third-party API with a quota.
 
+**queue-u15**
+
 ## Capability flags instead of silent no-ops
 
 **Situation.** A team moves from BullMQ to SQS. Its code still sets `priority` and calls
@@ -115,6 +127,10 @@ team switches libraries and rewrites the code.
 - A switch of driver fails loudly where the code relies on a missing feature, at the call or at the
   worker's start, instead of quietly losing priorities or groups.
 - The flags are on the connection, so a shared library can check them before using a feature.
+
+**queue-u16**
+
+**queue-d170** queue-t109, queue-t111
 
 ## Job timeout, abort signal and grace
 
@@ -149,6 +165,12 @@ await queue.process({
 - When the lease is lost anyway (fencing), the handler is aborted, so it never runs next to the
   worker that has the job now.
 
+**queue-u17** queue-t116, queue-t118, queue-t120, queue-t127
+
+**queue-e171** queue-t119, queue-t124, queue-t144, queue-t146, queue-t39, queue-t44, queue-t163, queue-t164
+
+**queue-d172** queue-t117, queue-t122, queue-t141
+
 ## Correlation and data version on every job
 
 **Situation.** A job fails an hour after the request that added it. The log of the job must carry
@@ -169,6 +191,12 @@ only when the connection trusts it (`propagation.fromInbound`: the connection's 
   reaching the handler.
 - A job that is not JSON is logged with its size, never with the parse error that quotes the
   payload.
+
+**queue-u18** queue-t69, queue-t73, queue-t112
+
+**queue-e173** queue-t113, queue-t114, queue-t115, queue-t126
+
+**queue-d174** queue-t125
 
 ## Workers and dispatchers through the handler pipeline
 
@@ -198,6 +226,12 @@ export class MailDispatcher {
   without retries.
 - In a task of `leyyo run` the dispatchers work but no worker starts.
 
+**queue-u19** queue-t69, queue-t73, queue-t77, queue-t67
+
+**queue-e175** queue-t70, queue-t71, queue-t68
+
+**queue-d176** queue-t74, queue-t75, queue-t72
+
 ## Optional queue connections
 
 **Situation.** The reports queue's Redis is down. The service could take orders without it, but
@@ -220,6 +254,10 @@ QueueBullmq.create('reports').configure(QUEUE_BULLMQ_CONFIG).optional();
 - The health check shows `required: false`, and `usedBy` lists the `@Worker` and `@Dispatcher`
   classes that need it.
 
+**queue-u20** queue-t76
+
+**queue-e177** queue-t78, queue-t133, queue-t135, queue-t158, queue-t160, queue-t36, queue-t37
+
 ## Pausing workers from the hub on every pod
 
 **Situation.** A mail provider has an outage. The mail workers must stop on every pod for a while
@@ -239,6 +277,10 @@ after its running jobs; its jobs wait in the queue.
 - The new state goes up as `queue.endpoint-paused` / `queue.endpoint-resumed` with the command's
   `reason` and `by`.
 - A pod that starts while a pause holds starts paused.
+
+**queue-u21** queue-t91
+
+**queue-e178** queue-t92, queue-t93, queue-t94, queue-t95
 
 ## Queue policies and endpoint reports
 
@@ -268,6 +310,53 @@ export const SendWelcome = {
   it is still added, with one warning.
 - A live map of who adds and who processes each queue.
 
+**queue-u22** queue-t89
+
+**queue-d179** queue-t90
+
+## A time limit on every call to the server
+
+**Situation.** The queue's Redis or PostgreSQL stops answering without closing the connection. An
+`add` in a request handler waits until the client gives up, and the request with it.
+
+**In NestJS.** BullMQ and pg-boss wait on their client; a time limit per call is a `Promise.race`
+a team writes around every call.
+
+**What Leyyo offers.** Every call of a driver (the open, an add, the start of a worker, a ping, the
+close) takes at most `callTimeoutMs` (0 turns the limit off). Past it the call fails with
+`QueueTimeoutError` (504) and the connection stays up; a worker that starts after its call timed
+out is stopped at once, and a close that never ends is given up with one warning.
+
+**What it brings.**
+
+- A silent server costs one call its time limit, not the request that waits on it.
+- Startup and shutdown have an upper bound a team can count on.
+
+**queue-u23** queue-t79, queue-t81, queue-t84
+
+**queue-e180** queue-t80, queue-t43
+
+**queue-d181** queue-t82
+
+## Connection fields a change while running cannot touch
+
+**Situation.** The config of a running service changes. A new job timeout should apply to the next
+job; a new Redis URL must not swap the connection under the running workers.
+
+**In NestJS.** The queue options are read once when the module is built; any change needs a
+restart.
+
+**What Leyyo offers.** Each driver marks its connection fields `@Sealed` (the address, the
+credentials, the schema of pg-boss, whether baggage is trusted); a change while running never touches them. The tuning fields (tries, waits,
+timeouts) stay open.
+
+**What it brings.**
+
+- Timeouts and tries are tuned without a deploy.
+- A wrong value pushed while running cannot cut every pod off its queue.
+
+**queue-u24** queue-t159, queue-t134, queue-t31, queue-t32
+
 ## Stop running jobs on shutdown (planned, todo [7])
 
 **Situation.** A pod is told to stop while a long job runs. The drain should tell the job to stop,
@@ -276,6 +365,10 @@ not wait out its full timeout.
 **What is planned.** Today a stop frees only the slots of jobs that already overran; a handler's
 signal is aborted only by its timeout. The plan is to abort the signals of running jobs on
 shutdown.
+
+**queue-u25**
+
+**queue-e182** queue-t121
 
 ## At parity with NestJS
 
@@ -288,3 +381,5 @@ shutdown.
 - Repeated jobs: BullMQ's `repeat` lives in the queue in Nest; in Leyyo they belong to the
   scheduler (leyyo/scheduler-mono), so Nest is ahead for teams that want them in the queue.
 - A memory queue (`QueueMemory`) and a shared driver suite for tests.
+
+**queue-u26** queue-t106, queue-t107, queue-t108, queue-t96

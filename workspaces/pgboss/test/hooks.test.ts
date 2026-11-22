@@ -44,8 +44,8 @@ afterEach(() => {
   queues.$testReset();
 });
 
-describe('[5.1] hooks', () => {
-  test('[5.1.1] the password of the config arrives as a digest, never in clear', async () => {
+describe('hooks', () => {
+  test('[queue-t148] the password of the config arrives as a digest, never in clear', async () => {
     const got: SourceOpened[] = [];
     queues.hook({ opened: (e) => void got.push(e) }, { digestKey: KEY });
     const queue = OfflinePgboss.create()

@@ -8,7 +8,7 @@ import { QueueAws, sqs } from '@leyyo/queue-aws';
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 const prefix = `f${String(process.pid)}x${String(Date.now())}`;
 
-describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
+describe.skipIf(endpoint === undefined)('failed jobs', () => {
   const queue = QueueAws.create(prefix)
     .configure({ region: 'us-east-1', endpoint: endpoint ?? 'http://localhost' })
     .native({ credentials: { accessKeyId: 'local', secretAccessKey: 'local' } })
@@ -27,7 +27,7 @@ describe.skipIf(endpoint === undefined)('[4.1] failed jobs', () => {
     queues.$testReset();
   });
 
-  test('[4.1.1] a job that fails for good is moved to <name>--failed with its error and tries', async () => {
+  test('[queue-t28] a job that fails for good is moved to <name>--failed with its error and tries', async () => {
     await queue.connect();
     let runs = 0;
     const processor = await queue.process({

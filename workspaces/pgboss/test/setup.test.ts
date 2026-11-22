@@ -23,8 +23,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[3.1] setup without a server', () => {
-  test('[3.1.1] nothing works before connecting', () => {
+describe('setup without a server', () => {
+  test('[queue-t155] nothing works before connecting', () => {
     const boss = QueuePgboss.create('early').configure(NOWHERE).attach();
     assert.equal(boss.isConnected, false);
     assert.equal(boss.hasProgress, false);
@@ -32,13 +32,13 @@ describe('[3.1] setup without a server', () => {
     assert.equal(stereotypes.of(boss)?.sub, 'pgboss');
   });
 
-  test('[3.1.2] connecting without the keys of the config fails on the config', async () => {
+  test('[queue-t156] connecting without the keys of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const boss = QueuePgboss.create('none').configure(QUEUE_PGBOSS_CONFIG).attach();
     await assert.rejects(boss.connect(), ConfigLoadError);
   });
 
-  test('[3.1.3] the config falls back to SQL_POSTGRES_*, except the secret password', () => {
+  test('[queue-t157] the config falls back to SQL_POSTGRES_*, except the secret password', () => {
     vi.stubEnv('SQL_POSTGRES_HOST', 'db');
     vi.stubEnv('SQL_POSTGRES_DATABASE', 'app');
     vi.stubEnv('SQL_POSTGRES_USER', 'app');
@@ -62,7 +62,7 @@ describe('[3.1] setup without a server', () => {
     assert.equal(options.password, undefined);
   });
 
-  test('[3.1.4] refused credentials or grants and timed-out statements do not mark the connection down', () => {
+  test('[queue-t158] refused credentials or grants and timed-out statements do not mark the connection down', () => {
     const boss = QueuePgboss.create('errors').configure(NOWHERE).attach();
     const map = (code: string): unknown =>
       (boss as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(
@@ -75,7 +75,7 @@ describe('[3.1] setup without a server', () => {
     assert.ok(map('08006') instanceof QueueUnavailableError);
   });
 
-  test('[3.1.5] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
+  test('[queue-t159] the connection fields are sealed (dsr.9.1), the tuning ones are not', () => {
     const sealed = registry.get(Sealed);
     const fields: (keyof QueuePgbossConfig)[] = [
       'schema',
@@ -94,7 +94,7 @@ describe('[3.1] setup without a server', () => {
     );
   });
 
-  test('[3.1.6] a limit of the server (too many connections, out of memory) is QueueQuotaError (429) and does not mark the connection down', () => {
+  test('[queue-t160] a limit of the server (too many connections, out of memory) is QueueQuotaError (429) and does not mark the connection down', () => {
     const boss = QueuePgboss.create('limits').configure(NOWHERE).attach();
     const map = (code: string): unknown =>
       (boss as unknown as { mapError: (e: unknown, op: string) => unknown }).mapError(
@@ -109,8 +109,8 @@ describe('[3.1] setup without a server', () => {
   });
 });
 
-describe('[3.2] sharing (dsr.5.5)', () => {
-  test('[3.2.1] an attached PostgreSQL connection with the same parameters is shared', async () => {
+describe('sharing (dsr.5.5)', () => {
+  test('[queue-t161] an attached PostgreSQL connection with the same parameters is shared', async () => {
     const root = SqlPostgres.create('jobs').configure(NOWHERE).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const boss = QueuePgboss.create()
@@ -122,7 +122,7 @@ describe('[3.2] sharing (dsr.5.5)', () => {
     assert.equal(opened.mock.calls.length, 1);
   });
 
-  test('[3.2.2] several matching connections stop the start', async () => {
+  test('[queue-t162] several matching connections stop the start', async () => {
     SqlPostgres.create('one').configure(NOWHERE).attach();
     SqlPostgres.create('two').configure(NOWHERE).attach();
     const boss = QueuePgboss.create().configure(NOWHERE).attach();
@@ -130,8 +130,8 @@ describe('[3.2] sharing (dsr.5.5)', () => {
   });
 });
 
-describe('[3.3] expiry', () => {
-  test('[3.3.1] a running job expires a minute after its timeout and its grace', () => {
+describe('expiry', () => {
+  test('[queue-t163] a running job expires a minute after its timeout and its grace', () => {
     const limitsOf = (options: object): object => {
       const boss = QueuePgboss.create(`expiry${String(Math.random()).slice(2, 8)}`)
         .configure({ ...NOWHERE, ...options })
@@ -146,8 +146,8 @@ describe('[3.3] expiry', () => {
   });
 });
 
-describe('[3.4] timed-out jobs', () => {
-  test('[3.4.1] a timed-out job that still runs stays active with its slot, and is failed only when it ended', async () => {
+describe('timed-out jobs', () => {
+  test('[queue-t164] a timed-out job that still runs stays active with its slot, and is failed only when it ended', async () => {
     const queue = QueuePgboss.create('overrun').configure(NOWHERE).attach();
     let handle: (jobs: object[]) => Promise<void> = () => Promise.resolve();
     const calls: string[] = [];
@@ -202,8 +202,8 @@ describe('[3.4] timed-out jobs', () => {
   });
 });
 
-describe('[3.5] a start that fails', () => {
-  test('[3.5.1] a pg-boss that cannot start closes the database it opened; a shared one stays open', async () => {
+describe('a start that fails', () => {
+  test('[queue-t165] a pg-boss that cannot start closes the database it opened; a shared one stays open', async () => {
     const opened = vi.spyOn(SqlPostgres.prototype, 'connect').mockResolvedValue();
     const closed = vi.spyOn(SqlPostgres.prototype, 'close').mockResolvedValue();
     try {
@@ -229,8 +229,8 @@ describe('[3.5] a start that fails', () => {
   });
 });
 
-describe('[3.6] a queue deleted on the server', () => {
-  test('[3.6.1] a send to a queue deleted after it was created creates it again and is sent once more', async () => {
+describe('a queue deleted on the server', () => {
+  test('[queue-t166] a send to a queue deleted after it was created creates it again and is sent once more', async () => {
     const queue = QueuePgboss.create('deleted').configure(NOWHERE).attach();
     const queues = new Map<string, object>();
     const calls: string[] = [];

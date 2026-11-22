@@ -70,8 +70,8 @@ async function start(...classes: AnyClass[]) {
   return { queue, lifecycle };
 }
 
-describe('[11.1] handlers of the application', () => {
-  test('[11.1.1] workers and dispatchers loaded but not in the application are never started', async () => {
+describe('handlers of the application', () => {
+  test('[queue-t67] workers and dispatchers loaded but not in the application are never started', async () => {
     assert.ok(StrayWorker.name !== '' && StrayDispatcher.name !== '');
     await start(FirstWorker);
     testMatch.same(
@@ -80,7 +80,7 @@ describe('[11.1] handlers of the application', () => {
     );
   });
 
-  test('[11.1.2] two applications in one process do not share their workers', async () => {
+  test('[queue-t68] two applications in one process do not share their workers', async () => {
     const first = await start(FirstWorker);
     await first.queue.add('scopes.run-first', { data: {} });
     await testTool.until(() => ran.length === 1);

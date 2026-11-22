@@ -9,7 +9,7 @@ import { QueueBullmq } from '@leyyo/queue-bullmq';
 // run carry a prefix of their own and are removed at the end.
 const url = testTool.envOf('QUEUE_BULLMQ')['clusterUrl'];
 
-describe.skipIf(url === undefined)('[5] bullmq on a Redis Cluster', () => {
+describe.skipIf(url === undefined)('bullmq on a Redis Cluster', () => {
   queueSuite(
     5,
     async (prefix) => {

@@ -8,7 +8,7 @@ import { QueueAws, sqs } from '@leyyo/queue-aws';
 // own and are deleted at the end.
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 
-describe.skipIf(endpoint === undefined)('[2] sqs', () => {
+describe.skipIf(endpoint === undefined)('sqs', () => {
   queueSuite(
     2,
     async (prefix) => {

@@ -26,8 +26,8 @@ function measured(
   return { sum: calls.reduce((total, c) => total + c.value, 0), count: calls.length };
 }
 
-describe('[9.1] metrics', () => {
-  test('[9.1.1] added jobs are counted, and every try by how it ended', async () => {
+describe('metrics', () => {
+  test('[queue-t96] added jobs are counted, and every try by how it ended', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const queue = QueueMemory.create('main').configure({}).attach();
