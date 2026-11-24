@@ -72,10 +72,12 @@ const ids = await queue.addFlow([
 
 - Choosing PostgreSQL over Redis no longer means giving up features.
 - `listFailed` answers `{ items, pagination }` like every Leyyo list, ready for an admin screen.
+  The `reason` of a failed job is the FQN of its error class (`leyyo.queue.QueueTimeoutError`) on
+  every driver, the class name of one without, never the message, which may hold the job's data.
 - An add during a debounced job's run starts a new job, so a change made during a run is never
   lost.
 
-**queue-u14** queue-t28, queue-t142
+**queue-u14** queue-t28, queue-t142, queue-t186
 
 **queue-d169** queue-t110, queue-t151, queue-t152, queue-t153
 
@@ -269,7 +271,7 @@ SQS have nothing alike.
 
 **What Leyyo offers.** With `MESSAGING_COMMANDS=queue` the workers take `queue.pause-reader` and
 `queue.resume-reader` from the hub, by service, pod, connection and queue. A paused worker stops
-after its running jobs; its jobs wait in the queue.
+after its running jobs, whose signals are not aborted; its jobs wait in the queue.
 
 **What it brings.**
 
@@ -357,18 +359,29 @@ timeouts) stay open.
 
 **queue-u24** queue-t159, queue-t134, queue-t31, queue-t32
 
-## Stop running jobs on shutdown (planned, todo [7])
+## Stop running jobs on shutdown
 
 **Situation.** A pod is told to stop while a long job runs. The drain should tell the job to stop,
 not wait out its full timeout.
 
-**What is planned.** Today a stop frees only the slots of jobs that already overran; a handler's
-signal is aborted only by its timeout. The plan is to abort the signals of running jobs on
-shutdown.
+**In NestJS.** `enableShutdownHooks` closes the BullMQ workers, and `worker.close()` waits for the
+running jobs to end; the handler is not told, so a long job holds the shutdown until it ends or the
+pod is killed.
 
-**queue-u25**
+**What Leyyo offers.** `processor.stop()` and `close()` abort the `job.signal` of the running jobs
+with `QueueWorkerStoppedError` (503) and wait for each at most its `jobGraceMs`. A handler that
+ends by then answers as it ended; one still running fails its try, logged as a warning, and the
+job is tried again while tries are left. A pause of the hub does not abort the signals.
 
-**queue-e182** queue-t121
+**What it brings.**
+
+- A drain is as short as the handlers allow, on every driver.
+- A stopped job is not lost: its try fails, and the next worker takes it.
+- A handler that stops its own worker keeps its signal and completes its job.
+
+**queue-u25** queue-t183
+
+**queue-e182** queue-t121, queue-t184, queue-t185
 
 ## At parity with NestJS
 

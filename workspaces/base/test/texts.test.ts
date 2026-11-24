@@ -9,6 +9,7 @@ import {
   QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
+  QueueWorkerStoppedError,
 } from '@leyyo/queue';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
@@ -26,6 +27,7 @@ describe('en texts', () => {
       QueueBatchError,
       QueueJobInvalidError,
       QueueQuotaError,
+      QueueWorkerStoppedError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

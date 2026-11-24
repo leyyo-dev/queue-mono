@@ -18,6 +18,7 @@ export { QueueJobRejectedError } from './errors/queue-job-rejected.error.ts';
 export { QueueQuotaError } from './errors/queue-quota.error.ts';
 export { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 export { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
+export { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
 export type { SecretDigest, SourceClosed, SourceOpened } from '@leyyo/core';
 export type { QueueHook } from './hooks.ts';
 export { QueueHost } from './host.ts';

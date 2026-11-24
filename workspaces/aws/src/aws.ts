@@ -66,7 +66,7 @@ interface Envelope {
 
 /** A copy of a job that failed for good, in the queue's `--failed` queue. */
 interface FailedEnvelope extends Envelope {
-  /** The name of the error. */
+  /** The FQN of the error's class, or its name without one (`failedReasonOf`). */
   readonly e: string;
   /** The tries made. */
   readonly a: number;
@@ -538,7 +538,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       } else {
         const failed: FailedEnvelope = {
           ...(envelope ?? { h: {}, v: message.Body ?? '', r: 0, d: 0, b: false }),
-          e: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error,
+          e: this.failedReasonOf(outcome.error),
           a: attempt,
         };
         await client.send(

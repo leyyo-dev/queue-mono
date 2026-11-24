@@ -3,9 +3,11 @@ import { strict as assert } from 'node:assert';
 import { getEventListeners } from 'node:events';
 import {
   asl,
+  BaseError,
   config,
   defineAslRules,
   DeveloperError,
+  getFqn,
   HandlerTimeoutError,
   logger,
 } from '@leyyo/core';
@@ -15,6 +17,7 @@ import {
   queues,
   QueueSetup,
   QueueUnavailableError,
+  QueueWorkerStoppedError,
   type Processor,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
@@ -591,6 +594,133 @@ describe('timed-out jobs', () => {
     assert.ok(reasons[0] instanceof QueueUnavailableError);
     assert.equal(queue.native.get(id)?.state, 'failed');
     await processor.stop();
+  });
+});
+
+describe('stopping workers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    logger.$testReset();
+  });
+
+  test('[queue-t183] a stop aborts the signal of a running try, which is tried again, not waited for until its timeout', async () => {
+    const queue = QueueMemory.create('halted').configure({ jobTimeoutMs: 600_000 }).attach();
+    await queue.connect();
+    const id = await queue.add('emails.send-halted', { data: {}, retries: 1, retryDelayMs: 0 });
+    const reasons: unknown[] = [];
+    let isStarted = false;
+    const processor = await queue.process({
+      queue: 'emails.send-halted',
+      handler: (job) =>
+        new Promise<void>((_resolve, reject) => {
+          isStarted = true;
+          job.signal.addEventListener('abort', () => {
+            reasons.push(job.signal.reason as unknown);
+            reject(job.signal.reason as Error);
+          });
+        }),
+    });
+    await testTool.until(() => isStarted, { timeoutMs: 1000, intervalMs: 5 });
+    const startedAt = performance.now();
+    await processor.stop();
+    assert.ok(performance.now() - startedAt < 1000);
+    assert.equal(reasons.length, 1);
+    assert.ok(reasons[0] instanceof QueueWorkerStoppedError);
+    // A failed try, not a fault of the job: it waits for the next worker.
+    assert.equal(queue.native.get(id)?.state, 'waiting');
+    assert.equal(queue.native.get(id)?.attempts, 1);
+  });
+
+  test('[queue-t184] a close waits for a try that ignores its aborted signal only for its grace', async () => {
+    vi.useFakeTimers();
+    const lines = logger.$testCapture();
+    const queue = QueueMemory.create('ignored')
+      .configure({ jobTimeoutMs: 600_000, jobGraceMs: 500 })
+      .attach();
+    await queue.connect();
+    await queue.add('emails.send-ignored', { data: {}, retries: 1, retryDelayMs: 0 });
+    const signals: AbortSignal[] = [];
+    let end: (() => void) | undefined;
+    await queue.process({
+      queue: 'emails.send-ignored',
+      handler: (job) =>
+        new Promise<void>((resolve) => {
+          signals.push(job.signal);
+          end = resolve;
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    assert.equal(signals.length, 1);
+    let isClosed = false;
+    void queue.close().then(() => {
+      isClosed = true;
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    assert.equal(signals[0]?.aborted, true);
+    assert.ok(signals[0].reason instanceof QueueWorkerStoppedError);
+    assert.equal(isClosed, false);
+    await vi.advanceTimersByTimeAsync(600);
+    assert.equal(isClosed, true);
+    assert.equal(
+      lines.some((l) => l.message === 'a job was stopped with its worker'),
+      true,
+    );
+    end?.();
+  });
+
+  test('[queue-t185] a handler that stops its own worker keeps its signal and completes its job', async () => {
+    const queue = await open();
+    const id = await queue.add('emails.send-own', { data: {} });
+    const box: { processor?: Processor; signal?: AbortSignal } = {};
+    let isDone = false;
+    box.processor = await queue.process({
+      queue: 'emails.send-own',
+      handler: async (job) => {
+        box.signal = job.signal;
+        await box.processor?.stop();
+        await testTool.settle(20);
+        isDone = true;
+      },
+    });
+    await testTool.until(() => isDone, { timeoutMs: 1000, intervalMs: 5 });
+    await testTool.settle(20);
+    assert.equal(box.signal?.aborted, false);
+    assert.equal(queue.native.get(id)?.state, 'completed');
+  });
+});
+
+describe('failed jobs', () => {
+  /** A memory queue that shows what a failed job keeps of an error. */
+  class ReasonQueue extends QueueMemory {
+    static reasons(): QueueSetup<ReasonQueue, QueueMemoryOptions> {
+      return new QueueSetup<ReasonQueue, QueueMemoryOptions>(
+        'reasons',
+        (settings, n) => new ReasonQueue(n, settings),
+        undefined,
+      );
+    }
+
+    reasonOf(error: unknown): string {
+      return this.failedReasonOf(error);
+    }
+  }
+
+  /** An error class of the application without an FQN. */
+  class LocalError extends BaseError {}
+
+  test('[queue-t186] a failed job keeps the FQN of its error class, the name of one without, never the message', () => {
+    const queue = ReasonQueue.reasons().configure({}).attach();
+    assert.equal(
+      queue.reasonOf(new QueueUnavailableError({ queue: 'main', op: 'send s3cr3t' })),
+      'leyyo.queue.QueueUnavailableError',
+    );
+    assert.equal(
+      queue.reasonOf(new HandlerTimeoutError({ timeoutMs: 1 })),
+      getFqn(HandlerTimeoutError),
+    );
+    assert.equal(queue.reasonOf(new Error('token s3cr3t')), 'Error');
+    assert.equal(queue.reasonOf(new LocalError('token s3cr3t')), 'LocalError');
+    assert.equal(queue.reasonOf('s3cr3t'), 'string');
   });
 });
 

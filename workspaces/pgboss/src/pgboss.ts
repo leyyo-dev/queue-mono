@@ -493,13 +493,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
           await boss.cancel(options.queue, { id: job.id, retryCount: job.retryCount });
         } else {
           // pg-boss keeps what a handler throws (its message and stack) as the output of the job;
-          // it is failed here with the error's name only, never the handler's message, which may
+          // it is failed here with the FQN of the error's class only (`failedReasonOf`), never the
+          // handler's message, which may
           // hold the job's data. Fenced to this attempt like the cancel, and tried again while
           // tries are left.
           await boss.fail(
             options.queue,
             { id: job.id, retryCount: job.retryCount },
-            { name: outcome.error instanceof Error ? outcome.error.name : typeof outcome.error },
+            { name: this.failedReasonOf(outcome.error) },
           );
         }
       },
@@ -624,7 +625,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     return `"${this._schema().replaceAll('"', '""')}".job`;
   }
 
-  /** The name of the error a failed job keeps in its output. */
+  /** The FQN (or name) of the error class a failed job keeps in its output (`failedReasonOf`). */
   private _reasonOf(output: unknown): string | undefined {
     if (typeof output === 'object' && output !== null && 'name' in output) {
       const name = (output as { readonly name: unknown }).name;

@@ -398,12 +398,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
           // without end.
           await outcome.overrun;
         }
-        // BullMQ keeps the message as the failed reason; only the error's name is kept, never the
-        // handler's message, which may hold the job's data (the stack is never kept, _opts).
+        // BullMQ keeps the message as the failed reason; only the FQN of the error's class is kept
+        // (`failedReasonOf`), never the handler's message, which may hold the job's data (the stack
+        // is never kept, _opts).
         if (outcome.isFinal) {
-          throw new UnrecoverableError(this._nameOf(outcome.error));
+          throw new UnrecoverableError(this.failedReasonOf(outcome.error));
         }
-        throw new BaseError(this._nameOf(outcome.error));
+        throw new BaseError(this.failedReasonOf(outcome.error));
       },
       {
         ...this._prefix(),
@@ -497,7 +498,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _opts(job: WireJob): JobsOptions {
     return {
       attempts: job.retries + 1,
-      // No stack of a failed try is kept in Redis; the reason is the error's name only.
+      // No stack of a failed try is kept in Redis; the reason is the FQN of the error's class only.
       stackTraceLimit: 0,
       ...this._keeps(),
       backoff: { type: job.isBackoff ? 'exponential' : 'fixed', delay: job.retryDelayMs },
@@ -632,10 +633,6 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _prefix(): { prefix?: string } {
     const { keyPrefix } = this.resolved();
     return keyPrefix === undefined ? {} : { prefix: keyPrefix };
-  }
-
-  private _nameOf(error: unknown): string {
-    return error instanceof Error ? error.name : typeof error;
   }
 
   private _ready(): CacheIoredis {

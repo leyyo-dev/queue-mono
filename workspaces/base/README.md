@@ -72,9 +72,18 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
     },
   });
   ```
+- A stop of a worker (`processor.stop()`) or of its connection (`close()`) takes no more jobs and
+  aborts the `job.signal` of its running jobs with `QueueWorkerStoppedError` (503), so a shutdown
+  does not wait out their timeout. It waits for each handler at most its `jobGraceMs`: one that
+  ended by then answers as it ended (a job it completed stays completed); one still running fails
+  its try, logged as a warning (`a job was stopped with its worker`), and the job is tried again
+  while tries are left. The driver no longer holds such a job, so a handler that ignores its
+  signal may run next to the next try. A pause from the hub (see "Pausing workers") does not
+  abort the signals.
 - A handler may stop its own worker (`processor.stop()`) or close its own connection: the call
-  does not wait for that worker to stop, which would wait for the handler itself; the worker stops
-  once the handler ends.
+  does not wait for that worker to stop, which would wait for the handler itself, and leaves that
+  handler's signal alone (the other running handlers are told); the worker stops once the handler
+  ends.
 - `callTimeoutMs` (120000; 0 to 3600000, `QUEUE_{DRIVER}_CALL_TIMEOUT_MS`, `0` turns it off) is
   the longest one call of the connection may take: connecting, adding jobs or a flow, reading a
   job, starting a worker, the calls on failed jobs, a progress, the health check. It only ends a
@@ -157,8 +166,9 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
 - `rateLimit: { max, durationMs }` on a worker: at most `max` jobs start in `durationMs`, over every
   worker of the queue (`hasRateLimit`: BullMQ's limiter).
 - `listFailed(queue, { limit, offset })` answers `{ items, pagination }` of the failed jobs, the
-  latest first (`id`, `attempts`, `reason`, `failedAt`; `reason` is the name of the error of the
-  last try, never its message or stack, which no driver keeps); `retryFailed(queue, ids)` runs them again
+  latest first (`id`, `attempts`, `reason`, `failedAt`; `reason` is the FQN of the error class of
+  the last try, as the answers name it (`leyyo.queue.QueueTimeoutError`), or the class name of a
+  class without one (`Error`); never its message or stack, which no driver keeps); `retryFailed(queue, ids)` runs them again
   with all their tries, `removeFailed(queue, ids)` deletes them; other ids are skipped
   (`hasFailedJobs`: BullMQ, pg-boss; SQS keeps them in `<name>--failed`).
 - `addFlow([...])` adds jobs that wait for others: each runs once the jobs of its `dependsOn`
@@ -314,7 +324,8 @@ await queue.process({
 With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
 (`queue.pause-reader`, `queue.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4). A
 command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
-paused worker is stopped, after its running jobs, and starts again on a resume. Its jobs keep
+paused worker is stopped, after its running jobs (their signals are not aborted), and starts
+again on a resume. Its jobs keep
 waiting in the queue meanwhile, so none is lost. A pod takes the pauses that hold when it starts,
 and a worker started later starts paused when one holds; a pause that comes while a worker starts
 reaches it too. A resume whose worker cannot start is logged and leaves that worker paused, so the
