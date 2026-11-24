@@ -6,6 +6,7 @@ import {
   connections,
   correlation,
   DeveloperError,
+  type ErrorParams,
   getFqn,
   HandlerTimeoutError,
   type HookSet,
@@ -1002,11 +1003,7 @@ export abstract class QueueBase<
    */
   async addFlow(jobs: readonly FlowJobInput[]): Promise<Record<string, string>> {
     if (!this.hasFlows) {
-      throw this._queueUnsupported(
-        'flows',
-        'hasFlows',
-        'add the jobs one by one, adding the next from the handler of the one before',
-      );
+      throw this._queueUnsupported('flows', { jobs: jobs.length });
     }
     if (jobs.length === 0) {
       return {};
@@ -1078,11 +1075,7 @@ export abstract class QueueBase<
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     if (!this.hasFailedJobs) {
-      throw this._queueUnsupported(
-        'failed-jobs',
-        'hasFailedJobs',
-        'read the failed jobs in the system itself',
-      );
+      throw this._queueUnsupported('failed-jobs');
     }
     return queue;
   }
@@ -1181,27 +1174,74 @@ export abstract class QueueBase<
   /**
    * The developer error of a feature the driver has not, with the key of that feature
    * (`leyyo.queue.no-flows`, ...).
+   * @param feature - The feature asked for.
+   * @param details - What was asked, added to the params (the option, the number of jobs).
    */
-  private _queueUnsupported(feature: QueueFeature, flag: string, instead: string): DeveloperError {
-    const message = `The ${this.tech} driver has no ${feature.replaceAll('-', ' ')}`;
-    const params = {
-      queue: this.name,
-      hint: `The ${this.tech} system cannot do it (${flag} is false); it is refused rather than ignored.`,
-      fix: `Check ${flag} first and ${instead}, or use a driver that has it.`,
-    };
+  private _queueUnsupported(feature: QueueFeature, details: ErrorParams = {}): DeveloperError {
+    const queue = this.name;
     switch (feature) {
       case 'flows':
-        return new DeveloperError('leyyo.queue.no-flows', message, params);
+        return new DeveloperError('leyyo.queue.no-flows', `The ${this.tech} driver has no flows`, {
+          queue,
+          ...details,
+          hint: `A flow adds jobs that wait for each other; the ${this.tech} system cannot make a job wait for another (hasFlows is false), so the flow is refused rather than added as loose jobs.`,
+          fix: 'Check queue.hasFlows first and add the jobs one by one, adding the next from the handler of the one before; or use a driver with flows (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
+        });
       case 'failed-jobs':
-        return new DeveloperError('leyyo.queue.no-failed-jobs', message, params);
+        return new DeveloperError(
+          'leyyo.queue.no-failed-jobs',
+          `The ${this.tech} driver cannot list failed jobs`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system keeps no list of failed jobs that a driver can read, try again or remove (hasFailedJobs is false).`,
+            fix: 'Check queue.hasFailedJobs first and read the failed jobs in the system itself, or use a driver that lists them (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
+          },
+        );
       case 'groups':
-        return new DeveloperError('leyyo.queue.no-groups', message, params);
+        return new DeveloperError(
+          'leyyo.queue.no-groups',
+          `The ${this.tech} driver has no job groups`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system cannot limit how many jobs of one group run at a time (hasGroups is false); a group or a groupConcurrency is refused rather than ignored.`,
+            fix: 'Check queue.hasGroups first and leave group (of a job) and groupConcurrency (of a worker) out, or use a driver with groups (@leyyo/queue-pgboss).',
+          },
+        );
       case 'rate-limit':
-        return new DeveloperError('leyyo.queue.no-rate-limit', message, params);
+        return new DeveloperError(
+          'leyyo.queue.no-rate-limit',
+          `The ${this.tech} driver has no rate limit`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system cannot limit how many jobs start in a time window (hasRateLimit is false); a rateLimit is refused rather than ignored.`,
+            fix: 'Check queue.hasRateLimit first and leave rateLimit out of the worker options, or use a driver with a rate limit (@leyyo/queue-bullmq).',
+          },
+        );
       case 'key-windows':
-        return new DeveloperError('leyyo.queue.no-key-windows', message, params);
+        return new DeveloperError(
+          'leyyo.queue.no-key-windows',
+          `The ${this.tech} driver has no throttle of a key`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system cannot hold a key for a time window (hasKeyWindows is false), so a throttleMs would not stop the next job of the key.`,
+            fix: 'Check queue.hasKeyWindows first and leave throttleMs out, or use a driver with key windows (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
+          },
+        );
       case 'debounce':
-        return new DeveloperError('leyyo.queue.no-debounce', message, params);
+        return new DeveloperError(
+          'leyyo.queue.no-debounce',
+          `The ${this.tech} driver has no debounce of a key`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system cannot replace the data of a waiting job of the same key (hasDebounce is false), so a debounceMs would not collect the adds into one job.`,
+            fix: 'Check queue.hasDebounce first and leave debounceMs out, or use a driver with debounce (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
+          },
+        );
     }
   }
 
@@ -1456,13 +1496,13 @@ export abstract class QueueBase<
     const { groupConcurrency, rateLimit } = options;
     if (groupConcurrency !== undefined) {
       if (!this.hasGroups) {
-        throw this._queueUnsupported('groups', 'hasGroups', 'leave groupConcurrency out');
+        throw this._queueUnsupported('groups', { option: 'groupConcurrency' });
       }
       this._queueCheckCount('groupConcurrency', groupConcurrency);
     }
     if (rateLimit !== undefined) {
       if (!this.hasRateLimit) {
-        throw this._queueUnsupported('rate-limit', 'hasRateLimit', 'leave rateLimit out');
+        throw this._queueUnsupported('rate-limit', { option: 'rateLimit' });
       }
       this._queueCheckCount('rateLimit.max', rateLimit.max);
       this._queueCheckCount('rateLimit.durationMs', rateLimit.durationMs);
@@ -1692,9 +1732,7 @@ export abstract class QueueBase<
 
   /** Adds the jobs of a flow; a driver with `hasFlows` overrides it. */
   protected enqueueFlow(jobs: readonly WireFlowJob[]): Promise<Record<string, string>> {
-    return Promise.reject(
-      this._queueUnsupported('flows', 'hasFlows', `skip ${String(jobs.length)} jobs`),
-    );
+    return Promise.reject(this._queueUnsupported('flows', { jobs: jobs.length }));
   }
 
   /** A page of failed jobs and their total; a driver with `hasFailedJobs` overrides it. */
@@ -1704,25 +1742,21 @@ export abstract class QueueBase<
     offset: number,
   ): Promise<{ readonly items: readonly FailedJob[]; readonly total: number }> {
     return Promise.reject(
-      this._queueUnsupported(
-        'failed-jobs',
-        'hasFailedJobs',
-        `skip ${queue} ${String(limit + offset)}`,
-      ),
+      this._queueUnsupported('failed-jobs', { queueName: queue, limit, offset }),
     );
   }
 
   /** Tries failed jobs again; a driver with `hasFailedJobs` overrides it. */
   protected retryFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
     return Promise.reject(
-      this._queueUnsupported('failed-jobs', 'hasFailedJobs', `skip ${queue} ${String(ids.length)}`),
+      this._queueUnsupported('failed-jobs', { queueName: queue, jobs: ids.length }),
     );
   }
 
   /** Removes failed jobs; a driver with `hasFailedJobs` overrides it. */
   protected removeFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
     return Promise.reject(
-      this._queueUnsupported('failed-jobs', 'hasFailedJobs', `skip ${queue} ${String(ids.length)}`),
+      this._queueUnsupported('failed-jobs', { queueName: queue, jobs: ids.length }),
     );
   }
 
@@ -1762,7 +1796,7 @@ export abstract class QueueBase<
     if (input.throttleMs !== undefined) {
       this._queueCheckCount('throttleMs', input.throttleMs);
       if (!this.hasKeyWindows) {
-        throw this._queueUnsupported('key-windows', 'hasKeyWindows', 'leave throttleMs out');
+        throw this._queueUnsupported('key-windows', { option: 'throttleMs' });
       }
       if (input.key === undefined || input.throttleMs < 1) {
         throw new DeveloperError(
@@ -1789,7 +1823,7 @@ export abstract class QueueBase<
     }
     if (input.group !== undefined) {
       if (!this.hasGroups) {
-        throw this._queueUnsupported('groups', 'hasGroups', 'leave group out');
+        throw this._queueUnsupported('groups', { option: 'group' });
       }
       if (input.group.length === 0 || input.group.length > MAX_KEY_LENGTH) {
         throw new DeveloperError(
@@ -1871,7 +1905,7 @@ export abstract class QueueBase<
     }
     this._queueCheckCount('debounceMs', input.debounceMs);
     if (!this.hasDebounce) {
-      throw this._queueUnsupported('debounce', 'hasDebounce', 'leave debounceMs out');
+      throw this._queueUnsupported('debounce', { option: 'debounceMs' });
     }
     if (input.key === undefined) {
       throw new DeveloperError('leyyo.queue.debounce-without-key', 'A debounce needs a key', {
