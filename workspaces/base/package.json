@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue",
-  "version": "2.0.18",
+  "version": "2.0.19",
   "description": "The job queue base of the Leyyo platform for Node.js: named connections, jobs taken by one worker with retries, delays and priorities, workers and dispatchers, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -10,13 +10,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/queue-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/queue-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/queue-mono/issues"
+    "url": "https://github.com/leyyo-dev/queue-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/queue-mono.git",
+    "url": "git+https://github.com/leyyo-dev/queue-mono.git",
     "directory": "workspaces/base"
   },
   "license": "ISC",

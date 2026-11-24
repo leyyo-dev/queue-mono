@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-pgboss",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "description": "The pg-boss driver of the Leyyo job queue: jobs in PostgreSQL, on a database of @leyyo/sql-postgres",
   "keywords": [
     "leyyo",
@@ -11,13 +11,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/queue-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/queue-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/queue-mono/issues"
+    "url": "https://github.com/leyyo-dev/queue-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/queue-mono.git",
+    "url": "git+https://github.com/leyyo-dev/queue-mono.git",
     "directory": "workspaces/pgboss"
   },
   "license": "ISC",
