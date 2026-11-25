@@ -175,11 +175,10 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
           name: this._name,
           method: 'configure',
           hint: 'A connection is built from its options or its config; without .configure(...) the setup has neither.',
-          fix: `Configure the "${this._name}" setup before it is attached, e.g. ${this._name === QUEUE_DEFAULT_NAME ? 'QueueBullmq.configure(QUEUE_BULLMQ_CONFIG)' : `QueueBullmq.named('${this._name}').configure(QUEUE_BULLMQ_CONFIG)`} or .configure({ url }).`,
+          fix: `Configure the "${this._name}" setup before it is attached, e.g. ${this._name === QUEUE_DEFAULT_NAME ? '${this._className}.configure(${setupChecks.configTokenOf(this._className)})' : `${this._className}.named('${this._name}').configure(${setupChecks.configTokenOf(this._className)})`} or .configure({ url }).`,
         },
       );
     }
-    this._isUsed = true;
     const settings = sourceSettings.of(
       this._given.value,
       this._own,
@@ -190,14 +189,26 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     if (this._hooks !== undefined) {
       built.$leyyo.setHooks(this._hooks);
     }
+    // Used only once built: a build that fails leaves the setup open, so the start reports
+    // the real error, not `leyyo.core.setup.attached`.
+    this._isUsed = true;
     return built;
   }
 
   private _assertOnce(value: unknown, method: string): void {
-    setupChecks.once(value, method, { area: 'queue', name: this._name, className: 'QueueBullmq' });
+    setupChecks.once(value, method, {
+      area: 'queue',
+      name: this._name,
+      className: this._className,
+    });
+  }
+
+  /** The driver class this setup builds, for the examples of its errors (`QueueBullmq` without a config). */
+  private get _className(): string {
+    return setupChecks.classOf(this._own, 'QueueBullmq');
   }
 
   private _assertOpen(): void {
-    setupChecks.open(this._isUsed, { area: 'queue', name: this._name, className: 'QueueBullmq' });
+    setupChecks.open(this._isUsed, { area: 'queue', name: this._name, className: this._className });
   }
 }
