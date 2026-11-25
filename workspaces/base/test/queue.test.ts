@@ -148,6 +148,31 @@ describe('retries', () => {
   });
 });
 
+describe('memory queue', () => {
+  test('[queue-t190] drain waits for the running jobs and their retries, not for a delayed job', async () => {
+    const queue = await open();
+    let runs = 0;
+    await queue.process({
+      queue: 'emails.send-welcome',
+      handler: () => {
+        runs++;
+        return Promise.reject(new Error('down'));
+      },
+    });
+    const failing = await queue.add('emails.send-welcome', {
+      data: {},
+      retries: 2,
+      retryDelayMs: 20,
+    });
+    const later = await queue.add('emails.send-welcome', { data: {}, delayMs: 60_000 });
+    await queue.drain();
+    assert.equal(runs, 3);
+    assert.equal(queue.native.get(failing)?.state, 'failed');
+    assert.equal(queue.native.get(later)?.state, 'delayed');
+    await queue.close();
+  });
+});
+
 describe('progress', () => {
   test('[queue-t108] a progress is from 0 to 100', async () => {
     const queue = await open();

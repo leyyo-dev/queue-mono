@@ -44,6 +44,11 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
   private readonly _waiting = new Map<string, MemoryJob[]>();
   private readonly _workers = new Map<string, Set<MemoryWorker>>();
   private readonly _timers = new Set<NodeJS.Timeout>();
+  // The waits before a retry, each with the end `drain` waits for.
+  private readonly _retryWaits = new Map<
+    NodeJS.Timeout,
+    { done: Promise<void>; end: () => void }
+  >();
   // `<queue> <key>` → the id of the unfinished job that holds the key.
   private readonly _keys = new Map<string, string>();
   private _sequence = 0;
@@ -75,6 +80,24 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     return this._isConnected;
   }
 
+  /**
+   * Waits until every job added so far is handled: none runs, and none waits for a retry; a job
+   * whose queue has no worker, or that waits for its own `delayMs`, is not waited for. The test
+   * helper of `drain()` of `BrokerMemory`.
+   */
+  async drain(): Promise<void> {
+    for (;;) {
+      const running = [...this._workers.values()].flatMap((list) =>
+        [...list].flatMap((worker) => [...worker.running]),
+      );
+      const waits = [...this._retryWaits.values()].map((w) => w.done);
+      if (running.length === 0 && waits.length === 0) {
+        return;
+      }
+      await Promise.all([...running, ...waits]);
+    }
+  }
+
   /** Opens the connection. */
   protected open(): Promise<void> {
     this._isConnected = true;
@@ -87,6 +110,10 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
       clearTimeout(timer);
     }
     this._timers.clear();
+    for (const wait of this._retryWaits.values()) {
+      wait.end();
+    }
+    this._retryWaits.clear();
     this._workers.clear();
     this._keys.clear();
     return Promise.resolve();
@@ -150,7 +177,7 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
   }
 
   /** Makes the job waiting after `delayMs`, at once when it is 0. */
-  private _later(job: MemoryJob, delayMs: number): void {
+  private _later(job: MemoryJob, delayMs: number, isRetry = false): void {
     if (delayMs === 0) {
       this._ready(job);
       return;
@@ -159,8 +186,17 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     const timer = setTimeout(() => {
       this._timers.delete(timer);
       this._ready(job);
+      this._retryWaits.get(timer)?.end();
+      this._retryWaits.delete(timer);
     }, delayMs);
     this._timers.add(timer);
+    if (isRetry) {
+      let end = (): void => undefined;
+      const done = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      this._retryWaits.set(timer, { done, end });
+    }
   }
 
   /** Puts the job after the waiting jobs of its priority and above. */
@@ -211,7 +247,7 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     } else if (!outcome.isFinal && job.attempts <= job.wire.retries && this._isConnected) {
       const factor = job.wire.isBackoff ? 2 ** (job.attempts - 1) : 1;
       job.state = 'delayed';
-      this._later(job, job.wire.retryDelayMs * factor);
+      this._later(job, job.wire.retryDelayMs * factor, true);
     } else {
       job.state = 'failed';
       this._release(job);

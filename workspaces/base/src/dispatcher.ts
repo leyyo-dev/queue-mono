@@ -14,6 +14,7 @@ import {
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
+  typeRecords,
 } from '@leyyo/core';
 import type { AddInput } from './base.ts';
 import { queues } from './pool.ts';
@@ -186,13 +187,24 @@ function install(cls: AnyClass, options: DispatcherOptions): void {
     const spec = entry.options as EnqueueSpec;
     const [input] =
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
-    const type = (input?.options as IoOptions | undefined)?.type;
+    const given = (input?.options as IoOptions | undefined)?.type;
+    // Without @Input the data is checked against the method's recorded input (types.json of
+    // leyyo gen), as the receiver of the same type checks it; the record is read at the first send.
+    let recorded: string | undefined | null = null;
+    const checked = (data: unknown): unknown => {
+      if (given === undefined && recorded === null) {
+        const input = typeRecords.signatureOf(cls, member)?.input;
+        recorded = input === 'void' || input === 'undefined' ? undefined : input;
+      }
+      const type = given ?? recorded ?? undefined;
+      return type === undefined ? data : parseInput(data, type);
+    };
     Object.defineProperty(proto, member, {
       // Async, so a failed check rejects like a failed add instead of throwing.
       value: async (data: unknown, dispatch: DispatchOptions = {}): Promise<string> =>
         await queues.get(options.connection).add(spec.queue, {
           ...dispatch,
-          data: type === undefined ? data : parseInput(data, type),
+          data: checked(data),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
         }),
       writable: true,
