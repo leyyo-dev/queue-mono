@@ -334,7 +334,11 @@ next resume tries again; the other workers still resume. The new state goes up a
 
 ## Tests
 
-`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`.
+`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`; `drain()` waits for the running jobs and their retries.
+It is a test helper and stays there: only tests import `/testing`. While developing, the
+application runs on a driver against a local server (PostgreSQL for pg-boss, Redis with AOF for
+BullMQ, ElasticMQ for SQS), as it will in production; `main.ts` never imports a testing entry
+point.
 Drivers run `queueSuite` against their server.
 
 <!-- lists:start -->
