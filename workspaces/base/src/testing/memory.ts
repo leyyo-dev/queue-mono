@@ -82,8 +82,8 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
 
   /**
    * Waits until every job added so far is handled: none runs, and none waits for a retry; a job
-   * whose queue has no worker, or that waits for its own `delayMs`, is not waited for. The test
-   * helper of `drain()` of `BrokerMemory`.
+   * whose queue has no worker, or that waits for its own `delayMs`, is not waited for. The
+   * counterpart of `drain()` of `BrokerMemory`.
    */
   async drain(): Promise<void> {
     for (;;) {
