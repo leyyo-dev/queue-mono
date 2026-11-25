@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import {
   asl,
+  callHandler,
   BaseError,
   connections,
   correlation,
@@ -2030,6 +2031,7 @@ export abstract class QueueBase<
             messageId: wire.id,
             attempt: wire.attempt,
           });
+          callHandler.set('source', queue);
           propagation.fromInbound(wire.headers, { trusted });
           wire.writeCallFields?.();
           return this._queueTimed(

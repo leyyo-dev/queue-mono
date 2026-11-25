@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { randomUUID } from 'node:crypto';
-import { asl, DeveloperError, messaging, ValidationError } from '@leyyo/core';
+import { asl, callHandler, DeveloperError, messaging, ValidationError } from '@leyyo/core';
 import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
 
 /** A connected queue for the suite, with how to clean up afterwards. */
@@ -79,7 +79,12 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
         queue: queueName,
         handler: (job) => {
           got.push(job);
-          seen.push(asl.correlationId, messaging.destination, messaging.attempt);
+          seen.push(
+            asl.correlationId,
+            messaging.destination,
+            messaging.attempt,
+            callHandler.source,
+          );
           return Promise.resolve();
         },
       });
@@ -94,7 +99,7 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       testMatch.like(got[0], { queue: queueName, id, data: { to: 'a' }, dataVersion: 2 });
       assert.equal(got[0]?.attempt, 1);
       testMatch.like(got[0].headers, { tenant: 't1', 'correlation-id': 'corr-1' });
-      testMatch.same(seen, ['corr-1', queueName, 1]);
+      testMatch.same(seen, ['corr-1', queueName, 1, queueName]);
       if (info !== undefined) {
         testMatch.like(info, { queue: queueName, id, attempts: 1 });
       }
