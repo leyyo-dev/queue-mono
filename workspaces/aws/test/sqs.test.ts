@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { queueSuite } from '@leyyo/queue/testing';
+import { queueSuite } from '@leyyo/queue/testing/suite';
 import { QueueAws, sqs } from '@leyyo/queue-aws';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set (ElasticMQ or LocalStack,

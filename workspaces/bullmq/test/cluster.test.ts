@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { queueSuite } from '@leyyo/queue/testing';
+import { queueSuite } from '@leyyo/queue/testing/suite';
 import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
