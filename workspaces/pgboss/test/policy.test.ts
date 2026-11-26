@@ -44,6 +44,17 @@ describe.skipIf(server === undefined)('policies', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.key-needs-exclusive');
   });
 
+  test('[queue-t193] the policies of .policies() on the setup make a queue exclusive', async () => {
+    await database.connect();
+    const queue = QueuePgboss.create('by-setup')
+      .configure({ ...options, schema })
+      .policies({ 'mails.send-keyed': 'exclusive' })
+      .attach();
+    await queue.connect();
+    const id = await queue.add('mails.send-keyed', { data: {}, key: 'k' });
+    assert.equal(typeof id, 'string');
+  });
+
   test('[queue-t152] a queue that exists with another policy is a developer error', async () => {
     const plain = await open('first');
     await plain.add('mails.send-twice', { data: {} });

@@ -1,4 +1,5 @@
-import { describe } from 'vitest';
+import { describe, onTestFinished, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue/testing';
 import { Redis } from '@leyyo/cache-ioredis';
@@ -35,4 +36,40 @@ describe.skipIf(url === undefined)('bullmq', () => {
     },
     20_000,
   );
+});
+
+describe.skipIf(url === undefined)('bullmq worker', () => {
+  test('[queue-t191] a worker that waited longer than the command timeout still takes a new job', async () => {
+    const prefix = `leyyo-t-wait-${String(Date.now())}`;
+    // The command timeout of the queue's connection (2 s by default) never reaches the worker's
+    // blocking reads: they wait as long as BullMQ asks.
+    const queue = QueueBullmq.create(prefix)
+      .configure({ url: url ?? '', keyPrefix: prefix, commandTimeoutMs: 1000 })
+      .attach();
+    await queue.connect();
+    const native = queue.native;
+    onTestFinished(async () => {
+      await queue.close();
+      if (native instanceof Redis) {
+        const redis = native.duplicate({ lazyConnect: false, enableOfflineQueue: true });
+        const keys = await redis.keys(`${prefix}:*`);
+        if (keys.length > 0) {
+          await redis.del(...keys);
+        }
+        redis.disconnect();
+      }
+    });
+    const taken: unknown[] = [];
+    await queue.process({
+      queue: 'emails.send-welcome',
+      handler: (job) => {
+        taken.push(job.data);
+        return Promise.resolve();
+      },
+    });
+    await testTool.settle(3000);
+    await queue.add('emails.send-welcome', { data: { to: 'ada' } });
+    await testTool.until(() => taken.length === 1, { timeoutMs: 5000 });
+    assert.deepEqual(taken, [{ to: 'ada' }]);
+  }, 20_000);
 });

@@ -1,7 +1,8 @@
-import { DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger, setupChecks, type ConfigClass } from '@leyyo/core';
 import {
   QueueAuthenticationError,
   QueueBase,
+  QUEUE_DEFAULT_NAME,
   QueueSetup,
   QueueQuotaError,
   QueueTimeoutError,
@@ -10,6 +11,8 @@ import {
   type JobState,
   type QueueCache,
   type QueueErrorClass,
+  type QueueFactory,
+  type QueueSetupLeyyo,
   type QueueSettings,
   type WireFlowJob,
   type WireJob,
@@ -41,15 +44,73 @@ import {
 export type QueuePgbossNative = Omit<ConstructorOptions, keyof DatabaseOptions>;
 
 /**
+ * The policies of `.policies(...)` of each connection's setup, given once it is built; they win
+ * over those of the options.
+ */
+const setupPolicies = new WeakMap<QueuePgboss, Readonly<Record<string, QueuePolicy>>>();
+
+/**
  * The setup of `QueuePgboss`: `.configure(...)`, `.native(...)` with the options of pg-boss,
- * `.attach()`.
+ * `.policies(...)`, `.attach()`.
  */
 export class QueuePgbossSetup extends QueueSetup<
   QueuePgboss,
   QueuePgbossOptions,
   QueuePgbossConf,
   QueuePgbossNative
-> {}
+> {
+  private _policies: Readonly<Record<string, QueuePolicy>> | undefined;
+  private _isBuilt = false;
+  private readonly _setupName: string;
+
+  constructor(
+    name: string | undefined,
+    create: QueueFactory<QueuePgboss, QueuePgbossOptions, QueuePgbossConf, QueuePgbossNative>,
+    own: ConfigClass<QueuePgbossConf> | undefined,
+  ) {
+    super(name, create, own);
+    this._setupName = name ?? QUEUE_DEFAULT_NAME;
+  }
+
+  /**
+   * The pg-boss policy of each queue, by its Leyyo name (`standard` when left out), next to a
+   * config: `.configure(QUEUE_PGBOSS_CONFIG).policies({ 'orders.send': 'exclusive' })`. Jobs with a
+   * unique `key` go only to an `exclusive` queue. Policies given here win over those of the options.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option` when called twice,
+   * `leyyo.core.setup.attached` after the connection was built.
+   */
+  policies(policies: Readonly<Record<string, QueuePolicy>>): this {
+    const setup = { area: 'queue', name: this._setupName, className: 'QueuePgboss' };
+    setupChecks.once(this._policies, 'policies', setup);
+    setupChecks.open(this._isBuilt, setup, 'policies');
+    this._policies = { ...policies };
+    return this;
+  }
+
+  /**
+   *
+   */
+  override attach(): QueuePgboss {
+    return this._withPolicies(super.attach());
+  }
+
+  /**
+   *
+   */
+  override get $leyyo(): QueueSetupLeyyo<QueuePgboss> {
+    const base = super.$leyyo;
+    return { ...base, build: () => this._withPolicies(base.build()) };
+  }
+
+  /** Gives a built connection the policies of the setup. */
+  private _withPolicies(queue: QueuePgboss): QueuePgboss {
+    this._isBuilt = true;
+    if (this._policies !== undefined) {
+      setupPolicies.set(queue, this._policies);
+    }
+    return queue;
+  }
+}
 
 /** The payload on the wire: pg-boss keeps an object and has no headers. */
 interface Envelope {
@@ -199,8 +260,13 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._isOwned = shared === undefined;
     const db: Db = {
       executeSql: async (text, values) => {
-        const result = await database.native.query(text, values);
-        return { rows: result.rows };
+        // A query of several statements answers one result per statement (pg's array); pg-boss
+        // reads the rows of all of them (its claims check the lock's row that comes first), as
+        // its own adapter gives them. Only the last one's rows made it fail with "Cannot read
+        // properties of undefined (reading 'some')" and "rowsCacheStats is not iterable".
+        const result: unknown = await database.native.query(text, values);
+        const results = (Array.isArray(result) ? result : [result]) as { rows?: unknown[] }[];
+        return { rows: results.flatMap((r) => r.rows ?? []) };
       },
     };
     const boss = new PgBoss({ ...this._library, ...(schema === undefined ? {} : { schema }), db });
@@ -276,12 +342,12 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     ) {
       throw new DeveloperError(
         'leyyo.queue.pgboss.key-needs-exclusive',
-        'Jobs with a key go to a queue whose policy is exclusive (.configure({ policies }))',
+        'Jobs with a key go to a queue whose policy is exclusive (.policies({ ... }))',
         {
           queue: this.name,
           name: queue,
           hint: 'pg-boss keeps unique keys (its singletonKey) only on a queue whose policy is exclusive.',
-          fix: `Give the queue the policy in the options: .configure({ ..., policies: { '${queue}': 'exclusive' } }), or add its jobs without key.`,
+          fix: `Give the queue the policy on the setup: .configure(QUEUE_PGBOSS_CONFIG).policies({ '${queue}': 'exclusive' }) (or policies in the options), or add its jobs without key.`,
         },
       );
     }
@@ -776,7 +842,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   }
 
   private _policyOf(queue: string): QueuePolicy {
-    return this.resolved().policies?.[queue] ?? 'standard';
+    return setupPolicies.get(this)?.[queue] ?? this.resolved().policies?.[queue] ?? 'standard';
   }
 
   /**

@@ -62,6 +62,34 @@ describe('setup without a server', () => {
     assert.equal(options.password, undefined);
   });
 
+  test('[queue-t192] .policies() goes with the config; given twice or after attach it is a developer error', () => {
+    vi.stubEnv('QUEUE_PGBOSS_HOST', 'db');
+    vi.stubEnv('QUEUE_PGBOSS_DATABASE', 'jobs');
+    vi.stubEnv('QUEUE_PGBOSS_USER', 'jobs');
+    vi.stubEnv('QUEUE_PGBOSS_PASSWORD', 'secret');
+    const setup = QueuePgboss.create()
+      .configure(QUEUE_PGBOSS_CONFIG)
+      .policies({ 'orders.send': 'exclusive' });
+    assert.equal(
+      testTool.codeOf(() => setup.policies({ 'orders.send': 'singleton' })),
+      'leyyo.core.setup.repeated-option',
+    );
+    const boss = setup.attach();
+    config.load({ sources: [envSource()] });
+    // The connection comes from the config, the password included; the policies from the setup.
+    testMatch.like(boss.$leyyo.options(), { host: 'db', database: 'jobs', password: 'secret' });
+    assert.equal(
+      testTool.codeOf(() => setup.policies({ 'orders.send': 'exclusive' })),
+      'leyyo.core.setup.repeated-option',
+    );
+    const late = QueuePgboss.create('late').configure(NOWHERE);
+    late.attach();
+    assert.equal(
+      testTool.codeOf(() => late.policies({ 'orders.send': 'exclusive' })),
+      'leyyo.core.setup.attached',
+    );
+  });
+
   test('[queue-t158] refused credentials or grants and timed-out statements do not mark the connection down', () => {
     const boss = QueuePgboss.create('errors').configure(NOWHERE).attach();
     const map = (code: string): unknown =>

@@ -163,8 +163,10 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     if (this._connection !== undefined) {
       return;
     }
-    const { url, prefix } = this.resolved();
-    const setup = CacheIoredis.create(this.name).configure({ url, prefix });
+    const { url, prefix, commandTimeoutMs } = this.resolved();
+    // QUEUE_BULLMQ_COMMAND_TIMEOUT_MS limits the commands of the queue's own connection; a worker's
+    // blocking connection has none (`work`).
+    const setup = CacheIoredis.create(this.name).configure({ url, prefix, commandTimeoutMs });
     const own = (this._library === undefined ? setup : setup.native(this._library)).$leyyo.build();
     const attached = cache.list().filter((c): c is CacheIoredis => c instanceof CacheIoredis);
     const shared = this.shareOf(own, attached);
@@ -350,16 +352,52 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     };
   }
 
+  /**
+   * The worker's own connection to a single Redis: the options of `native` without its command and
+   * socket timeouts (absent, since ioredis takes 0 as a timeout too). `duplicate()` would keep
+   * them: it spreads the options of the connection it is made from.
+   */
+  private _blocking(native: Redis): Redis {
+    const { replyMapping, ...options } = native.options;
+    delete options.commandTimeout;
+    delete options.socketTimeout;
+    // `replyMapping` only when set: ioredis types its `options` looser than its constructor.
+    return new Redis({
+      ...options,
+      ...(replyMapping === undefined ? {} : { replyMapping }),
+      maxRetriesPerRequest: null,
+      enableOfflineQueue: true,
+    });
+  }
+
+  /**
+   * The worker's own connection to a Redis Cluster: its node options (password, TLS) without the
+   * command and socket timeouts. A cluster merges its options shallowly, so `redisOptions` is
+   * given whole.
+   */
+  private _blockingCluster(native: Exclude<RedisClient, Redis>): RedisClient {
+    const { replyMapping, ...node } = native.options.redisOptions ?? {};
+    delete node.commandTimeout;
+    delete node.socketTimeout;
+    return native.duplicate(undefined, {
+      enableOfflineQueue: true,
+      redisOptions: {
+        ...node,
+        ...(replyMapping === undefined ? {} : { replyMapping }),
+        maxRetriesPerRequest: null,
+      },
+    });
+  }
+
   protected work(options: WireProcessOptions): Promise<WireProcessor> {
     const native = this._ready().native;
-    // A worker blocks its connection, so it gets one of its own; BullMQ needs no retry limit.
+    // A worker blocks its connection, so it gets one of its own; BullMQ needs no retry limit. Its
+    // blocking reads wait longer than any command timeout (BullMQ waits for jobs up to seconds),
+    // so the copy drops the command and socket timeouts of the connection it is made from: with
+    // them, every blocking read failed after `commandTimeoutMs` and a job added while the worker
+    // waited was never taken.
     const client: RedisClient =
-      native instanceof Redis
-        ? native.duplicate({ maxRetriesPerRequest: null, enableOfflineQueue: true })
-        : native.duplicate(undefined, {
-            enableOfflineQueue: true,
-            redisOptions: { maxRetriesPerRequest: null },
-          });
+      native instanceof Redis ? this._blocking(native) : this._blockingCluster(native);
     // The leases of the running jobs: BullMQ tells when it could not renew the lock of one (another
     // worker took it, or it is gone), and the base stops that job's handler (fencing). A renewal
     // that hangs (Redis unreachable for this worker only) tells nothing: `_watchLocks` fences a
