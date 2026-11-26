@@ -203,9 +203,9 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     });
   }
 
-  /** The driver class this setup builds, for the examples of its errors (`QueueBullmq` without a config). */
+  /** The driver class this setup builds, for the examples of its errors (`Queue<Driver>` without a config, so a memory or third-party driver is never named after another one). */
   private get _className(): string {
-    return setupChecks.classOf(this._own, 'QueueBullmq');
+    return setupChecks.classOf(this._own, 'Queue<Driver>');
   }
 
   private _assertOpen(): void {
