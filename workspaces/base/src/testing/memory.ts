@@ -53,8 +53,15 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
   >();
   // `<queue> <key>` → the id of the unfinished job that holds the key.
   private readonly _keys = new Map<string, string>();
+  // The timer of each delayed job, so a cancel stops it.
+  private readonly _timerOf = new Map<string, NodeJS.Timeout>();
   private _sequence = 0;
   private _isConnected = false;
+
+  /** A memory queue takes a waiting or delayed job out (`cancel`). */
+  override readonly hasCancel: boolean = true;
+  /** The longest wait of a timer of Node.js (2^31 - 1 ms, about 24.8 days); a longer one fires at once. */
+  override readonly maxDelayMs: number | undefined = 2_147_483_647;
 
   /** The setup of a memory queue. */
   static create(name?: string): QueueSetup<QueueMemory, QueueMemoryOptions> {
@@ -123,6 +130,7 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
       clearTimeout(timer);
     }
     this._timers.clear();
+    this._timerOf.clear();
     for (const wait of this._retryWaits.values()) {
       wait.end();
     }
@@ -192,6 +200,30 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     });
   }
 
+  /** Removes a job that waits or is delayed; one that runs or ended stays. */
+  protected override cancelJob(queue: string, id: string): Promise<boolean> {
+    const job = this._jobs.get(id);
+    if (job?.queue !== queue || (job.state !== 'waiting' && job.state !== 'delayed')) {
+      return Promise.resolve(false);
+    }
+    const timer = this._timerOf.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this._timers.delete(timer);
+      this._timerOf.delete(id);
+      this._retryWaits.get(timer)?.end();
+      this._retryWaits.delete(timer);
+    }
+    const waiting = this._waiting.get(queue) ?? [];
+    const index = waiting.indexOf(job);
+    if (index !== -1) {
+      waiting.splice(index, 1);
+    }
+    this._jobs.delete(id);
+    this._release(job);
+    return Promise.resolve(true);
+  }
+
   /** Makes the job waiting after `delayMs`, at once when it is 0. */
   private _later(job: MemoryJob, delayMs: number, isRetry = false): void {
     if (delayMs === 0) {
@@ -201,11 +233,13 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     job.state = 'delayed';
     const timer = setTimeout(() => {
       this._timers.delete(timer);
+      this._timerOf.delete(job.id);
       this._ready(job);
       this._retryWaits.get(timer)?.end();
       this._retryWaits.delete(timer);
     }, delayMs);
     this._timers.add(timer);
+    this._timerOf.set(job.id, timer);
     if (isRetry) {
       let end = (): void => undefined;
       const done = new Promise<void>((resolve) => {

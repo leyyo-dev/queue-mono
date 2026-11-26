@@ -385,6 +385,107 @@ job is tried again while tries are left. A pause of the hub does not abort the s
 
 **queue-e182** queue-t121, queue-t184, queue-t185
 
+## The longest delay of a driver
+
+**Situation.** A service adds a reminder with `delayMs` of three days. On pg-boss it works; moved
+to SQS, the same call fails deep in the driver, or worse, a queue would shorten the wait.
+
+**In NestJS.** `@nestjs/bullmq` passes `delay` to BullMQ, which keeps any delay; nothing says how
+long another queue keeps one, and a team finds out when SQS refuses `DelaySeconds` above 900.
+
+**What Leyyo offers.** Every driver says its longest delay, `queue.maxDelayMs` (SQS 900000,
+`undefined` on BullMQ and pg-boss), and the base refuses a longer `delayMs` or `debounceMs` when
+the job is added, with `leyyo.queue.delay-too-long`; its fix points to `@leyyo/delayed`
+(leyyo/delayed-mono) for long waits, times of day and jobs tied to records. The queue never
+shortens a wait and has no `runAt`.
+
+**What it brings.**
+
+- The same call fails the same way on every driver, before the server is asked.
+- A queue stays the tool for short waits (a backoff, a debounce, a few minutes); a long wait goes
+  where it survives and can be moved or cancelled by its record.
+
+**queue-u212** queue-t202, queue-t205, queue-t211
+
+**queue-d217** queue-t202, queue-t211 — a delay is never shortened to the driver's limit; a job that
+should wait a day and runs after 15 minutes is a bug no test sees
+
+## Cancel a job before it runs
+
+**Situation.** A user cancels an order; the "remind to pay" job, delayed by an hour, must not run.
+
+**In NestJS.** `job.remove()` of BullMQ removes a job, but also a completed or failed one, and
+throws on an active one; on another queue the code is different again.
+
+**What Leyyo offers.** `queue.cancel(queue, id)` behind `hasCancel` (BullMQ, pg-boss, the memory
+queue; SQS and QStash refuse it with `leyyo.queue.no-cancel`). It removes a job that waits, is
+delayed or waits for its next try, and answers `true`; a job that runs finishes, and one that
+ended, an unknown id or a job of a flow answers `false`. A cancelled job frees its unique key.
+
+```ts
+const id = await queues
+  .get()
+  .add('orders.remind-payment', { data: { orderId }, delayMs: 3_600_000 });
+// later, when the order is cancelled
+await queues.get().cancel('orders.remind-payment', id);
+```
+
+**What it brings.**
+
+- One meaning on every driver that can cancel: never a running job stopped halfway, never a
+  finished job's record deleted.
+- The handler need not read the order again only to skip a job that is no longer wanted.
+
+**queue-u213** queue-t203, queue-t204, queue-t206
+
+**queue-e215** queue-t203, queue-t204 — a job taken between the read of its state and the remove
+still runs (BullMQ refuses a locked job; pg-boss deletes only a job that has not started, in one
+statement); a job of a flow is left, as the job waiting for it would wait forever
+
+## Jobs pushed by a platform
+
+**Situation.** A service runs where no process can poll a queue: an edge queue consumer, a
+function a queue triggers, a hosted queue that calls a webhook. The platform hands over a batch
+and wants to know, for each message, whether to acknowledge it, retry it or give it up.
+
+**In NestJS.** The BullMQ worker polls Redis; a pushed batch has no entry point, so a team writes
+its own handler, without the input checks, the context, the timeouts and the metrics of its
+workers.
+
+**What Leyyo offers.** A worker of `mode: 'push'` starts no worker of the driver; the platform's
+messages go to `workers.deliver(queue, WireReceived[])`, which runs each through the same
+`@OnJob` method as a pulled job and answers a `JobOutcome` per job, in order: `isOk`, a failed try
+(the platform retries) or `isFinal` (a validation error, a bad data version: no retry).
+`WireReceived` and `JobOutcome` are stable public contracts. `workers.useMode('push')` makes
+`QueueHost` mount the workers that way.
+
+```ts
+workers.useMode('push');
+export default {
+  async queue(batch) {
+    const outcomes = await workers.deliver('emails.send-welcome', batch.messages.map(toWire));
+    batch.messages.forEach((m, i) => (outcomes[i]?.isOk ? m.ack() : m.retry()));
+  },
+};
+```
+
+**What it brings.**
+
+- The same handlers run pulled and pushed jobs; moving a service to an edge runtime changes its
+  entry point, not its workers.
+- `concurrency` holds in the process; a timed-out try is answered once its handler ended, so the
+  platform never hands the job to another worker while it still runs.
+
+**queue-u214** queue-t207, queue-t208, queue-t210
+
+**queue-e216** queue-t209, queue-t210 — a stopped, paused or closed worker, and the pool after a
+shutdown, answer every job as a failed try with `QueueWorkerStoppedError`, so the platform delivers
+it again
+
+**queue-d218** queue-t209 — a pushed worker takes no `groupConcurrency` or `rateLimit` (the platform
+sets those), and a pulling worker refuses `deliver` (`leyyo.queue.not-push`): a job pushed to it
+as well could run twice
+
 ## At parity with NestJS
 
 - Retries with a fixed or doubling wait, delays, priorities and unique keys: `@nestjs/bullmq` has

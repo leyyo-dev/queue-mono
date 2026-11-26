@@ -20,8 +20,9 @@ export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
  * The behaviour every queue driver must have:
  * `queueSuite(2, async (prefix) => ({ queue: ..., dispose: ... }), 20_000)`. The suite closes the
  * connection at the end, before `dispose`. Retries wait 10 ms; a driver that counts in seconds
- * waits a second. A driver without job states (`hasJobState`), priorities (`hasPriority`) or
- * progress (`hasProgress`) is checked on what its handlers see and on the errors it must give.
+ * waits a second. A driver without job states (`hasJobState`), priorities (`hasPriority`),
+ * progress (`hasProgress`) or cancel (`hasCancel`) is checked on what its handlers see and on the
+ * errors it must give; a driver with a longest delay (`maxDelayMs`) on refusing a longer one.
  * The jobs of `<prefix>.unique-mail` carry unique keys; a driver that keys a queue by its setup
  * (pg-boss) sets that queue up for them.
  */
@@ -296,6 +297,98 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       await testTool.until(() => isStarted, { timeoutMs: waitMs, intervalMs: 25 });
       await processor.stop();
       assert.equal(isDone, true);
+    });
+  });
+
+  describe(`longest delay and cancel`, () => {
+    test(`[queue-t202] a delay longer than the driver keeps is refused when the job is added`, async () => {
+      const queueName = name('remind-later');
+      const max = queue.maxDelayMs;
+      if (max === undefined) {
+        // No limit: a long delay is taken (and cancelled where the driver can).
+        const id = await queue.add(queueName, { data: {}, delayMs: 86_400_000 });
+        assert.ok(id.length > 0);
+        if (queue.hasCancel) {
+          assert.equal(await queue.cancel(queueName, id), true);
+        }
+        return;
+      }
+      await assert.rejects(
+        queue.add(queueName, { data: {}, delayMs: max + 1 }),
+        testMatch.error({ code: 'leyyo.queue.delay-too-long' }),
+      );
+    });
+
+    test(`[queue-t203] a cancelled delayed job never runs and frees its key, or the driver refuses cancel`, async () => {
+      const queueName = name('expire-offer');
+      if (!queue.hasCancel) {
+        await assert.rejects(
+          queue.cancel(queueName, randomUUID()),
+          testMatch.error({ code: 'leyyo.queue.no-cancel' }),
+        );
+        return;
+      }
+      let runs = 0;
+      const processor = await queue.process({
+        queue: queueName,
+        handler: () => {
+          runs++;
+          return Promise.resolve();
+        },
+      });
+      try {
+        const id = await queue.add(queueName, { data: {}, delayMs: 1500 });
+        assert.equal(await queue.cancel(queueName, id), true);
+        assert.equal(await queue.cancel(queueName, id), false);
+        assert.equal(await queue.cancel(queueName, randomUUID()), false);
+        if (queue.hasJobState) {
+          assert.equal(await queue.findJob(queueName, id), undefined);
+        }
+        await pause(2000);
+        assert.equal(runs, 0);
+      } finally {
+        await processor.stop();
+      }
+      if (queue.hasUniqueKey) {
+        const keyed = name('unique-mail');
+        const first = await queue.add(keyed, { data: {}, key: 'offer-1', delayMs: 60_000 });
+        assert.equal(await queue.cancel(keyed, first), true);
+        const second = await queue.add(keyed, { data: {}, key: 'offer-1', delayMs: 60_000 });
+        assert.notEqual(second, first);
+        assert.equal(await queue.cancel(keyed, second), true);
+      }
+    });
+
+    test(`[queue-t204] a cancel leaves a job that runs, which finishes`, async () => {
+      if (!queue.hasCancel) {
+        return;
+      }
+      const queueName = name('close-account');
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let isStarted = false;
+      let isDone = false;
+      const processor = await queue.process({
+        queue: queueName,
+        handler: async () => {
+          isStarted = true;
+          await held;
+          isDone = true;
+        },
+      });
+      try {
+        const id = await queue.add(queueName, { data: {} });
+        await testTool.until(() => isStarted, { timeoutMs: waitMs, intervalMs: 25 });
+        assert.equal(await queue.cancel(queueName, id), false);
+        release();
+        await testTool.until(() => isDone, { timeoutMs: waitMs, intervalMs: 25 });
+        await settled(queueName, id, 'completed');
+      } finally {
+        release();
+        await processor.stop();
+      }
     });
   });
 

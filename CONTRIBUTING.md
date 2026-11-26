@@ -104,8 +104,22 @@ standard TC39 decorators, `@leyyo/core` imported first.
   job), so the id stays; only on a `standard` queue, since an `exclusive` one holds the key
   while its job runs. No longest wait (lodash's `maxWait`): BullMQ has no equivalent.
 - A driver says what it cannot do (`hasProgress`, `hasPriority`, `hasJobState`,
-  `hasUniqueKey`), and the base
+  `hasUniqueKey`, `hasCancel`), and the base
   refuses it when it is asked for; the shared suite checks such a driver on what its handlers see.
+  It says its longest delay too (`maxDelayMs`, SQS 900000, the user 2026-11-25): the base refuses a
+  longer `delayMs` or `debounceMs` (`leyyo.queue.delay-too-long`) and never shortens it; long waits
+  belong to leyyo/delayed-mono, so the queue has no `runAt`.
+- `cancel(queue, id)` (2026-11-27) removes a job that has not started and answers whether it did; a
+  job that runs finishes, a job that ended, an unknown id and a job of a flow are left (its
+  dependents would wait forever). A driver removes it in a way a worker that takes the job
+  meanwhile wins: BullMQ's remove refuses a locked job, pg-boss deletes only a `created` or
+  `retry` row in one statement (its own `cancel` would cancel a running job).
+- Push delivery (2026-11-27, `docs/edge.md` E10 of leyyo/common-mono): a worker of `mode: 'push'`
+  starts no worker of the driver; `workers.deliver(queue, WireReceived[])` runs the jobs a platform
+  hands over through the same `onJob` path (context, input, timeouts, fencing of the turn, metrics)
+  and answers a `JobOutcome` each, which the platform settles. The platform keeps the retries, so
+  queue needs no `single-try` mode as the broker does. `WireReceived` and `JobOutcome` are stable
+  public contracts. broker-30 and pubsub-19 follow this shape.
 - Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
   the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per

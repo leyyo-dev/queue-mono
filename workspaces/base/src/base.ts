@@ -36,6 +36,7 @@ import { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
+import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import type { JobState } from './job-state.ts';
 import type { WorkerStatus } from './worker-status.ts';
 import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
@@ -141,7 +142,11 @@ export interface QueueBaseLeyyo<O> {
   resumeReaders(command: MessagingReaderCommand): Promise<void>;
 }
 
-/** A worker the hub may pause: its endpoint and how it starts again. */
+/** The in-process worker of `mode: 'push'`: it runs the jobs handed to `deliver`. */
+interface QueuePush extends WireProcessor {
+  deliver(jobs: readonly WireReceived[]): Promise<JobOutcome[]>;
+}
+
 /** The jobs a worker's handler runs now: the calls they make run inside one. */
 interface QueueTurns {
   /** The queue of the worker. */
@@ -169,6 +174,7 @@ interface QueueTurn {
   readonly halt: AbortController;
 }
 
+/** A worker the hub may pause: its endpoint and how it starts again. */
 interface QueueReader {
   readonly endpoint: MessagingEndpointInput;
   /** The jobs its handler runs now. */
@@ -347,6 +353,13 @@ export interface ProcessOptions<D = unknown> {
   readonly rateLimit?: { readonly max: number; readonly durationMs: number };
   /** Why the worker is there, in a few words; it goes to the central application with it. */
   readonly reason?: string;
+  /**
+   * How its jobs reach it: `pull` (the default) starts a worker of the driver, which takes them
+   * from the queue; `push` starts none, and the jobs come through `Processor.deliver(...)` from
+   * the platform that holds them, which settles each by the outcome it gets back. A pushed worker
+   * takes no `groupConcurrency` and no `rateLimit`: the platform sets those.
+   */
+  readonly mode?: DeliveryMode;
 }
 
 /** A running worker. */
@@ -359,6 +372,20 @@ export interface Processor {
    * stops once the handler ends, and a failure of that stop is logged.
    */
   stop(): Promise<void>;
+  /**
+   * Runs jobs the platform pushed (a worker of `mode: 'push'`): each through the handler as a
+   * pulled job runs, at most `concurrency` at once, the others waiting for a slot. Answers the
+   * outcome of each, in the order of `jobs`, for the platform to settle the job: done
+   * (`isOk`), tried again by the platform while its tries are left, or failed for good
+   * (`isFinal`). A try that timed out is answered once its handler ended (`overrun` is settled),
+   * so the platform never hands the job to another worker while it still runs here. A worker
+   * stopped, paused or closed answers every job as a failed try with `QueueWorkerStoppedError`,
+   * so the platform delivers it again later. Never rejects for a job; the platform keeps the
+   * retries, so nothing is tried again in the process.
+   * @throws {DeveloperError} `leyyo.queue.not-push` on a worker of `mode: 'pull'`,
+   * `leyyo.queue.invalid-options` for jobs that are not `WireReceived`s.
+   */
+  deliver(jobs: readonly WireReceived[]): Promise<JobOutcome[]>;
 }
 
 /** A job as the driver adds it. */
@@ -390,7 +417,12 @@ export interface WireFlowJob extends WireJob {
   readonly dependsOn: readonly string[];
 }
 
-/** A job as the driver takes it from the queue. */
+/**
+ * A job as the driver takes it from the queue, or as a platform pushes it
+ * (`workers.deliver(...)`). A stable public contract: a host of a platform (an edge queue
+ * consumer, a function triggered by a queue) builds it from the platform's message, so a change
+ * to it is a breaking change.
+ */
 export interface WireReceived {
   readonly id: string;
   readonly value: string;
@@ -417,7 +449,9 @@ export interface WireReceived {
 
 /**
  * How a job ended: done, a failed try (tried again while tries are left), or a failure that no
- * try will fix (`isFinal`), which the driver fails at once.
+ * try will fix (`isFinal`), which the driver fails at once. A stable public contract: a host of a
+ * platform maps it to the platform's own answer (an ack, a retry, a dead letter), so a change to
+ * it is a breaking change.
  */
 export type JobOutcome =
   | { readonly isOk: true }
@@ -494,7 +528,8 @@ const MAX_QUEUES = 1000;
 const MAX_MAX_QUEUES = 1_000_000;
 
 /** The features a driver may lack, each refused with a developer error of its own key. */
-type QueueFeature = 'flows' | 'failed-jobs' | 'groups' | 'rate-limit' | 'key-windows' | 'debounce';
+type QueueFeature =
+  'flows' | 'failed-jobs' | 'groups' | 'rate-limit' | 'key-windows' | 'debounce' | 'cancel';
 
 /** What `bounded` races a call with. */
 const LATE = Symbol('late');
@@ -628,11 +663,25 @@ export abstract class QueueBase<
   readonly hasFailedJobs: boolean = false;
   /** Whether jobs may wait for other jobs (`addFlow`); `false` by default. */
   readonly hasFlows: boolean = false;
+  /**
+   * Whether a waiting or delayed job can be taken out of its queue by its id (`cancel`); `false`
+   * by default.
+   */
+  readonly hasCancel: boolean = false;
+  /**
+   * The longest `delayMs` (and `debounceMs`) the system keeps, in milliseconds: SQS 900000 (15
+   * minutes); `undefined` when it has no limit. A longer wait is refused when the job is added,
+   * never shortened: a long wait, a time of day or a job tied to records belongs to
+   * `@leyyo/delayed` (leyyo/delayed-mono).
+   */
+  readonly maxDelayMs: number | undefined = undefined;
   private readonly _queueSettings: QueueSettings<O, C>;
   private readonly _queueLibrary: unknown;
   private _queueResolved: O | undefined;
   private _queueLeyyo: QueueBaseLeyyo<O> | undefined;
   private readonly _queueProcessors = new Set<WireProcessor>();
+  /** The in-process workers of `mode: 'push'`, by the processor the reader holds. */
+  private readonly _queuePushes = new WeakMap<WireProcessor, QueuePush>();
   /** The jobs each running worker's handler runs now. */
   private readonly _queueTurnsOf = new WeakMap<WireProcessor, QueueTurns>();
   /** The job whose handler makes a call: a worker stopped from its own handler never waits for itself. */
@@ -1152,6 +1201,31 @@ export abstract class QueueBase<
     }
   }
 
+  /**
+   * Takes a job out of its queue before it runs: a job that waits to be taken, waits for its
+   * `delayMs` or waits for its next try is removed and never runs. A job that runs now finishes as
+   * it would (its handler is never stopped by it), and a job that ended, or an id the queue never
+   * had, is skipped. Answers whether the job was removed.
+   * @throws {DeveloperError} `leyyo.queue.no-cancel` on a driver that cannot remove a job by its
+   * id (`hasCancel` is false: SQS, QStash), `leyyo.queue.invalid-options` for an empty id.
+   * @throws {QueueUnavailableError} When the server does not answer.
+   */
+  async cancel(target: MessagingTarget, id: string): Promise<boolean> {
+    const queue = messagingPolicyTool.nameOf(target);
+    this._queueCheckName(queue);
+    if (!this.hasCancel) {
+      throw this._queueUnsupported('cancel', { queueName: queue });
+    }
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new DeveloperError('leyyo.queue.invalid-options', 'A job id is a non-empty string', {
+        option: 'id',
+        hint: 'A job is cancelled by the id that add(...) answered.',
+        fix: 'Pass the id add(...) answered: const id = await queue.add(name, { data, delayMs }); await queue.cancel(name, id).',
+      });
+    }
+    return this._queueRun('cancel', () => this.cancelJob(queue, id));
+  }
+
   /** The queue of a call on failed jobs, on a driver that has them. */
   private _queueFailedOf(target: MessagingTarget): string {
     const queue = messagingPolicyTool.nameOf(target);
@@ -1313,6 +1387,17 @@ export abstract class QueueBase<
             fix: 'Check queue.hasKeyWindows first and leave throttleMs out, or use a driver with key windows (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
           },
         );
+      case 'cancel':
+        return new DeveloperError(
+          'leyyo.queue.no-cancel',
+          `The ${this.tech} driver cannot take a job out of its queue`,
+          {
+            queue,
+            ...details,
+            hint: `The ${this.tech} system cannot remove a waiting or delayed job by its id (hasCancel is false), so a cancel would not stop the job.`,
+            fix: 'Check queue.hasCancel first and let the handler skip a job that is no longer wanted (read the state it depends on), or use a driver that cancels (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
+          },
+        );
       case 'debounce':
         return new DeveloperError(
           'leyyo.queue.no-debounce',
@@ -1428,47 +1513,46 @@ export abstract class QueueBase<
       own: this._queueOwnHooks,
     };
     messagingHookTool.declared(queueHooks, endpoint);
-    const limits = this._queueLimitsOf(queue, options);
+    const mode = this._queueModeOf(queue, options);
+    const limits = mode === 'push' ? {} : this._queueLimitsOf(queue, options);
     const observe = messagingHookTool.observer(queueHooks, endpoint);
     const turns: QueueTurns = { queue, active: new Set() };
     const start = async (): Promise<WireProcessor> => {
       // Aborted when this worker stops: a timed-out try that still runs no longer holds its slot.
       const stopping = new AbortController();
-      const processor = await this._queueRun(
-        'process',
-        () =>
-          this.work({
-            queue,
-            concurrency,
-            ...limits,
-            onJob: (job) => {
-              observe();
-              const turn: QueueTurn = { owner: turns, halt: new AbortController() };
-              if (turns.halted !== undefined) {
-                // Handed to a worker that stops: its handler is told at once.
-                turn.halt.abort(turns.halted);
-              }
-              turns.active.add(turn);
-              return this._queueTurns
-                .run(turn, () =>
-                  this._queueHandle(queue, job, options.handler, {
-                    stopping: stopping.signal,
-                    halt: turn.halt.signal,
-                  }),
-                )
-                .finally(() => {
-                  turns.active.delete(turn);
-                });
-            },
-          }),
-        // A worker that started after its call timed out must not take jobs.
-        (late) => {
-          stopping.abort();
-          const stopped = late.stop();
-          this._queueHalt(turns);
-          return stopped;
-        },
-      );
+      const onJob = (job: WireReceived): Promise<JobOutcome> => {
+        observe();
+        const turn: QueueTurn = { owner: turns, halt: new AbortController() };
+        if (turns.halted !== undefined) {
+          // Handed to a worker that stops: its handler is told at once.
+          turn.halt.abort(turns.halted);
+        }
+        turns.active.add(turn);
+        return this._queueTurns
+          .run(turn, () =>
+            this._queueHandle(queue, job, options.handler, {
+              stopping: stopping.signal,
+              halt: turn.halt.signal,
+            }),
+          )
+          .finally(() => {
+            turns.active.delete(turn);
+          });
+      };
+      const push = mode === 'push' ? this._queuePush(queue, concurrency, onJob) : undefined;
+      const processor =
+        push ??
+        (await this._queueRun(
+          'process',
+          () => this.work({ queue, concurrency, ...limits, onJob }),
+          // A worker that started after its call timed out must not take jobs.
+          (late) => {
+            stopping.abort();
+            const stopped = late.stop();
+            this._queueHalt(turns);
+            return stopped;
+          },
+        ));
       const wrapped: WireProcessor = {
         stop: () => {
           stopping.abort();
@@ -1482,6 +1566,9 @@ export abstract class QueueBase<
           : { waiting: (signal) => processor.waiting?.(signal) ?? Promise.resolve(0) }),
       };
       this._queueTurnsOf.set(wrapped, turns);
+      if (push !== undefined) {
+        this._queuePushes.set(wrapped, push);
+      }
       return wrapped;
     };
     // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
@@ -1521,6 +1608,28 @@ export abstract class QueueBase<
     }
     return {
       queue,
+      deliver: async (jobs) => {
+        if (mode !== 'push') {
+          throw new DeveloperError(
+            'leyyo.queue.not-push',
+            'The worker takes its jobs from the queue itself',
+            {
+              queue: this.name,
+              name: queue,
+              hint: 'A worker of mode pull takes its jobs through the driver; a job pushed to it as well could run twice.',
+              fix: `Start the worker with process({ queue: '${queue}', mode: 'push', handler }) (or workers.useMode('push') before the start) where the platform pushes the jobs.`,
+            },
+          );
+        }
+        this._queueCheckReceived(queue, jobs);
+        const processor = reader.processor;
+        const push = processor === undefined ? undefined : this._queuePushes.get(processor);
+        if (push === undefined) {
+          // Paused, stopped or closed: the platform delivers the jobs again later.
+          return jobs.map(() => this._queueStoppedOutcome(queue));
+        }
+        return push.deliver(jobs);
+      },
       stop: async () => {
         this._queueReaders.delete(reader);
         reader.resuming?.abort();
@@ -1531,6 +1640,132 @@ export abstract class QueueBase<
         }
       },
     };
+  }
+
+  /**
+   * The delivery mode of a worker.
+   * @throws {DeveloperError} `leyyo.queue.invalid-options` for another mode, or for group or rate
+   * limits of a pushed worker.
+   */
+  private _queueModeOf(queue: string, options: ProcessOptions<never>): DeliveryMode {
+    const mode = options.mode ?? 'pull';
+    if (!(DeliveryModeItems as readonly string[]).includes(mode)) {
+      throw new DeveloperError('leyyo.queue.invalid-options', "A mode is 'pull' or 'push'", {
+        option: 'mode',
+        value: mode,
+        hint: 'pull starts a worker of the driver; push takes the jobs a platform hands over through deliver(...).',
+        fix: `Give mode: 'pull' (the default) or 'push': process({ queue: '${queue}', mode: 'push', handler }).`,
+      });
+    }
+    if (
+      mode === 'push' &&
+      (options.groupConcurrency !== undefined || options.rateLimit !== undefined)
+    ) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        'A pushed worker has no group or rate limits',
+        {
+          option: options.groupConcurrency === undefined ? 'rateLimit' : 'groupConcurrency',
+          hint: 'The platform that pushes the jobs decides how many it hands over and when; the process cannot hold them back as a pulling worker does.',
+          fix: 'Set the limits on the platform (its batch size and concurrency of the consumer), and leave groupConcurrency and rateLimit out of a worker of mode push.',
+        },
+      );
+    }
+    return mode;
+  }
+
+  /**
+   * The in-process worker of `mode: 'push'`: runs the jobs handed to it, at most `concurrency` at
+   * once; a timed-out try keeps its slot until its handler ends.
+   */
+  private _queuePush(
+    queue: string,
+    concurrency: number,
+    onJob: (job: WireReceived) => Promise<JobOutcome>,
+  ): QueuePush {
+    const running = new Set<Promise<JobOutcome>>();
+    const waiting: (() => void)[] = [];
+    let isStopped = false;
+    const one = async (job: WireReceived): Promise<JobOutcome> => {
+      while (!isStopped && running.size >= concurrency) {
+        await new Promise<void>((resolve) => {
+          waiting.push(resolve);
+        });
+      }
+      if (isStopped) {
+        return this._queueStoppedOutcome(queue);
+      }
+      const run = onJob(job).then(async (outcome) => {
+        if (!outcome.isOk && outcome.overrun !== undefined) {
+          await outcome.overrun;
+        }
+        return outcome;
+      });
+      running.add(run);
+      try {
+        return await run;
+      } finally {
+        running.delete(run);
+        waiting.shift()?.();
+      }
+    };
+    return {
+      deliver: (jobs) => Promise.all(jobs.map(one)),
+      stop: async () => {
+        isStopped = true;
+        for (const resume of waiting.splice(0)) {
+          resume();
+        }
+        await Promise.allSettled([...running]);
+      },
+    };
+  }
+
+  /** The answer for a pushed job no worker runs now: a failed try, delivered again later. */
+  private _queueStoppedOutcome(queue: string): JobOutcome {
+    return {
+      isOk: false,
+      error: new QueueWorkerStoppedError({ queue: this.name, name: queue }),
+      isFinal: false,
+    };
+  }
+
+  /**
+   * Checks the jobs a platform pushed.
+   * @throws {DeveloperError} `leyyo.queue.invalid-options`.
+   */
+  private _queueCheckReceived(queue: string, jobs: readonly WireReceived[]): void {
+    const isValid =
+      Array.isArray(jobs) &&
+      jobs.every((given: unknown) => {
+        if (typeof given !== 'object' || given === null) {
+          return false;
+        }
+        // Built by the host from a platform's message: every field is checked, not trusted.
+        const j = given as Partial<WireReceived>;
+        return (
+          typeof j.id === 'string' &&
+          typeof j.value === 'string' &&
+          typeof j.headers === 'object' &&
+          (j.headers as unknown) !== null &&
+          Number.isSafeInteger(j.attempt) &&
+          (j.attempt ?? 0) >= 1 &&
+          Number.isSafeInteger(j.retries) &&
+          (j.retries ?? -1) >= 0
+        );
+      });
+    if (!isValid) {
+      throw new DeveloperError(
+        'leyyo.queue.invalid-options',
+        'Pushed jobs are a list of WireReceived',
+        {
+          option: 'jobs',
+          name: queue,
+          hint: 'Each pushed job needs its id, its body as text (value), its headers, its try (attempt, from 1) and its retries (from 0), read from the message of the platform.',
+          fix: "Build each from the platform's message: { id: message.id, value: message.body, headers: message.headers, attempt: message.attempts, retries: 3 }.",
+        },
+      );
+    }
   }
 
   /**
@@ -1854,6 +2089,15 @@ export abstract class QueueBase<
     );
   }
 
+  /**
+   * Removes a job that waits, is delayed or waits for a retry, and answers whether it did; a job
+   * that runs or ended, or an unknown id, is left and answers `false`. A driver with `hasCancel`
+   * overrides it.
+   */
+  protected cancelJob(queue: string, id: string): Promise<boolean> {
+    return Promise.reject(this._queueUnsupported('cancel', { queueName: queue, id }));
+  }
+
   /** Removes failed jobs; a driver with `hasFailedJobs` overrides it. */
   protected removeFailedJobs(queue: string, ids: readonly string[]): Promise<void> {
     return Promise.reject(
@@ -1878,6 +2122,8 @@ export abstract class QueueBase<
     }
     const defaults = this.resolved();
     this._queueCheckCount('delayMs', input.delayMs);
+    this._queueCheckDelay('delayMs', input.delayMs);
+    this._queueCheckDelay('debounceMs', input.debounceMs);
     this._queueCheckCount('retries', input.retries);
     this._queueCheckCount('retryDelayMs', input.retryDelayMs);
     this._queueCheckCount('priority', input.priority, MAX_PRIORITY);
@@ -2400,6 +2646,29 @@ export abstract class QueueBase<
         },
       );
     }
+  }
+
+  /**
+   * Refuses a wait longer than the driver keeps (`maxDelayMs`).
+   * @throws {DeveloperError} `leyyo.queue.delay-too-long`.
+   */
+  private _queueCheckDelay(option: 'delayMs' | 'debounceMs', value: number | undefined): void {
+    const max = this.maxDelayMs;
+    if (value === undefined || max === undefined || value <= max) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.queue.delay-too-long',
+      `The ${this.tech} driver keeps a job waiting at most ${String(max)} ms`,
+      {
+        queue: this.name,
+        option,
+        value,
+        maxDelayMs: max,
+        hint: `The ${this.tech} system keeps a job waiting at most ${String(max)} ms (maxDelayMs); a longer ${option} is refused rather than shortened. A queue is for short waits: a retry backoff, a debounce, a few minutes.`,
+        fix: `Give ${option} up to ${String(max)} (check queue.maxDelayMs), or schedule the job with @leyyo/delayed (leyyo/delayed-mono: delayedJobs.schedule(Job, { runAt | delayMs })), which keeps long waits, times of day and jobs tied to records, and add it to the queue when it runs.`,
+      },
+    );
   }
 
   /** @throws {DeveloperError} `leyyo.queue.invalid-queue`. */

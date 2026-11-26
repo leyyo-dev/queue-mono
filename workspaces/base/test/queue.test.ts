@@ -192,6 +192,7 @@ describe('progress', () => {
 
 /** A memory queue without priorities and job states, as some systems are. */
 class PlainQueue extends QueueMemory {
+  override readonly hasCancel: boolean = false;
   override readonly hasPriority: boolean = false;
   override readonly hasJobState: boolean = false;
   override readonly hasUniqueKey: boolean = false;
@@ -225,6 +226,61 @@ describe('what a driver cannot do', () => {
         queue.add('emails.send-welcome', { data: {}, key: 'k' }),
       ),
       'leyyo.queue.no-unique-key',
+    );
+  });
+});
+
+/** A memory queue with a longest delay of a second, like SQS's 15 minutes. */
+class ShortDelayQueue extends QueueMemory {
+  override readonly hasDebounce: boolean = true;
+  override readonly maxDelayMs: number | undefined = 1000;
+
+  static override create(name?: string): QueueSetup<ShortDelayQueue, QueueMemoryOptions> {
+    return new QueueSetup<ShortDelayQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new ShortDelayQueue(n, settings),
+      undefined,
+    );
+  }
+}
+
+describe('longest delay and cancel', () => {
+  test('[queue-t205] a delay or a debounce above maxDelayMs is refused with a hint to delayed jobs', async () => {
+    const queue = ShortDelayQueue.create('short').configure({}).attach();
+    await queue.connect();
+    const error = await testTool.rejectionOf(() =>
+      queue.add('reminders.send-later', { data: {}, delayMs: 1001 }),
+    );
+    assert.ok(error instanceof DeveloperError);
+    assert.equal(error.code, 'leyyo.queue.delay-too-long');
+    testMatch.like(error.params, { option: 'delayMs', value: 1001, maxDelayMs: 1000 });
+    assert.match(String(error.params['fix']), /@leyyo\/delayed/);
+    assert.equal(
+      await testTool.rejectionCodeOf(() =>
+        queue.add('reminders.send-later', { data: {}, key: 'k', debounceMs: 1001 }),
+      ),
+      'leyyo.queue.delay-too-long',
+    );
+    const id = await queue.add('reminders.send-later', { data: {}, delayMs: 1000 });
+    testMatch.like(await queue.findJob('reminders.send-later', id), { state: 'delayed' });
+  });
+
+  test('[queue-t206] cancel is refused on a driver without it, and takes a job id', async () => {
+    const plain = PlainQueue.create('plain').configure({}).attach();
+    await plain.connect();
+    assert.equal(plain.hasCancel, false);
+    assert.equal(
+      await testTool.rejectionCodeOf(() => plain.cancel('reminders.send-later', '1')),
+      'leyyo.queue.no-cancel',
+    );
+    const queue = await open();
+    assert.equal(
+      await testTool.rejectionCodeOf(() => queue.cancel('reminders.send-later', '')),
+      'leyyo.queue.invalid-options',
+    );
+    assert.equal(
+      await testTool.rejectionCodeOf(() => queue.cancel('reminders', '1')),
+      'leyyo.queue.invalid-queue',
     );
   });
 });

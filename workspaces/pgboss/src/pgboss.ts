@@ -222,6 +222,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   override readonly hasFailedJobs: boolean = true;
   /** pg-boss runs a job once the jobs it depends on completed (`flow`). */
   override readonly hasFlows: boolean = true;
+  /** A job that has not started is deleted in one statement (`cancel`). */
+  override readonly hasCancel: boolean = true;
 
   /**
    * The pg-boss instance.
@@ -489,6 +491,32 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         failed.rows.map((r) => r.id),
       );
     }
+  }
+
+  /**
+   * Deletes the job while it has not started (`created`, or `retry` waiting for its next try) in
+   * one statement, so a worker that takes it meanwhile keeps it. pg-boss's own `cancel` would
+   * cancel a running job too, and leave it among the failed ones. A job of a flow is left: its
+   * dependents would wait for it forever.
+   */
+  protected override async cancelJob(queue: string, id: string): Promise<boolean> {
+    this._ready();
+    await this._ensure(queue);
+    if (!UUID.test(id) || this._database === undefined) {
+      return false;
+    }
+    const schema = `"${this._schema().replaceAll('"', '""')}"`;
+    const deleted = await this._database.native.query<{ readonly id: string }>(
+      `DELETE FROM ${this._table()} j
+        WHERE j.name = $1 AND j.id = $2::uuid AND j.state IN ('created', 'retry')
+          AND NOT EXISTS (
+            SELECT 1 FROM ${schema}.job_dependency d
+             WHERE (d.child_name = $1 AND d.child_id = $2::uuid)
+                OR (d.parent_name = $1 AND d.parent_id = $2::uuid))
+        RETURNING j.id`,
+      [queue, id],
+    );
+    return deleted.rows.length > 0;
   }
 
   protected override errorClassOf(e: unknown): QueueErrorClass | undefined {

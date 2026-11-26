@@ -121,6 +121,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   override readonly hasFailedJobs: boolean = true;
   /** BullMQ runs a parent once its children completed (flows). */
   override readonly hasFlows: boolean = true;
+  /** BullMQ removes a job that is not locked by a worker (`Queue.remove`). */
+  override readonly hasCancel: boolean = true;
 
   /** The setup of a BullMQ queue connection. */
   static create(name?: string): QueueBullmqSetup {
@@ -303,6 +305,29 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     for (const job of await this._failedOf(queue, ids)) {
       await job.remove();
     }
+  }
+
+  /**
+   * Removes a job that waits (`waiting`, `prioritized`, `waiting-children`) or is delayed
+   * (its `delayMs` or the wait before its next try). BullMQ's remove refuses a job locked by a
+   * worker (`0`), so a job taken between the read of its state and the remove still runs. A job
+   * of a flow is left, as on pg-boss: the job waiting for it would wait forever.
+   */
+  protected override async cancelJob(queue: string, id: string): Promise<boolean> {
+    const bull = this._queue(queue);
+    const job = await bull.getJob(id);
+    if (job === undefined) {
+      return false;
+    }
+    const state = STATES[await job.getState()];
+    if ((state !== 'waiting' && state !== 'delayed') || job.parentKey !== undefined) {
+      return false;
+    }
+    const children = await job.getDependenciesCount();
+    if (Object.values(children).some((count) => count > 0)) {
+      return false;
+    }
+    return (await bull.remove(id, { removeChildren: false })) === 1;
   }
 
   /** The failed jobs of the ids; another id is skipped. */

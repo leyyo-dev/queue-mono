@@ -40,6 +40,22 @@ describe('setup without a server', () => {
     assert.throws(() => queue.native, DeveloperError);
     assert.equal(stereotypes.of(queue)?.sub, 'sqs');
   });
+
+  test('[queue-t211] a delay above 15 minutes is refused before SQS is asked, and no job is cancelled', async () => {
+    const queue = QueueAws.create('late').configure({ region: 'us-east-1' }).attach();
+    assert.equal(queue.maxDelayMs, 900_000);
+    assert.equal(queue.hasCancel, false);
+    assert.equal(
+      await testTool.rejectionCodeOf(() =>
+        queue.add('reminders.send-later', { data: {}, delayMs: 900_001 }),
+      ),
+      'leyyo.queue.delay-too-long',
+    );
+    assert.equal(
+      await testTool.rejectionCodeOf(() => queue.cancel('reminders.send-later', '1')),
+      'leyyo.queue.no-cancel',
+    );
+  });
 });
 
 describe('config', () => {

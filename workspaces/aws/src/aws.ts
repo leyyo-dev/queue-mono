@@ -171,6 +171,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   override readonly hasJobState: boolean = false;
   /** Standard queues keep no unique keys (FIFO queues dedupe for 5 minutes only). */
   override readonly hasUniqueKey: boolean = false;
+  /** SQS delays a message at most 15 minutes (`DelaySeconds` up to 900). */
+  override readonly maxDelayMs: number | undefined = MAX_DELAY_SECONDS * 1000;
 
   /**
    * The SQS client.
@@ -580,7 +582,10 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     };
   }
 
-  /** @throws {DeveloperError} `leyyo.queue.aws.delay-too-long` above 15 minutes. */
+  /**
+   * The delay of a message in whole seconds; the base already refused one above `maxDelayMs`.
+   * @throws {DeveloperError} `leyyo.queue.aws.fifo-delay` for a delayed job of a FIFO queue.
+   */
   private _delayOf(job: WireJob, isFifo: boolean): number {
     const seconds = Math.ceil(job.delayMs / 1000);
     if (isFifo && seconds > 0) {
@@ -592,18 +597,6 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           delayMs: job.delayMs,
           hint: 'SQS FIFO queues take a delay for the whole queue only, never per message, so a delayed job would break their order.',
           fix: 'Leave delayMs out for this queue, or take the queue out of fifoQueues.',
-        },
-      );
-    }
-    if (seconds > MAX_DELAY_SECONDS) {
-      throw new DeveloperError(
-        'leyyo.queue.aws.delay-too-long',
-        `SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds`,
-        {
-          queue: this.name,
-          delayMs: job.delayMs,
-          hint: `SQS delays a message at most ${String(MAX_DELAY_SECONDS)} seconds (15 minutes); it has no longer delay.`,
-          fix: `Give delayMs up to ${String(MAX_DELAY_SECONDS * 1000)}, add the job later (e.g. from a scheduler), or use a driver without the limit (QueueBullmq, QueuePgboss).`,
         },
       );
     }

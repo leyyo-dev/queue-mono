@@ -1,4 +1,8 @@
 {
+  "leyyo.queue.DeliveryMode": {
+    "pull": "Pull",
+    "push": "Push"
+  },
   "leyyo.queue.JobState": {
     "waiting": "Waiting",
     "delayed": "Delayed",
