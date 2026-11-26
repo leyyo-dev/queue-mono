@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  type AnyClass,
   asl,
   callHandler,
   BaseError,
   connections,
+  contractNames,
   correlation,
   DeveloperError,
   type ErrorParams,
@@ -2259,16 +2261,23 @@ export abstract class QueueBase<
   }
 
   /**
-   * What a failed job keeps of its error (`FailedJob.reason`): the FQN of its class
-   * (`leyyo.queue.QueueTimeoutError`), as the answers name it, or the class name for a class
-   * without one (`Error`); `typeof` for a thrown value that is not an error. Never its message or
+   * What a failed job keeps of its error (`FailedJob.reason`), as the answers name it: an error
+   * class of Leyyo by `contractNames.nameOf` of `@leyyo/core` (its FQN,
+   * `leyyo.queue.QueueTimeoutError`, else its class name with the warning
+   * `leyyo.core.fqn.missing`), a revived error by the name it came with, a native one by its FQN or
+   * its name (`Error`); `typeof` for a thrown value that is not an error. Never its message or
    * stack, which may hold the job's data.
    */
   protected failedReasonOf(error: unknown): string {
-    if (error instanceof Error) {
-      return getFqn(error.constructor) ?? error.name;
+    if (!(error instanceof Error)) {
+      return typeof error;
     }
-    return typeof error;
+    if (error.name !== error.constructor.name) {
+      return error.name;
+    }
+    return error instanceof BaseError
+      ? contractNames.nameOf(error.constructor as AnyClass)
+      : (getFqn(error.constructor) ?? error.name);
   }
 
   /** How long one try of a job may run (`jobTimeoutMs`). */

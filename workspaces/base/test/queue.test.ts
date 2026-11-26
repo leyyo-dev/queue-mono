@@ -747,6 +747,26 @@ describe('failed jobs', () => {
     assert.equal(queue.reasonOf(new LocalError('token s3cr3t')), 'LocalError');
     assert.equal(queue.reasonOf('s3cr3t'), 'string');
   });
+
+  test('[queue-t201] the reason names an error class through contractNames: one without an FQN is warned about, a revived one keeps its name', () => {
+    class LooseError extends BaseError {}
+    const queue = ReasonQueue.reasons().configure({}).attach();
+    const lines = logger.$testCapture();
+    try {
+      assert.equal(queue.reasonOf(new LooseError('x')), 'LooseError');
+      assert.equal(queue.reasonOf(new LooseError('y')), 'LooseError');
+      testMatch.like(
+        lines.filter((l) => l.error?.params?.['class'] === 'LooseError'),
+        [{ error: { code: 'leyyo.core.fqn.missing' } }],
+      );
+    } finally {
+      logger.$testReset();
+    }
+    // A revived error of another service keeps the name it came with.
+    const revived = new LooseError('z');
+    revived.name = 'com.other.OrderLockedError';
+    assert.equal(queue.reasonOf(revived), 'com.other.OrderLockedError');
+  });
 });
 
 describe('data versions', () => {
