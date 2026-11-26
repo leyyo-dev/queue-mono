@@ -27,7 +27,14 @@ is needed).
   for it on purpose, with persistence (AOF), never on the cache Redis.
 - SQS (`@leyyo/queue-aws`) is the queue of services on AWS. Events on AWS (SNS + SQS) belong to
   leyyo/broker-mono.
-- No more drivers are planned after SQS. Bee-Queue adds nothing BullMQ lacks; Agenda needs
+- QStash (`@leyyo/queue-qstash`, the user, 2026-11-18) is the queue of services without a
+  server of their own (serverless, edge): QStash pushes each job to a route the driver adds to
+  `@leyyo/server` (`/leyyo/queue/qstash/:queue`), checked by its signature (`qstash` of
+  `@leyyo/webhook-signature`); the answer of the route tells QStash to keep, retry or drop the job.
+  It publishes without QStash's queues: the local server of `npx @upstash/qstash-cli dev` delivers
+  no job of a queue (`/v2/enqueue`), and a queue's parallelism is set at the publisher, which does
+  not know the worker's `concurrency`; the worker keeps its `concurrency` in the process instead.
+- No more drivers are planned after QStash. Bee-Queue adds nothing BullMQ lacks; Agenda needs
   MongoDB, which the platform does not run.
 
 ## Dependencies
@@ -206,7 +213,9 @@ to one of them is made in all four:
   `QUEUE_BULLMQ_CLUSTER_URL` (`my-redis-cluster`, through a `CacheIoredis` set up with `.cluster()`),
   `QUEUE_PGBOSS_HOST` with `_PORT`, `_DATABASE`, `_USER` (or `SQL_POSTGRES_*`) and
   `QUEUE_PGBOSS_PASSWORD` (`my-postgres`), and
-  `QUEUE_AWS_ENDPOINT` (`my-elasticmq`); it is skipped otherwise.
+  `QUEUE_AWS_ENDPOINT` (`my-elasticmq`), and `QUEUE_QSTASH_BASE_URL` with `_TOKEN`,
+  `_CURRENT_SIGNING_KEY`, `_NEXT_SIGNING_KEY` (the local server of `npx @upstash/qstash-cli dev`,
+  which prints them); it is skipped otherwise.
   A run keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under
   a prefix (SQS) of its own and
   removes them at the end, so a shared server is fine.

@@ -1,0 +1,67 @@
+import { Config, Field, Sealed, Secret } from '@leyyo/core';
+import type { QueueOptions } from '@leyyo/queue';
+
+/** The FQN of `QueueQstashConfig`, its token in `.configure(...)`. */
+export const QUEUE_QSTASH_CONFIG = 'leyyo.queue.qstash.QueueQstashConfig';
+
+/** The address of QStash's API when the options give none. */
+export const QUEUE_QSTASH_BASE_URL = 'https://qstash.upstash.io';
+
+/**
+ * The options of an Upstash QStash queue connection: its token, its signing keys, and the public
+ * address of the service that QStash delivers the jobs to.
+ */
+export interface QueueQstashOptions extends QueueOptions {
+  /** The token of the QStash account (`QSTASH_TOKEN`), sent as `Authorization: Bearer`. */
+  readonly token: string;
+  /** The current signing key (`sig_...`), which checks the signature of every delivered job. */
+  readonly currentSigningKey: string;
+  /** The next signing key, also taken during a rotation of the keys. */
+  readonly nextSigningKey?: string | undefined;
+  /**
+   * The public address of the service as QStash reaches it, its context path included
+   * (`https://api.velo.example/orders-api`): jobs are delivered to
+   * `{deliveryUrl}/leyyo/queue/qstash/{queue}`, the route the worker serves.
+   */
+  readonly deliveryUrl: string;
+  /** The address of the API; `https://qstash.upstash.io` when missing (a region, the local server). */
+  readonly baseUrl?: string | undefined;
+}
+
+/**
+ * The config of a QStash queue connection, `QUEUE_QSTASH_*`, read only when a connection uses it
+ * (`.configure(QUEUE_QSTASH_CONFIG)`). The driver uses no SDK, so there are no aliases.
+ */
+@Config(QUEUE_QSTASH_CONFIG, { prefix: 'QUEUE_QSTASH', onDemand: true })
+export class QueueQstashConfig implements QueueQstashOptions {
+  /** `QUEUE_QSTASH_TOKEN`: the token of the account. */
+  @Field('leyyo.core.PlainText') @Secret() @Sealed() token!: string;
+  /** `QUEUE_QSTASH_CURRENT_SIGNING_KEY`: the current signing key. */
+  @Field('leyyo.core.PlainText') @Secret() @Sealed() currentSigningKey!: string;
+  /** `QUEUE_QSTASH_NEXT_SIGNING_KEY`: the next signing key. */
+  @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() nextSigningKey: string | undefined;
+  /** `QUEUE_QSTASH_DELIVERY_URL`: the public address of the service, its context path included. */
+  @Field('leyyo.core.PlainText') @Sealed() deliveryUrl!: string;
+  /** `QUEUE_QSTASH_BASE_URL`: the address of the API; `https://qstash.upstash.io` when missing. */
+  @Field('leyyo.core.PlainText | undefined') @Sealed() baseUrl: string | undefined;
+  /** `QUEUE_QSTASH_RETRIES`: tries of a failed job after the first; 3 when missing. */
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
+  /** `QUEUE_QSTASH_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
+  /** `QUEUE_QSTASH_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
+  @Field('boolean | undefined') isBackoff: boolean | undefined;
+  /** `QUEUE_QSTASH_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
+  @Field('leyyo.core.Integer | undefined') jobTimeoutMs: number | undefined;
+  /** `QUEUE_QSTASH_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
+  @Field('leyyo.core.Integer | undefined') jobGraceMs: number | undefined;
+  /** `QUEUE_QSTASH_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120000 when missing, 0 turns it off. */
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  /** `QUEUE_QSTASH_MAX_QUEUES`: the most queues the connection keeps markers for; 1000 when missing. */
+  @Field('leyyo.core.Integer | undefined') maxQueues: number | undefined;
+  /**
+   * `QUEUE_QSTASH_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header. The connection's own
+   * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
+   * default).
+   */
+  @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
+}

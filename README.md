@@ -41,6 +41,7 @@ Each workspace versions on its own.
 | bullmq    | `workspaces/bullmq` | `@leyyo/queue-bullmq` | BullMQ in Redis, on the ioredis of `@leyyo/cache-ioredis`     |
 | pgboss    | `workspaces/pgboss` | `@leyyo/queue-pgboss` | pg-boss in PostgreSQL, on a database of `@leyyo/sql-postgres` |
 | aws       | `workspaces/aws`    | `@leyyo/queue-aws`    | Amazon SQS, through the AWS SDK                               |
+| qstash    | `workspaces/qstash` | `@leyyo/queue-qstash` | Upstash QStash: jobs pushed to a route of `@leyyo/server`     |
 
 pg-boss is the default driver. BullMQ needs a Redis that keeps its data (AOF), never the cache
 Redis, which loses everything when it restarts.
