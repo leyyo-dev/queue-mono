@@ -65,7 +65,7 @@ connection fields are sealed.
 
 - `add` publishes a job to `{deliveryUrl}/leyyo/queue/qstash/{queue}` (`POST /v2/publish/...`) with
   `Upstash-Retries`, `Upstash-Retry-Delay` (doubled with `isBackoff`), `Upstash-Delay` (whole
-  seconds) and the job's headers (`Upstash-Forward-Leyyo-H-*`, back as `Leyyo-H-*`).
+  seconds) and the job's headers (`Upstash-Forward-leyyo-h-*`, back as `leyyo-h-*`; header names ignore case).
 - The first worker adds the route `POST /leyyo/queue/qstash/:queue` to the HTTP server (under its
   context path). Every delivery is checked first: `Upstash-Signature`, a JWT under the signing keys
   whose `sub` is that address and whose `body` is the SHA-256 of the body (`qstash` of

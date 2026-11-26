@@ -42,6 +42,9 @@ dataSourceContractSuite(11, {
       ? new QueueUnavailableError({ queue: queue.name, op: 'connect' })
       : undefined;
   },
+  drop: (connection, isDropped) => {
+    (connection as FlakyQueue).isDropped = isDropped;
+  },
   infra: true,
   reset: () => {
     connections.$testReset();

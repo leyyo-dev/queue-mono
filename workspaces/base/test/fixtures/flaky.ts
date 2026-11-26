@@ -1,10 +1,20 @@
 // A memory queue that can fail to open, for the tests of this package.
-import { QueueSetup, type WireProcessOptions, type WireProcessor } from '@leyyo/queue';
+import {
+  QueueSetup,
+  QueueUnavailableError,
+  type WireJob,
+  type WireProcessOptions,
+  type WireProcessor,
+} from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 
-/** A memory queue whose open fails while `failOpen` is set. */
+/**
+ * A memory queue whose open fails while `failOpen` is set, and whose pings, adds and processors
+ * fail while `isDropped` is set, like a server cut off after it opened.
+ */
 export class FlakyQueue extends QueueMemory {
   failOpen: Error | undefined;
+  isDropped = false;
 
   /** The setup of a flaky queue. */
   static flaky(name?: string): QueueSetup<FlakyQueue, QueueMemoryOptions> {
@@ -17,6 +27,22 @@ export class FlakyQueue extends QueueMemory {
 
   protected override open(): Promise<void> {
     return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+
+  protected override sendPing(): Promise<void> {
+    return this.isDropped ? this._dropped('ping') : super.sendPing();
+  }
+
+  protected override enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
+    return this.isDropped ? this._dropped('add') : super.enqueue(queue, jobs);
+  }
+
+  protected override work(options: WireProcessOptions): Promise<WireProcessor> {
+    return this.isDropped ? this._dropped('process') : super.work(options);
+  }
+
+  private _dropped(op: string): Promise<never> {
+    return Promise.reject(new QueueUnavailableError({ queue: this.name, op }));
   }
 }
 
