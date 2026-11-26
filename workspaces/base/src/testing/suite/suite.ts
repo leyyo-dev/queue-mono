@@ -139,6 +139,42 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
     });
   });
 
+  describe(`workers of the pod`, () => {
+    test(`[queue-t197] a worker is listed running, with the job in hand and the jobs waiting where the driver reads them`, async () => {
+      const queueName = name('held-report');
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let begun = 0;
+      const processor = await queue.process<number>({
+        queue: queueName,
+        handler: async () => {
+          begun++;
+          await held;
+        },
+      });
+      try {
+        for (let i = 0; i < 4; i++) {
+          await queue.add(queueName, { data: i });
+        }
+        await testTool.until(() => begun === 1, { timeoutMs: waitMs, intervalMs: 25 });
+        const [state, ...others] = (await queue.workers()).filter((w) => w.queue === queueName);
+        assert.equal(others.length, 0);
+        testMatch.like(state, { status: 'running', handling: 1 });
+        // The three behind the one in hand wait; a driver that cannot count them leaves it out.
+        assert.ok(
+          state?.waiting === undefined || state.waiting === 3,
+          `waiting ${String(state?.waiting)}`,
+        );
+      } finally {
+        release();
+        await processor.stop();
+      }
+      assert.equal((await queue.workers()).filter((w) => w.queue === queueName).length, 0);
+    });
+  });
+
   describe(`failures`, () => {
     test(`[queue-t48] tries a failed job again until it passes`, async () => {
       const queueName = name('charge-card');

@@ -6,6 +6,12 @@
     "completed": "Completed",
     "failed": "Failed"
   },
+  "leyyo.queue.WorkerStatus": {
+    "running": "Running",
+    "starting": "Starting",
+    "paused": "Paused",
+    "down": "Down"
+  },
   "leyyo.queue.error": {
     "QueueAuthenticationError": "Queue connection {{queue}} refused the credentials or a grant ({{op}})",
     "QueueBatchError": "Queue connection {{queue}} failed some jobs of a batch ({{op}})",

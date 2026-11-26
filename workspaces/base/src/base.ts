@@ -35,6 +35,7 @@ import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import type { JobState } from './job-state.ts';
+import type { WorkerStatus } from './worker-status.ts';
 import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
@@ -173,6 +174,8 @@ interface QueueReader {
   readonly start: () => Promise<WireProcessor>;
   processor: WireProcessor | undefined;
   isPaused: boolean;
+  /** Whether a start of its worker is under way. */
+  isStarting: boolean;
   /** Ends the tries in the background after a resume that failed (`_queueRetryResume`). */
   resuming?: AbortController | undefined;
 }
@@ -446,6 +449,31 @@ export interface WireProcessOptions {
 export interface WireProcessor {
   /** Takes no more jobs, then waits for the ones running. */
   stop(): Promise<void>;
+  /**
+   * Whether the worker still takes jobs: `false` once it ended by itself (its loop failed and does
+   * not start again). Read at every health check, so it reads state only. Left out by a driver
+   * whose workers start again on their own.
+   */
+  isRunning?(): boolean;
+  /**
+   * The jobs of its queue waiting to be taken, read in one cheap question of the server (BullMQ:
+   * the length of the waiting lists), at every health check. Left out by a driver that cannot
+   * tell it cheaply.
+   */
+  waiting?(signal: AbortSignal): Promise<number>;
+}
+
+/** How a worker of the pod is doing: an entry of `QueueBase.workers()`. */
+export interface QueueWorkerState {
+  readonly queue: string;
+  readonly status: WorkerStatus;
+  /** The jobs its handlers run now. */
+  readonly handling: number;
+  /**
+   * The jobs of its queue waiting to be taken, for a running worker of a driver that reads it
+   * cheaply; missing when it could not be read.
+   */
+  readonly waiting?: number;
 }
 
 /** How long one try of a job may run by default: 15 minutes, pg-boss's own expiry. */
@@ -958,6 +986,57 @@ export abstract class QueueBase<
   }
 
   /**
+   * The workers of this pod and how they are doing, for the health check of the connection. A
+   * worker is alive while it takes jobs, whether or not a handler runs; one paused by the hub is
+   * not down. The jobs waiting in the queue of a running worker are read where the driver reads
+   * them cheaply (`WireProcessor.waiting`), within `callTimeoutMs`, and set on the metric
+   * `queue_jobs_waiting`; a count that cannot be read is left out, never a failure.
+   */
+  async workers(signal?: AbortSignal): Promise<readonly QueueWorkerState[]> {
+    return Promise.all(
+      [...this._queueReaders].map((reader) => {
+        const processor = reader.processor;
+        const status: WorkerStatus = reader.isStarting
+          ? 'starting'
+          : reader.isPaused
+            ? messagingCommandTool.pauseOf('queue', reader.endpoint) === undefined
+              ? 'down'
+              : 'paused'
+            : processor === undefined || processor.isRunning?.() === false
+              ? 'down'
+              : 'running';
+        return this._queueStateOf(reader.turns, status, processor, signal);
+      }),
+    );
+  }
+
+  /** The state of one worker, with the jobs waiting when it runs and the driver reads them. */
+  private async _queueStateOf(
+    turns: QueueTurns,
+    status: WorkerStatus,
+    processor: WireProcessor | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<QueueWorkerState> {
+    const state: QueueWorkerState = { queue: turns.queue, status, handling: turns.active.size };
+    if (status !== 'running' || processor?.waiting === undefined || signal?.aborted === true) {
+      return state;
+    }
+    try {
+      const waiting = await this.bounded(
+        'waiting',
+        (own) =>
+          processor.waiting?.(signal === undefined ? own : AbortSignal.any([own, signal])) ??
+          Promise.resolve(0),
+      );
+      queueMetrics.waiting(this.name, turns.queue, waiting);
+      return { ...state, waiting };
+    } catch {
+      // The count is a detail: a worker whose queue could not be read is still reported.
+      return state;
+    }
+  }
+
+  /**
    * Asks the server for an answer (`sendPing`, a cheap call that reads and writes no job) within
    * `callTimeoutMs`; the health check of the connection.
    * @throws {QueueUnavailableError} When it does not answer.
@@ -1393,6 +1472,12 @@ export abstract class QueueBase<
           stopping.abort();
           return processor.stop();
         },
+        ...(processor.isRunning === undefined
+          ? {}
+          : { isRunning: () => processor.isRunning?.() ?? true }),
+        ...(processor.waiting === undefined
+          ? {}
+          : { waiting: (signal) => processor.waiting?.(signal) ?? Promise.resolve(0) }),
       };
       this._queueTurnsOf.set(wrapped, turns);
       return wrapped;
@@ -1400,16 +1485,26 @@ export abstract class QueueBase<
     // The hub may pause the worker; it starts paused when a pause holds. Its jobs wait in the
     // queue meanwhile, so none is lost. It is known before it starts, so a pause or a close
     // meanwhile reaches it.
-    const reader: QueueReader = { endpoint, turns, start, processor: undefined, isPaused: false };
+    const reader: QueueReader = {
+      endpoint,
+      turns,
+      start,
+      processor: undefined,
+      isPaused: false,
+      isStarting: false,
+    };
     this._queueReaders.add(reader);
     const held = messagingCommandTool.pauseOf('queue', endpoint);
     if (held === undefined) {
       let processor: WireProcessor;
+      reader.isStarting = true;
       try {
         processor = await start();
       } catch (e) {
         this._queueReaders.delete(reader);
         throw e;
+      } finally {
+        reader.isStarting = false;
       }
       if (this._queueIsWanted(reader)) {
         reader.processor = processor;
@@ -1587,11 +1682,14 @@ export abstract class QueueBase<
     }
     reader.isPaused = false;
     let processor: WireProcessor;
+    reader.isStarting = true;
     try {
       processor = await reader.start();
     } catch (e) {
       reader.isPaused = true;
       return e ?? new QueueUnavailableError({ queue: this.name, op: 'resume' });
+    } finally {
+      reader.isStarting = false;
     }
     // Stopped or paused again meanwhile: the worker, the connection or a pause came first.
     if (!this._queueIsWanted(reader)) {

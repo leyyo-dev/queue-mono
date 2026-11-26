@@ -1,4 +1,10 @@
-import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
+import {
+  metricFactory,
+  testResets,
+  type MetricCounter,
+  type MetricGauge,
+  type MetricHistogram,
+} from '@leyyo/core';
 
 /**
  * How one try of a job ended: done, failed with a try left (`retried`), or failed for good
@@ -15,6 +21,8 @@ export interface QueueMetrics {
   added(connection: string, queue: string, count: number): void;
   /** Counts a try of a job by how it ended, and how long its handler ran. */
   processed(connection: string, queue: string, result: JobResult, seconds: number): void;
+  /** Sets the jobs waiting in a queue, as read at the health check (`QueueBase.workers`). */
+  waiting(connection: string, queue: string, jobs: number): void;
   /** Only for tests: forgets the metrics, so they are created again at their next use. */
   $testReset(): void;
 }
@@ -23,6 +31,9 @@ class QueueMetricsImpl implements QueueMetrics {
   private _added: MetricCounter | undefined;
   private _processed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
+  private _waiting: MetricGauge | undefined;
+  /** The value each gauge of waiting jobs holds: a gauge of the core only goes up and down. */
+  private readonly _waitingValues = new Map<string, number>();
 
   added(connection: string, queue: string, count: number): void {
     this._added ??= metricFactory.createCounter({
@@ -48,7 +59,25 @@ class QueueMetricsImpl implements QueueMetrics {
     this._duration.observe({ connection, queue }, seconds);
   }
 
+  waiting(connection: string, queue: string, jobs: number): void {
+    this._waiting ??= metricFactory.createGauge({
+      name: 'queue_jobs_waiting',
+      help: 'Jobs waiting in a queue, as read at the last health check',
+      labelNames: ['connection', 'queue'],
+    });
+    const key = `${connection}\u0000${queue}`;
+    const delta = jobs - (this._waitingValues.get(key) ?? 0);
+    this._waitingValues.set(key, jobs);
+    if (delta > 0) {
+      this._waiting.inc({ connection, queue }, delta);
+    } else if (delta < 0) {
+      this._waiting.dec({ connection, queue }, -delta);
+    }
+  }
+
   $testReset(): void {
+    this._waiting = undefined;
+    this._waitingValues.clear();
     this._added = undefined;
     this._processed = undefined;
     this._duration = undefined;

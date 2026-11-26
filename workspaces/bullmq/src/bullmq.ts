@@ -484,6 +484,11 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     const running: Running = { worker, client };
     this._running.add(running);
     return Promise.resolve({
+      // Waiting and prioritized: the jobs no worker took yet, two list lengths in one call.
+      waiting: async () => {
+        const counts = await this._queue(options.queue).getJobCounts('waiting', 'prioritized');
+        return (counts['waiting'] ?? 0) + (counts['prioritized'] ?? 0);
+      },
       stop: async () => {
         clearInterval(watch);
         if (this._running.delete(running)) {

@@ -20,7 +20,9 @@ import { workers } from './worker.ts';
 /**
  * Puts the queue connections into the lifecycle: they open at bootstrap and close at shutdown.
  * Every connection gets a non-critical health check, `queue-<name>`, through `healthChecks` of
- * `@leyyo/core`, and `queueMetrics` measures the jobs; both reach the endpoints once the
+ * `@leyyo/core`: the server answers its ping and every worker of the pod is alive (a dead one
+ * makes the check `DOWN`, so the service `DEGRADED`), with the workers and the jobs waiting in
+ * its details, and `queueMetrics` measures the jobs; both reach the endpoints once the
  * application plugs a health and metrics package into the core. Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
@@ -78,10 +80,31 @@ export class QueueHost {
           name,
           critical: false,
           ...this._connectionOf(connection.name),
-          check: () => connection.ping(),
+          check: async (signal) => {
+            await connection.ping();
+            return this._workersOf(connection, signal);
+          },
         });
       }
     }
+  }
+
+  /**
+   * The workers of a connection for its check: `DOWN` when one is down, with every worker in the
+   * details; nothing (`UP`) when the pod has none.
+   */
+  private async _workersOf(
+    connection: QueueBase,
+    signal: AbortSignal,
+  ): Promise<{ status: 'UP' | 'DOWN'; details: { workers: unknown } } | undefined> {
+    const found = await connection.workers(signal);
+    if (found.length === 0) {
+      return undefined;
+    }
+    return {
+      status: found.some((w) => w.status === 'down') ? 'DOWN' : 'UP',
+      details: { workers: found },
+    };
   }
 
   /**

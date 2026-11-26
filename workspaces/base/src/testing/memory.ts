@@ -31,6 +31,8 @@ interface MemoryWorker {
   readonly options: WireProcessOptions;
   readonly running: Set<Promise<void>>;
   isStopped: boolean;
+  /** Set by `$testEnd`: the worker ended by itself. */
+  hasEnded?: boolean;
 }
 
 /**
@@ -78,6 +80,17 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
   /** Whether the connection is open. */
   get isConnected(): boolean {
     return this._isConnected;
+  }
+
+  /**
+   * Only for tests: ends the workers of a queue as if their loops failed, so they take no more
+   * jobs and tell they are no longer running (`WireProcessor.isRunning`).
+   */
+  $testEnd(queue: string): void {
+    for (const worker of this._workers.get(queue) ?? []) {
+      worker.isStopped = true;
+      worker.hasEnded = true;
+    }
   }
 
   /**
@@ -168,6 +181,9 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     this._workers.set(options.queue, list);
     this._pump(options.queue);
     return Promise.resolve({
+      isRunning: () => worker.hasEnded !== true,
+      // The jobs of the queue waiting for a worker; nothing to ask in memory.
+      waiting: () => Promise.resolve(this._waiting.get(options.queue)?.length ?? 0),
       stop: async () => {
         worker.isStopped = true;
         this._workers.get(options.queue)?.delete(worker);

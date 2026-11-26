@@ -335,3 +335,80 @@ describe('the time limit of a call', () => {
     }
   });
 });
+
+describe('the workers in the health check', () => {
+  test('[queue-t198] the check lists the workers with the jobs waiting; one that ended makes it DOWN', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const jobs = QueueMemory.create('jobs').configure({}).attach();
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      const processor = await jobs.process({
+        queue: 'stocks.count-stock',
+        handler: () => Promise.resolve(),
+      });
+      await jobs.add('stocks.count-stock', { data: 1 });
+      await jobs.drain();
+      const check = infra.checks.get('queue-jobs');
+      assert.equal(check?.critical, false);
+      // The workers of the tests before run on this connection too; this one is looked at.
+      const read = async (): Promise<{ status: string; mine: unknown[] }> => {
+        const result = (await check.check(new AbortController().signal)) as {
+          status: string;
+          details: { workers: { queue: string }[] };
+        };
+        return {
+          status: result.status,
+          mine: result.details.workers.filter((w) => w.queue === 'stocks.count-stock'),
+        };
+      };
+      testMatch.same(await read(), {
+        status: 'UP',
+        mine: [{ queue: 'stocks.count-stock', status: 'running', handling: 0, waiting: 0 }],
+      });
+      jobs.$testEnd('stocks.count-stock');
+      await jobs.add('stocks.count-stock', { data: 2 });
+      testMatch.same(await read(), {
+        status: 'DOWN',
+        mine: [{ queue: 'stocks.count-stock', status: 'down', handling: 0 }],
+      });
+      await processor.stop();
+      testMatch.like(await read(), { mine: [] });
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[queue-t199] the jobs waiting read at a check go to queue_jobs_waiting', async () => {
+    const infra = testTool.infra();
+    const jobs = QueueMemory.create('waiting').configure({}).attach();
+    await jobs.connect();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    assert.equal((await jobs.workers()).length, 0);
+    const processor = await jobs.process({ queue: 'stocks.move-stock', handler: () => held });
+    try {
+      for (let i = 0; i < 3; i++) {
+        await jobs.add('stocks.move-stock', { data: i });
+      }
+      testMatch.same(await jobs.workers(), [
+        { queue: 'stocks.move-stock', status: 'running', handling: 1, waiting: 2 },
+      ]);
+      release();
+      await jobs.drain();
+      testMatch.like(await jobs.workers(), [{ waiting: 0, handling: 0 }]);
+      const labels = { connection: 'waiting', queue: 'stocks.move-stock' };
+      testMatch.same(infra.metrics.get('queue_jobs_waiting')?.calls, [
+        { op: 'inc', labels, value: 2 },
+        { op: 'dec', labels, value: 2 },
+      ]);
+    } finally {
+      release();
+      await processor.stop();
+      await jobs.close();
+    }
+  });
+});

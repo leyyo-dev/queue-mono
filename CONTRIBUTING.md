@@ -165,7 +165,12 @@ to one of them is made in all four:
   the same limit through its library's abort signal; a library without one is bounded by the base.
 - Health check (`inf.8.2`, `inf.3.4`): `ping` asks the server one cheap question (`sendPing`) that
   reads and writes no job. The host probes a connection known to be down with
-  `isConnected ? ping() : connect()`.
+  `isConnected ? ping() : connect()`. Past the ping the check looks at the workers of the pod
+  (2026-11-26, broker and queue): a worker that should take jobs and does not (it ended by itself,
+  a resume failed) makes the check `DOWN` with the workers in its details, so the service turns
+  `DEGRADED`; a paused one is not down. The jobs waiting are read only where the driver asks them
+  in one cheap call, at the check, and set on a gauge; never a failure of the check. pubsub and
+  mqtt have no backlog to read; their readers are not checked yet.
 - Pause and resume of readers: a worker is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the worker stays paused
   and is tried again in the background with the waits of `retryDelayOf` until it runs, a pause

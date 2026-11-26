@@ -260,6 +260,8 @@ QueueBullmq.create('reports').configure(QUEUE_BULLMQ_CONFIG).optional();
 
 **queue-e177** queue-t78, queue-t133, queue-t135, queue-t158, queue-t160, queue-t36, queue-t37
 
+**queue-e200** queue-t197, queue-t198, queue-t199 — the check also tells whether the workers of the pod still take jobs, and how many jobs wait where the driver counts them cheaply; a dead worker turns the service DEGRADED, a paused one does not
+
 ## Pausing workers from the hub on every pod
 
 **Situation.** A mail provider has an outage. The mail workers must stop on every pod for a while
