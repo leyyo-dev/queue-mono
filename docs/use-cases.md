@@ -522,7 +522,7 @@ connection when it adds. A pushed worker takes nothing from its connection, so i
 worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
 (`leyyo.core.connections.inbound-on-outbound`).
 
-**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77
+**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230
 
 ## Web pods and worker pods from one image
 
@@ -568,7 +568,7 @@ package is imported. The libraries are re-exported only from the `/sdk` entries
 - A process whose connection never opens never loads the library.
 - Code that needs the library's types or classes imports them from `/sdk` and loads it knowingly.
 
-**queue-u227** queue-t223, queue-t224
+**queue-u227** queue-t223, queue-t224, queue-t229
 
 ## At parity with NestJS
 

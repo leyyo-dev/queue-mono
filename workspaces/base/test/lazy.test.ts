@@ -20,10 +20,12 @@ import {
   queues,
   type QueueSettings,
   QueueSetup,
+  QueueUnavailableError,
   Worker,
   workers,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
+import { FlakyQueue } from './fixtures/flaky.ts';
 
 afterEach(async () => {
   await reset();
@@ -268,6 +270,64 @@ describe('queue connections opened on their first use', () => {
       testMatch.same(got.at(-1), 3);
     } finally {
       await offHost.close();
+    }
+  });
+
+  test('[queue-t228] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
+    config.load({ sources: [testTool.source()] });
+    QueueMemory.create('jobs').configure({}).attach();
+    const main = FlakyQueue.flaky('main').configure({}).attach();
+    const open = vi.spyOn(main, 'connect');
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      assert.equal(main.isConnected, false);
+      main.failOpen = new Error('connection refused');
+      await assert.rejects(main.add('mails.send-mail', { data: 1 }), QueueUnavailableError);
+      assert.equal(main.isConnected, false);
+      // A required connection is not failed at once: its next use reaches the server again.
+      await assert.rejects(main.add('mails.send-mail', { data: 2 }), QueueUnavailableError);
+      assert.equal(open.mock.calls.length, 2);
+      main.failOpen = undefined;
+      await main.add('mails.send-mail', { data: 3 });
+      assert.equal(main.isConnected, true);
+      assert.equal(open.mock.calls.length, 3);
+      assert.equal(connections.find('queue', 'main')?.isUp, true);
+      // Only the last add reached the server.
+      assert.equal(main.native.size, 1);
+    } finally {
+      await host.close();
+    }
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    vi.useFakeTimers();
+    try {
+      QueueMemory.create('jobs').configure({}).attach();
+      const audit = FlakyQueue.flaky('audit').configure({}).optional().attach();
+      const opens = vi.spyOn(audit, 'connect');
+      const optionalHost = new QueueHost();
+      await optionalHost.connect();
+      try {
+        assert.equal(audit.isConnected, false);
+        assert.equal(connections.find('queue', 'audit')?.isIdle, true);
+        audit.failOpen = new Error('connection refused');
+        await assert.rejects(audit.add('mails.send-mail', { data: 1 }), QueueUnavailableError);
+        const connection = connections.find('queue', 'audit');
+        assert.equal(connection?.isUp, false);
+        // Known to be down: the next use fails at once, without an open.
+        await assert.rejects(audit.add('mails.send-mail', { data: 2 }), QueueUnavailableError);
+        assert.equal(opens.mock.calls.length, 1);
+        audit.failOpen = undefined;
+        await vi.advanceTimersByTimeAsync(1000);
+        assert.equal(connection.isUp, true);
+        assert.equal(audit.isConnected, true);
+        await audit.add('mails.send-mail', { data: 3 });
+        assert.equal(audit.native.size, 1);
+      } finally {
+        await optionalHost.close();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
