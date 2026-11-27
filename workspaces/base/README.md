@@ -483,6 +483,21 @@ is tried again) or `failed` (the last try failed, or a failure no try fixes, suc
 `ValidationError`). The duration is that of one try. Without a metrics package plugged into the core (the
 application imports no `@leyyo/app-infra`) nothing is measured.
 
+## Tracing
+
+With a tracer plugged into the core (`@leyyo/app-otel`), every try of a job runs in a span
+`process <queue>` (with that tracer a `CONSUMER` span), a child of the trace the job carries in its
+`traceparent` header, which `add` writes from the active span; a job without one starts a trace of
+its own. The trace context is read whether or not the connection trusts the baggage.
+
+- The span of the worker method (the handler's span of `@leyyo/core`) is a child of the `process`
+  span, and the lines written after the handler (its failure) carry the trace ids.
+- The span ends with the call attributes of the job's `event` context, among them
+  `messaging.system` (the driver), `messaging.destination.name` (the queue),
+  `messaging.message.id` (the job id), `ctx.kind` (`event`) and `ctx.correlationId`; a try that
+  failed ends it with its error.
+- Without a tracer nothing is started and nothing changes.
+
 ## Hooks
 
 An application that keeps a registry of its sources (or any other listener) attaches hooks to the

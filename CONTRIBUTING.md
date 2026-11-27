@@ -135,6 +135,13 @@ standard TC39 decorators, `@leyyo/core` imported first.
   declared through `lazyHost` of `@leyyo/core` (`handler/lazy-host.ts`), as `listeners.lazy` of the
   broker is: its queues start at bootstrap (pulled or pushed), the class loads on the first job,
   and a failed load is a failed try (retries, then `failed`). A `@Worker` class stays eager.
+  A `@Lazy() @Worker` class (common-1475) keeps its declaration on the class: `prepare` starts it
+  from its record (`lazyRecords.of('worker')`, `{ options, methods: [{ member, args }] }`, the
+  arguments of `@OnJob` as written, which `OnJob` keeps with `lazyRecords.keepArgs`) through the
+  same path, each queue with the concurrency of its `@OnJob`, and compares the loaded class with
+  it (`lazyRecords.verify` of `lazyRecords.hostDataOf`); a job of a recorded queue the class no
+  longer runs fails its try (`lazy-queues-mismatch`). One loaded at start is mounted eagerly and
+  compared there; a record that `workers.lazy` declares too stops the start.
 - Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
   the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per

@@ -8,6 +8,7 @@ import {
   DeveloperError,
   lazyFqnOf,
   lazyHost,
+  lazyRecords,
   logger,
   messagingPolicyTool,
   nameOf,
@@ -20,6 +21,8 @@ import {
   type HandlerPlan,
   type LazyEntryLike,
   type LazyHost,
+  type LazyHostData,
+  type LazyRecord,
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
@@ -50,10 +53,20 @@ interface CompiledWorker {
   readonly plans: ReadonlyMap<string, HandlerPlan>;
 }
 
-/** A worker declared with `workers.lazy`, its class loaded on its first job. */
+/**
+ * A lazy worker, its class loaded on its first job: declared with `workers.lazy`, or a class of
+ * `@Lazy()` known from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`).
+ */
 interface LazyWorker {
   readonly options: LazyWorkerOptions;
   readonly host: LazyHost<CompiledWorker>;
+  /**
+   * Known from its record: its class keeps the declaration (`@Worker`, `@OnJob`), compared with
+   * the record when it loads; one of `workers.lazy` declares nothing on its class.
+   */
+  readonly isRecorded: boolean;
+  /** The concurrency of each queue of a recorded worker, by queue name, as its `@OnJob` gives it. */
+  readonly concurrencies?: ReadonlyMap<string, number>;
   /** The compile options of `prepare`, which the load of the class uses. */
   compile: CompileOptions;
 }
@@ -147,15 +160,25 @@ const onJobDef = builtin('leyyo.queue.OnJob', () =>
  */
 export const Worker = workerDef.factory((options?: WorkerOptions) => workerDef.decorate(options));
 
+/** What `@OnJob` keeps of its arguments; the record of a lazy worker is read with it too. */
+const onJobSpecOf = (
+  queue: MessagingTarget,
+  options: { concurrency?: number } = {},
+): OnJobSpec => ({
+  ...options,
+  queue,
+});
+
 /**
  * A method of a `@Worker` that runs the jobs of a queue. The data goes through `@Input` first;
  * data that does not pass it fails the job at once, without retries.
  * The queue may be given by its policy (`MessagingPolicy` of `@leyyo/core`):
- * `@OnJob(SendWelcome)`; a service outside its readers is refused at bootstrap.
+ * `@OnJob(SendWelcome)`; a service outside its readers is refused at bootstrap. Its arguments are
+ * kept as written (`lazyRecords.keepArgs`), so the record of a `@Lazy()` worker compares with them.
  */
 export const OnJob = onJobDef.factory(
-  (queue: MessagingTarget, options: { concurrency?: number } = {}) =>
-    onJobDef.decorate({ ...options, queue }),
+  (...args: [queue: MessagingTarget, options?: { concurrency?: number }]) =>
+    onJobDef.decorate(lazyRecords.keepArgs(onJobSpecOf(...args), args)),
 );
 
 /** Options of `workers.mount`. */
@@ -193,7 +216,15 @@ export interface WorkerPool {
    * outbound driver, and the checks of `compileHandler`; for a lazy worker
    * `leyyo.queue.lazy-without-unit` when no unit lists its FQN, and
    * `leyyo.queue.lazy-declared-twice` for its class imported before the start with options on
-   * `@Worker` or `@OnJob`.
+   * `@Worker` or `@OnJob`; `leyyo.queue.duplicate-worker` for a record that `workers.lazy`
+   * declares too, and `leyyo.queue.no-queues` for a record without a queue.
+   *
+   * A class of `@Lazy()` with a record (`lazyRecords.of('worker')`, registered by
+   * `src/leyyo.lazy.gen.ts`) starts its queues from the record, importing nothing, and loads on its
+   * first job; its class is compared with the record then (`lazyRecords.verify`: a stale record is
+   * a developer warning, and a job of a recorded queue its class no longer runs fails its try,
+   * retried and then `failed` like any failure). Such a class loaded at start anyway is mounted as
+   * an eager worker, from its class, and compared with its record there.
    */
   prepare(options?: WorkerMountOptions): void;
   /**
@@ -352,7 +383,7 @@ class WorkerPoolImpl implements WorkerPool {
         },
       );
     }
-    this._lazy.set(fqn, { options, host, compile: {} });
+    this._lazy.set(fqn, { options, host, isRecorded: false, compile: {} });
   }
 
   prepare(options: WorkerMountOptions = {}): void {
@@ -371,15 +402,42 @@ class WorkerPoolImpl implements WorkerPool {
     // Set first: a lazy worker declared after a prepare, even a failed one, would never start.
     this._isPrepared = true;
     const compiled: { name: string; queue: string; entries: WaitingWorker[] }[] = [];
+    const records = new Map<string, LazyRecord>();
+    for (const record of lazyRecords.of('worker')) {
+      if (this._lazy.get(record.fqn)?.isRecorded === false) {
+        throw setupError(
+          'leyyo.queue.duplicate-worker',
+          `The worker ${record.fqn} is marked @Lazy() and declared with workers.lazy as well`,
+          {
+            worker: record.fqn,
+            file: record.file,
+            hint: 'A worker is known by its FQN and starts once, so it has one declaration: the record leyyo gen wrote of its @Lazy() class, or workers.lazy.',
+            fix: `Keep @Lazy() on the class and remove workers.lazy('${record.fqn}', { ... }), or the other way round.`,
+          },
+        );
+      }
+      records.set(record.fqn, record);
+    }
     for (const cls of workers) {
       const fqn = nameOf(cls);
-      if (this._lazy.has(fqn)) {
+      const declared = this._lazy.get(fqn);
+      if (declared !== undefined && !declared.isRecorded) {
         // A lazy worker's class imported before the start (by other code): its declaration is
         // still the lazy one, and the class may declare nothing.
         this._checkLazyClass(cls, fqn);
         continue;
       }
+      if (records.delete(fqn)) {
+        // A class of `@Lazy()` loaded at start (core warns of it, unless `LEYYO_LAZY=off`) is
+        // mounted as an eager one, from its class; its record is only compared with the class.
+        this._lazy.delete(fqn);
+        lazyRecords.verify(fqn, this._recordDataOf(cls));
+      }
       compiled.push({ name: cls.name, ...this._compile(cls, compile, mode, owners) });
+    }
+    // The classes of `@Lazy()` not loaded: started from their records, importing nothing.
+    for (const record of records.values()) {
+      this._lazy.set(record.fqn, this._fromRecord(record));
     }
     for (const [fqn, declared] of this._lazy) {
       declared.host.check();
@@ -614,6 +672,7 @@ class WorkerPoolImpl implements WorkerPool {
     const entries: WaitingWorker[] = [];
     for (const target of options.queues) {
       const name = messagingPolicyTool.nameOf(target);
+      const concurrency = declared.concurrencies?.get(name) ?? options.concurrency;
       const key = `${queue.name}/${name}`;
       this._own(owners, key, name, fqn);
       entries.push({
@@ -626,12 +685,24 @@ class WorkerPoolImpl implements WorkerPool {
           handler: async (job) => {
             const loaded = await host.load(container === undefined ? {} : { container });
             const plan = loaded.plans.get(name);
-            if (plan !== undefined) {
-              await this._handle(plan, job);
+            if (plan === undefined) {
+              // Only for a stale record: a queue it started that its class no longer runs. The try
+              // fails, retried and then `failed`, instead of the job being done unrun.
+              throw new DeveloperError(
+                'leyyo.queue.lazy-queues-mismatch',
+                `The class of the lazy worker ${fqn} runs no ${name}`,
+                {
+                  worker: fqn,
+                  queue: name,
+                  hint: 'The worker started at start with the queues of its record; its class, loaded since, has no @OnJob method of this one, so leyyo gen was not run after the class changed.',
+                  fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
+                },
+              );
             }
+            await this._handle(plan, job);
           },
           mode,
-          ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+          ...(concurrency === undefined ? {} : { concurrency }),
         },
       });
     }
@@ -700,7 +771,12 @@ class WorkerPoolImpl implements WorkerPool {
         },
       );
     }
-    this._checkLazyClass(cls, fqn);
+    if (declared.isRecorded) {
+      // The class keeps the declaration: compared with its record, a stale one is a warning.
+      lazyRecords.verify(fqn, this._recordDataOf(cls));
+    } else {
+      this._checkLazyClass(cls, fqn);
+    }
     const plans = new Map<string, HandlerPlan>();
     const owners = new Map<string, string>();
     for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
@@ -708,6 +784,9 @@ class WorkerPoolImpl implements WorkerPool {
       const name = messagingPolicyTool.nameOf((entry.options as OnJobSpec).queue);
       this._own(owners, name, name, `${fqn}.${member}`);
       plans.set(name, compileHandler(cls, member, { ...declared.compile, joinScope: true }));
+    }
+    if (declared.isRecorded) {
+      return { plans };
     }
     const declaredQueues = declared.options.queues.map((q) => messagingPolicyTool.nameOf(q));
     const unhandled = declaredQueues.filter((q) => !plans.has(q));
@@ -726,6 +805,59 @@ class WorkerPoolImpl implements WorkerPool {
       );
     }
     return { plans };
+  }
+
+  /**
+   * A lazy worker from the record of its `@Lazy()` class: the options of its `@Worker` and the
+   * queues of its `@OnJob` methods with their concurrency, as `leyyo gen` read them and as `@OnJob`
+   * reads its arguments (with its checks).
+   * @throws {DeveloperError} `leyyo.queue.no-queues` for a record without a queue,
+   * `leyyo.queue.invalid-options` for a concurrency that is no positive integer.
+   */
+  private _fromRecord(record: LazyRecord): LazyWorker {
+    // The record holds what the decorators were given; the area knows its shape.
+    const data = record.data as Partial<LazyHostData>;
+    const specs = (data.methods ?? []).map((m) =>
+      onJobDef.resolveOptions(
+        onJobSpecOf(...(m.args as [MessagingTarget, { concurrency?: number }?])),
+      ),
+    );
+    if (specs.length === 0) {
+      throw new DeveloperError(
+        'leyyo.queue.no-queues',
+        `The record of the lazy worker ${record.fqn} has no queue`,
+        {
+          worker: record.fqn,
+          file: record.file,
+          hint: 'A lazy worker starts at start with the queues of the @OnJob methods its record lists, before its class is loaded; without one it would never run.',
+          fix: 'Give the class an @OnJob method and run leyyo gen; never edit src/leyyo.lazy.gen.ts by hand.',
+        },
+      );
+    }
+    const concurrencies = new Map<string, number>();
+    for (const spec of specs) {
+      if (spec.concurrency !== undefined) {
+        concurrencies.set(messagingPolicyTool.nameOf(spec.queue), spec.concurrency);
+      }
+    }
+    return {
+      options: {
+        ...(data.options as WorkerOptions | undefined),
+        queues: specs.map((s) => s.queue),
+      },
+      host: this._lazyHost(record.fqn),
+      isRecorded: true,
+      concurrencies,
+      compile: {},
+    };
+  }
+
+  /**
+   * The declaration of a worker class in the shape of its record, so `lazyRecords.verify` compares
+   * the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
+   */
+  private _recordDataOf(cls: AnyClass): LazyHostData {
+    return lazyRecords.hostDataOf(cls, { host: workerDef, method: onJobDef });
   }
 
   /**

@@ -613,6 +613,56 @@ workers.lazy('velo.reports.ReportWorker', { queues: ['reports.build-report'], co
 
 **queue-u239** queue-t234, queue-t235, queue-t236
 
+## A job's span continues the trace that added it
+
+**Situation.** A request adds a job that sends a receipt; the job fails a minute later on another
+pod. In the tracing backend the job should sit in the request's trace, with the worker's span under
+it, and the failure line of the job should carry the same trace id.
+
+**In NestJS.** Nest has no tracing of its own. The OpenTelemetry instrumentations patch a client
+library (one package per library), and a BullMQ, pg-boss or SQS job carries the trace only when the
+team writes the trace context into the job and reads it back in every processor.
+
+**What Leyyo offers.** With `@leyyo/app-otel` imported, `add` writes `traceparent` from the active
+span, and every try of a job runs in a span `process <queue>` that continues that trace. The worker
+method's span is its child, and the lines written after the handler (its failure) carry the trace
+ids. The span ends with the attributes of the job's context: `messaging.system`,
+`messaging.destination.name` (the queue) and `messaging.message.id` (the job id). It sits in the
+base, so every driver has it.
+
+**What it brings.**
+
+- One trace from the request to the job, on BullMQ, pg-boss, SQS or QStash, with no code in
+  workers.
+- The failure line of a job leads to its trace.
+- Without a tracer nothing is started.
+
+**queue-u242** queue-t237
+
+## BullMQ on a Redis Cluster without a migration
+
+**Situation.** A service's jobs outgrow one Redis server, and the team moves BullMQ to a Redis
+Cluster. The queues must keep working with no data moved by hand, and delayed jobs must still run
+when they are due.
+
+**In NestJS.** `@nestjs/bullmq` passes the connection to BullMQ; the team sets the queue prefix
+with a hash tag itself so the keys of a queue share a slot, and tunes the timeouts of the workers'
+blocking connections by hand.
+
+**What Leyyo offers.** The driver hash-tags every queue name (`{orders.send}`), so the keys of a
+queue are in one slot and the queues spread over the shards; a queue name with braces is refused.
+On a cluster the queue shares a `CacheIoredis` set up with `.cluster()`, and a worker's own
+connection, a copy of that cluster, never inherits its command or socket timeout, so a blocking
+read waits up to the next delayed job instead of failing after `commandTimeoutMs`.
+
+**What it brings.**
+
+- A move to a cluster needs no change in code and no migration of keys.
+- A delayed job runs when it is due on a cluster as on one server.
+- A short command timeout for the shared connection never cuts the workers' waits.
+
+**queue-u243** queue-t140, queue-t238
+
 ## At parity with NestJS
 
 - Retries with a fixed or doubling wait, delays, priorities and unique keys: `@nestjs/bullmq` has

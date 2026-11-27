@@ -158,6 +158,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
   where the driver reads them in one cheap call (BullMQ), and are never a failure of the check.
 - Metrics: `queue_jobs_added_total`, `queue_jobs_processed_total{result}`,
   `queue_job_duration_seconds` (one try), `queue_jobs_waiting`.
+- Tracing (2026-11-27, broker-329): with a tracer plugged into the core (`@leyyo/app-otel`), each
+  try of a job runs in a span `process <queue>`, a child of the job's `traceparent`, set in the base
+  around the handler as in leyyo/broker-mono, so the handler's span is its child, the lines after
+  it carry the trace, and every driver gets it without code of its own.
 
 ## 8. Hooks
 
@@ -194,7 +198,9 @@ READMEs keep the reference of each package; this file gathers the reasons.
   hash-tagged (`{orders.send}`), so the keys of a queue are in one slot, as its Lua scripts need,
   and the queues spread over the shards of a Redis Cluster; moving to a cluster needs no
   migration. A proxy is not supported: BullMQ needs `MULTI` and Lua scripts over several keys. A
-  worker's own connection has no command timeout, since BullMQ waits there with blocking reads.
+  worker's own connection has no command timeout, since BullMQ waits there with blocking reads; on
+  a Redis Cluster its connection is a copy of the shared cluster, given the timeouts as unset,
+  since the copy would take them back otherwise (2026-11-27, queue-233).
   Finished jobs are kept a day (completed) and 7 days (failed), so `listFailed` finds a failed job
   for a week without Redis growing for ever. BullMQ runs a lower priority number first, so a Leyyo
   priority `p` is sent as `MAX_PRIORITY + 1 - p`.
