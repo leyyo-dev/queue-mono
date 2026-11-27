@@ -53,9 +53,10 @@ QueuePgboss.create('jobs')
 - `QUEUE_PGBOSS_*` (`QueuePgbossConfig`) is the config of `@leyyo/sql-postgres` under its own
   prefix, with `QUEUE_PGBOSS_SCHEMA`, `_POLLING_INTERVAL_SECONDS` and the retries. A key that is
   not set falls back to `SQL_POSTGRES_*`, except the password (a secret).
-- When the connection opens, the queue shares an attached `SqlPostgres` with the same connection parameters
-  (and no `.native(...)`); otherwise it opens a connection of its own with the code of
-  `@leyyo/sql-postgres` and closes it with the queue. A shared one stays its own host's.
+- When the connection opens, the queue shares an attached `SqlPostgres` with the same connection
+  parameters (and no `.native(...)`), also one that opens at bootstrap (`SQL_POSTGRES_EAGER`):
+  when a connection opens is no parameter. Otherwise it opens a connection of its own with the code
+  of `@leyyo/sql-postgres` and closes it with the queue. A shared one stays its own host's.
 - pg-boss runs its statements through the pool of `@leyyo/sql-postgres`; a query of several
   statements gives pg-boss the rows of every statement, as its own pool does.
 - `connect` then starts pg-boss, which creates or updates its tables in its schema (`pgboss` by

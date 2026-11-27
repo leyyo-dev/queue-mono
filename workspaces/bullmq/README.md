@@ -53,9 +53,11 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
 - `QUEUE_BULLMQ_*` (`QueueBullmqConfig`) is the config of `@leyyo/cache-ioredis` under its own
   prefix, with `QUEUE_BULLMQ_KEY_PREFIX` and the retries. A key that is not set falls back to
   `CACHE_IOREDIS_*`, except the URL (a secret).
-- When the connection opens, the queue shares an attached `CacheIoredis` with the same `url` and `prefix` (and
-  no `.native(...)`); otherwise it opens a connection of its own with the code of
-  `@leyyo/cache-ioredis`, with the ioredis options of `.native(...)`, and closes it with the queue.
+- When the connection opens, the queue shares an attached `CacheIoredis` with the same `url` and
+  `prefix` (and no `.native(...)`), also one that opens at bootstrap (`CACHE_IOREDIS_EAGER`):
+  when a connection opens is no parameter. Otherwise it opens a connection of its own with the code
+  of `@leyyo/cache-ioredis`, with the ioredis options of `.native(...)`, and closes it with the
+  queue.
 - Adding and reading jobs use that connection; every worker gets a copy of it that waits for jobs
   without a retry limit, and BullMQ copies that once more for its blocking reads.
 - `keyPrefix` is the first part of every BullMQ key (`bull` by default).

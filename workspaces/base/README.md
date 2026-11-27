@@ -121,7 +121,7 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
 ## When a connection opens
 
 A connection opens at bootstrap only when it is needed there: a worker takes jobs from it (a
-`@Worker` in `pull` mode), or it is eager. Any other connection (one that only adds jobs, or whose
+`@Worker` or a lazy worker in `pull` mode), or it is eager. Any other connection (one that only adds jobs, or whose
 workers are pushed) opens on its first add, or its first other call; concurrent first calls share
 one open. Its driver loads its library (BullMQ, pg-boss, the SQS client) only then, so a process
 that never adds a job never loads it. Its config is still read and checked at bootstrap; a wrong
@@ -355,6 +355,81 @@ export const SendWelcome = {
   by `QueueHost`), or by `queue.declare(target)`.
 - The endpoint records carry the policy, and `isOutsidePolicy` when the service is outside it.
 
+### Lazy workers
+
+A class of `@Worker` is imported at start, since its decorators must run for it to be known. A
+worker that runs a rare job with a heavy class (a monthly report, an export, a large library) need
+not be in memory on every pod until that job comes. A lazy worker is declared by the FQN of its
+class with `workers.lazy(entry, options)` and found through a unit of `@leyyo/core` (`defineUnit`,
+the catalog): its queues start at start like any worker's, and its file is imported only when its
+first job comes, pulled or pushed.
+
+```ts
+// report.worker.ts: the class declares nothing on @Worker or @OnJob but queues
+@Fqn('velo.reports.ReportWorker')
+@Worker()
+export class ReportWorker {
+  @OnJob('reports.build-report')
+  @Input(BuildReportDto)
+  async build(data: BuildReportDto, ctx: HandlerContext): Promise<void> { ... }
+}
+
+// reports.unit.ts: imported at start; it names the file without importing it
+import { defineUnit } from '@leyyo/core';
+import { workers } from '@leyyo/queue';
+
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportWorker': () => import('./report.worker.ts') },
+});
+
+workers.lazy('velo.reports.ReportWorker', {
+  queues: ['reports.build-report'],
+  connection: 'reports', // optional, as on @Worker
+  concurrency: 2, // optional, as on @OnJob; 1 by default
+});
+```
+
+- **One source.** `workers.lazy` takes the option of `@Worker` (`connection`), that of `@OnJob`
+  (`concurrency`; `LazyWorkerOptions`) and `queues`, by name or by their policy, and is the
+  worker's only declaration: the class has `@Worker()` without options and an `@OnJob(queue)`
+  method without options for each declared queue. `entry` is the FQN or its `lazyEntry` handle.
+- **One concurrency.** `concurrency` holds for every queue of the declaration, each queue running
+  that many jobs at once; queues that need another go into another class. Retries stay per job
+  (`retries` of `add`), as for every worker.
+- **Declaring.** `workers.lazy` is called where the units are defined, before the application
+  starts. It refuses at once a malformed FQN (`leyyo.queue.invalid-worker`), an empty `queues`
+  (`leyyo.queue.no-queues`), a `concurrency` that is no positive integer
+  (`leyyo.queue.invalid-options`), an FQN declared already (`leyyo.queue.duplicate-worker`) and a
+  call after the workers were prepared at bootstrap (`leyyo.queue.lazy-after-start`).
+- **At start** nothing is imported. An FQN that no unit lists stops the start
+  (`leyyo.queue.lazy-without-unit`), and a queue that another worker runs on the same connection
+  too stops it as well (`leyyo.queue.duplicate-queue`). Each declared queue starts like an
+  `@OnJob` method: pulled, the worker is an inbound user of its connection, so the connection
+  opens at bootstrap, and it is held back like any worker while listeners are off
+  (`workers.held()` names its FQN); pushed (`workers.useMode('push')`), `workers.deliver(...)`
+  takes its jobs.
+- **The first job** loads the unit through the catalog into the application's container and
+  compiles the class, once: concurrent jobs share the load, later ones find it loaded, and the
+  load is logged at `info` (`lazy worker loaded`, with `loadMs`).
+- **A failed load** fails that try of the job, never the worker: a pulled job is tried again
+  (its `retries`), each try loading again, and then stays `failed` like any failure; a pushed job
+  is answered as a failed try (`isOk: false`, `isFinal: false`), so the platform delivers it again.
+  The next job loads again. A module that does not load gives `leyyo.queue.lazy-load-failed` (with
+  its cause), a target that is no class of `@Worker` `leyyo.queue.lazy-not-a-worker`, a class whose
+  `@OnJob` queues differ from the declared ones `leyyo.queue.lazy-queues-mismatch` (with the
+  `unhandled` and `undeclared` queues), and a class with options on `@Worker` or `@OnJob`
+  `leyyo.queue.lazy-declared-twice`.
+- **Imported early.** A class that other code imports before the start is still the lazy worker:
+  it is started once, by its declaration, never mounted as an eager one too; options on its
+  `@Worker` or `@OnJob` then stop the start (`leyyo.queue.lazy-declared-twice`). A class of
+  `@Worker` that `workers.lazy` does not name stays eager.
+- **A unit loads as a whole.** The catalog imports every entry of the worker's unit; a worker that
+  should load alone has a unit of its own. Loaded code stays until the process ends: JavaScript
+  cannot unload a module.
+- The declaration rests on `lazyHost` of `@leyyo/core`, as `listeners.lazy` of `@leyyo/broker` and
+  `scheduler.lazy` of `@leyyo/scheduler` do: the same check at start, one shared load and a failed
+  load tried again.
+
 ## Optional connections
 
 Every connection is required: one that opens at bootstrap and cannot stops the start, and one
@@ -525,6 +600,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.delay-too-long`                 | The ${this.tech} driver keeps a job waiting at most ${String(max)} ms                            |
 | `leyyo.queue.duplicate-name`                 | A queue connection of this name is already attached                                              |
 | `leyyo.queue.duplicate-queue`                | ${name} is run by both ${other} and ${target}                                                    |
+| `leyyo.queue.duplicate-worker`               | The lazy worker ${fqn} is declared twice                                                         |
 | `leyyo.queue.invalid-flow`                   | Invalid flow: ${reason}                                                                          |
 | `leyyo.queue.invalid-data-version`           | A data version is a positive integer                                                             |
 | `leyyo.queue.invalid-name`                   | A queue connection name is kebab-case                                                            |
@@ -532,6 +608,13 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-cancel`                      | The ${this.tech} driver cannot take a job out of its queue                                       |
 | `leyyo.queue.invalid-progress`               | A progress is from 0 to 100                                                                      |
 | `leyyo.queue.invalid-queue`                  | A queue is <domain>.<command> in kebab-case                                                      |
+| `leyyo.queue.invalid-worker`                 | Invalid FQN of a lazy worker: ${worker}                                                          |
+| `leyyo.queue.lazy-after-start`               | The lazy worker ${fqn} is declared after the workers were prepared                               |
+| `leyyo.queue.lazy-declared-twice`            | The lazy worker ${fqn} declares ${[...options].join(', ')} on its class too                      |
+| `leyyo.queue.lazy-load-failed`               | The lazy worker ${worker} could not be loaded                                                    |
+| `leyyo.queue.lazy-not-a-worker`              | The lazy worker ${fqn} is not a class of @Worker                                                 |
+| `leyyo.queue.lazy-queues-mismatch`           | The queues of the lazy worker ${fqn} differ from the @OnJob methods of its class                 |
+| `leyyo.queue.lazy-without-unit`              | The lazy worker ${worker} is the entry of no unit                                                |
 | `leyyo.queue.missing-options`                | A queue setup needs .configure(...) before .attach()                                             |
 | `leyyo.queue.no-debounce`                    | The ${this.tech} driver has no debounce                                                          |
 | `leyyo.queue.no-enqueue`                     | @Dispatcher ${cls.name} has no @Enqueue methods                                                  |
@@ -543,6 +626,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-priority`                    | The ${this.tech} driver takes jobs in the order they come                                        |
 | `leyyo.queue.no-progress`                    | The ${this.tech} driver keeps no progress                                                        |
 | `leyyo.queue.no-push-worker`                 | No worker runs the jobs of ${name}                                                               |
+| `leyyo.queue.no-queues`                      | workers.lazy takes at least one queue                                                            |
 | `leyyo.queue.no-rate-limit`                  | The ${this.tech} driver has no rate limit                                                        |
 | `leyyo.queue.no-unique-key`                  | The ${this.tech} driver keeps no unique keys                                                     |
 | `leyyo.queue.not-a-dispatcher`               | An @Enqueue method runs only in a @Dispatcher class                                              |

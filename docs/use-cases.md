@@ -27,8 +27,9 @@ const id = await queues.get().add('emails.send-welcome', { data: { userId }, del
 **What it brings.**
 
 - A service with PostgreSQL gets a job queue with no new server.
-- pg-boss shares an attached `SqlPostgres` with the same parameters, and its config falls back to
-  `SQL_POSTGRES_*`, so nothing is configured twice.
+- pg-boss shares an attached `SqlPostgres` with the same parameters, also one that opens at
+  bootstrap (`SQL_POSTGRES_EAGER`), and its config falls back to `SQL_POSTGRES_*`, so nothing is
+  configured twice.
 - On pg-boss a worker wakes as soon as a job is added, by any process (`NOTIFY leyyo_queue`),
   instead of waiting for the next poll.
 - Every driver passes the same shared suite (`queueSuite`), so the API means the same everywhere.
@@ -572,6 +573,45 @@ package is imported. The libraries are re-exported only from the `/sdk` entries
 - Code that needs the library's types or classes imports them from `/sdk` and loads it knowingly.
 
 **queue-u227** queue-t223, queue-t224, queue-t229
+
+## A rarely used worker loaded on its first job
+
+**Situation.** A service runs a dozen queues. One of them, a monthly report export, is run by a
+heavy class that pulls in a spreadsheet library and a large template set. Every pod imports that
+class at start and keeps it in memory, although the job comes a few times a month, and a cold
+start pays its import every time.
+
+**In NestJS.** A BullMQ processor (`@Processor` of `@nestjs/bullmq`) is a provider found by the
+module graph at start, so its class and its imports load with the module. `LazyModuleLoader` loads
+a module on demand, but only from code that calls it; the team either keeps the processor eager or
+writes a thin one that loads the heavy module by hand and fails the job itself when that load
+fails.
+
+**What Leyyo offers.** `workers.lazy('velo.reports.ReportWorker', { queues:
+['reports.build-report'] })` declares the worker by the FQN of its class, an entry of a unit. Its
+queues start at bootstrap, pulled or pushed, so jobs are taken from the start; the class is
+imported only when the first job comes, once, shared by the jobs that arrive together. An FQN that
+no unit lists stops the start. A load that fails is a failed try of that job: a pulled job is
+tried again and then stays `failed`, a pushed one is answered as a failed try so the platform
+delivers it again, and the worker keeps running. The class declares nothing but `@Worker()` and
+its `@OnJob` methods, and a class whose queues differ from the declared ones fails its jobs with
+the queues named.
+
+```ts
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportWorker': () => import('./report.worker.ts') },
+});
+
+workers.lazy('velo.reports.ReportWorker', { queues: ['reports.build-report'], concurrency: 2 });
+```
+
+**What it brings.**
+
+- A pod that never gets the job never loads the class; the cold start skips its import.
+- A typo in the FQN fails the start, not the first job weeks later.
+- A broken module costs the tries of a job, never the worker; the job is kept as `failed`.
+
+**queue-u239** queue-t234, queue-t235, queue-t236
 
 ## At parity with NestJS
 

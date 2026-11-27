@@ -36,7 +36,8 @@ READMEs keep the reference of each package; this file gathers the reasons.
 - BullMQ and pg-boss build on `@leyyo/cache-ioredis` and `@leyyo/sql-postgres` (`dsr.5`): their
   configs extend the root's under their own prefix with a `fallback` (secrets excepted), and
   `QueueBase.shareOf` finds an attached root connection with the same parameters to share, so
-  nothing is configured twice. BullMQ takes ioredis as a peer, so the process keeps one copy of it.
+  nothing is configured twice; `eager` says when a connection opens, not to what, so it is left out
+  of the comparison and a root that opens at bootstrap is shared too. BullMQ takes ioredis as a peer, so the process keeps one copy of it.
 - There is no `queue-contracts` and no `queue-types`.
 - `@leyyo/queue/testing` holds `QueueMemory`, `@leyyo/queue/testing/suite` the shared `queueSuite`,
   so `/testing` loads without Vitest.
@@ -259,3 +260,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
 19. **No repeating jobs and no more drivers**: cron and every-n jobs belong to
     leyyo/scheduler-mono. No driver is planned after QStash: Bee-Queue adds nothing BullMQ lacks,
     and Agenda needs MongoDB, which the platform does not run.
+20. **A lazy worker starts at start** (2026-11-27, broker-309): `workers.lazy` defers only the
+    class, through `lazyHost` of `@leyyo/core` as `listeners.lazy` of leyyo/broker-mono, not its
+    workers, so the queues are taken from the start; the queues and options are therefore declared
+    in `workers.lazy`, read without importing the class. A load that fails is a failed try like
+    any other: a pulled job is tried again and then stays `failed`, a pushed one is answered as a
+    failed try for the platform to deliver again, and the worker never stops. One `concurrency`
+    holds for the whole class; retries stay per job.
