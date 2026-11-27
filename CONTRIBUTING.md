@@ -42,7 +42,10 @@ is needed).
 - `@leyyo/core` comes from the registry (leyyo/common-mono publishes it). It is a peer dependency
   of every package, and a dev dependency for its own tests.
 - `@leyyo/queue` is a peer dependency of every driver, linked with `"*"` as a dev dependency.
-- The library of a driver is installed by that driver only and re-exported from it. A driver on a
+- The library of a driver is installed by that driver only. A driver loads it with `await import(...)`
+  when the connection opens (types with `import type`), so importing the driver loads no library,
+  and re-exports it only from its `/sdk` entry (`@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk`,
+  `@leyyo/queue-aws/sdk`), never from its main entry (`dsr.3.8`). A driver on a
   system another Leyyo package already connects to builds on that package instead, as a peer
   dependency: `queue-bullmq` on `@leyyo/cache-ioredis` (its ioredis, which BullMQ takes as a peer),
   `queue-pgboss` on `@leyyo/sql-postgres` (a database of its pool, which pg-boss runs its
@@ -61,7 +64,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `Queue{Driver}` extends `QueueBase` and its setup `QueueSetup` (`.configure(...)`,
   `.native(...)`, `.attach()`); its config `Queue{Driver}Config` (`QUEUE_{DRIVER}_*`) is on
   demand. `.attach()` adds the connection to the pool (`queues.get(name)`, `main` by default), and
-  `QueueHost` opens and closes them with the lifecycle.
+  `QueueHost` opens and closes them with the lifecycle: it resolves the options of every
+  connection at bootstrap, opens those a pulling worker uses and the eager ones there (`dsr.3.8`:
+  `eager` and `listeners` of the options, `QUEUE_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
+  `QUEUE_EAGER` / `QUEUE_LISTENERS` of `QueueConfig`, which win), and leaves any other for its
+  first add. The contract suite runs with `.configure({ eager: true })`.
 - The fields of a config that name, reach or authenticate the server, or say where it keeps the
   jobs or whom it trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, and the root's
   connection fields) are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job

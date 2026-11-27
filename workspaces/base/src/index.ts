@@ -11,6 +11,7 @@ export {
   type DispatchOptions,
   type EnqueueSpec,
 } from './dispatcher.ts';
+export { QUEUE_CONFIG, QueueConfig } from './config/queue.config.ts';
 export { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
 export { QueueBatchError } from './errors/queue-batch.error.ts';
 export { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';

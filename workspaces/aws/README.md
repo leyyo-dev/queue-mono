@@ -47,13 +47,18 @@ QueueAws.create('other-account')
   .attach();
 ```
 
-- `QUEUE_AWS_*` (`QueueAwsConfig`) is read at bootstrap when the connection is configured with it;
+- `QUEUE_AWS_*` (`QueueAwsConfig`) is read and checked at bootstrap when the connection is configured with it;
   `AWS_REGION`, `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL` are its aliases. The credentials
   are those of `@leyyo/cloud-aws`: keys and session token, a profile, a role (with a session name
   and an external id) or a web identity token file; without them the SDK's default chain
   (environment, profile, IRSA, instance role). A credential provider of `.native({ credentials })`
   is used only when the options name none; the other options of the SQS client go there too.
-  `connect` lists one queue, so a wrong address or account fails at start.
+  `connect` lists one queue, so a wrong address or account fails when the connection opens.
+- The connection opens at bootstrap when a worker takes jobs from it or it is eager (`eager: true`,
+  `QUEUE_AWS_EAGER`, or `QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add.
+  The SQS client of the AWS SDK is loaded then, not when the package is imported. `listeners:
+false` (`QUEUE_AWS_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back until
+  `workers.start(...)` (see `@leyyo/queue`).
 - A Leyyo queue is an SQS standard queue of the same name with `_` for `.`
   (`emails.send-welcome` → `emails_send-welcome`), created the first time it is used. With
   `--failed` it is at most 80 characters.
@@ -90,7 +95,10 @@ QueueAws.create('other-account')
   deduplication id per job, so equal bodies are never dropped). With `concurrency` 1 they also run
   in that order. A FIFO queue takes no `delayMs` (`leyyo.queue.aws.fifo-delay`); a job that fails
   for good still goes to the standard `<name>--failed`.
-- The SQS client is re-exported: `import { sqs } from '@leyyo/queue-aws'`.
+- The SQS module of the AWS SDK is re-exported from the `/sdk` entry only:
+  `import { sqs } from '@leyyo/queue-aws/sdk'`. The main entry (`@leyyo/queue-aws`) no longer
+  exports it; a project that imported it from there imports it from `@leyyo/queue-aws/sdk`
+  (breaking). Importing `/sdk` loads the SDK.
 
 <!-- lists:start -->
 
@@ -116,6 +124,8 @@ QueueAws.create('other-account')
 | `QUEUE_AWS_CALL_TIMEOUT_MS`         | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_MAX_QUEUES`              | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_IS_BAGGAGE_TRUSTED`      | boolean \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_EAGER`                   | boolean \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_LISTENERS`               | boolean \| undefined | (optional) |        |                                            |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

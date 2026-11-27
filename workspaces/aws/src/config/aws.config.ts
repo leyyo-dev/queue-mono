@@ -55,4 +55,14 @@ export class QueueAwsConfig extends awsCredentials.fieldsOf(Object) implements Q
    * default).
    */
   @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
+  /**
+   * `QUEUE_AWS_EAGER`: the connection opens at start also without workers; off when missing (it
+   * opens on its first add). `QUEUE_EAGER` wins over it.
+   */
+  @Field('boolean | undefined') eager: boolean | undefined;
+  /**
+   * `QUEUE_AWS_LISTENERS`: `off` holds its workers back at start until `workers.start(...)`; on
+   * when missing. `QUEUE_LISTENERS` wins over it.
+   */
+  @Field('boolean | undefined') listeners: boolean | undefined;
 }

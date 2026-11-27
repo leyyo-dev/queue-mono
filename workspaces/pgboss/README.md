@@ -53,7 +53,7 @@ QueuePgboss.create('jobs')
 - `QUEUE_PGBOSS_*` (`QueuePgbossConfig`) is the config of `@leyyo/sql-postgres` under its own
   prefix, with `QUEUE_PGBOSS_SCHEMA`, `_POLLING_INTERVAL_SECONDS` and the retries. A key that is
   not set falls back to `SQL_POSTGRES_*`, except the password (a secret).
-- At bootstrap the queue shares an attached `SqlPostgres` with the same connection parameters
+- When the connection opens, the queue shares an attached `SqlPostgres` with the same connection parameters
   (and no `.native(...)`); otherwise it opens a connection of its own with the code of
   `@leyyo/sql-postgres` and closes it with the queue. A shared one stays its own host's.
 - pg-boss runs its statements through the pool of `@leyyo/sql-postgres`; a query of several
@@ -101,7 +101,16 @@ QueuePgboss.create('jobs')
   job of a flow is left. pg-boss's own `cancel` is not used: it would cancel a running job too and
   leave it among the failed ones. pg-boss keeps a delay of any length (`maxDelayMs` is `undefined`).
 - Job ids are UUIDs.
-- `pg-boss` is re-exported for what Leyyo does not offer: `import { pgboss } from '@leyyo/queue-pgboss'`.
+- The connection opens at bootstrap when a worker takes jobs from it or it is eager (`eager: true`,
+  `QUEUE_PGBOSS_EAGER`, or `QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add.
+  pg-boss is loaded then, not when the package is imported. `listeners: false`
+  (`QUEUE_PGBOSS_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back until
+  `workers.start(...)` (see `@leyyo/queue`); it is not `isListening`
+  (`QUEUE_PGBOSS_IS_LISTENING`).
+- `pg-boss` is re-exported from the `/sdk` entry only, for what Leyyo does not offer:
+  `import { pgboss } from '@leyyo/queue-pgboss/sdk'`. The main entry (`@leyyo/queue-pgboss`) no
+  longer exports it; a project that imported it from there imports it from
+  `@leyyo/queue-pgboss/sdk` (breaking).
 
 <!-- lists:start -->
 
@@ -132,6 +141,8 @@ QueuePgboss.create('jobs')
 | `QUEUE_PGBOSS_JOB_TIMEOUT_MS`           | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_JOB_GRACE_MS`             | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_HEARTBEAT_SECONDS`        | integer \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_EAGER`                    | boolean \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_LISTENERS`                | boolean \| undefined | (optional)                                           |        |              |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

@@ -5,6 +5,8 @@ import {
   asl,
   callHandler,
   BaseError,
+  config,
+  type ConnectionDirection,
   connections,
   contractNames,
   correlation,
@@ -35,6 +37,7 @@ import type { QueueQuotaError } from './errors/queue-quota.error.ts';
 import { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
+import { QueueConfig } from './config/queue.config.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import type { JobState } from './job-state.ts';
@@ -105,6 +108,19 @@ export interface QueueOptions {
    * of it. The connection writes the header when it adds a job either way.
    */
   readonly isBaggageTrusted?: boolean | undefined;
+  /**
+   * Whether the connection opens at start also without workers. Off by default: a connection with
+   * a worker opens at start, one without opens on its first add (or other call), so its library is
+   * loaded and its connection made only then, and a wrong secret shows there. Its config is still
+   * read and checked at start. `QUEUE_EAGER` wins over it.
+   */
+  readonly eager?: boolean | undefined;
+  /**
+   * Whether its workers start at start; on by default. Off, they are held back (logged once,
+   * waiting in the health check) until `workers.start(...)`: one image runs web pods that only add
+   * jobs and worker pods that run them. `QUEUE_LISTENERS` wins over it.
+   */
+  readonly listeners?: boolean | undefined;
 }
 
 /** A connection of another repo's driver that a queue driver builds on (`dsr.5`). */
@@ -131,6 +147,16 @@ export interface QueueBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * Whether the connection opens at start also without workers: `QUEUE_EAGER`, else its own
+   * `eager`. Reads its options (after the config load).
+   */
+  isEager(): boolean;
+  /**
+   * Whether its workers start at start: `QUEUE_LISTENERS`, else its own `listeners`. Reads its
+   * options (after the config load).
+   */
+  isListening(): boolean;
   /**
    * Gives the connection the hooks of its own (`.hook(...)` of its setup); its setup calls it
    * before it opens.
@@ -639,6 +665,14 @@ export abstract class QueueBase<
     return { configure: (value) => setup.configure(value) };
   }
 
+  /**
+   * What the driver does with its server: `mixed` for a queue (it adds jobs and runs them). A
+   * driver that only adds jobs says `outbound`; a worker mounted on it is a developer error at
+   * start. Read by `QueueHost` to decide when the connection opens (`connections.start` of
+   * `@leyyo/core`).
+   */
+  static direction: ConnectionDirection = 'mixed';
+
   /** The name of the connection, unique among the queue connections of the process. */
   readonly name: string;
   /** The driver, e.g. `bullmq`. */
@@ -737,6 +771,9 @@ export abstract class QueueBase<
   get $leyyo(): QueueBaseLeyyo<O> {
     this._queueLeyyo ??= {
       options: () => this.resolved(),
+      isEager: () => this._queueAreaSettings()?.eager ?? this.resolved().eager === true,
+      isListening: () =>
+        this._queueAreaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._queueLibrary,
       setHooks: (own) => {
         this._queueOwnHooks = own;
@@ -810,6 +847,11 @@ export abstract class QueueBase<
     return shared;
   }
 
+  /** What the driver does with its server: the `static direction` of its class. */
+  get direction(): ConnectionDirection {
+    return (this.constructor as { direction?: ConnectionDirection }).direction ?? 'mixed';
+  }
+
   /**
    * The client of the driver's library, for what Leyyo does not offer.
    * @throws {DeveloperError} `leyyo.queue.not-open` before the connection is open.
@@ -820,8 +862,9 @@ export abstract class QueueBase<
   abstract get isConnected(): boolean;
 
   /**
-   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. Once it
-   * is open, the hooks are told (`opened`, with the connection it shares), without waiting for
+   * Opens the connection: `QueueHost` calls it at bootstrap for a connection with workers or an
+   * eager one, else its first call (an add) does, after the config is loaded. Concurrent calls
+   * share one open. Once it is open, the hooks are told (`opened`, with the connection it shares), without waiting for
    * them: the connection's own (`.hook(...)` of its setup) when it has any, else those of
    * `queues.hook(...)` and of every data source.
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong, and what the
@@ -938,9 +981,15 @@ export abstract class QueueBase<
 
   /**
    * Opens the connection of the driver; the base calls it from `connect`. Does nothing when it is
-   * open.
+   * open. A driver loads its library here (`await import(...)`, types with `import type`), so an
+   * application whose connection never opens never loads it.
    */
   protected abstract open(): Promise<void>;
+
+  /** `QUEUE_EAGER` and `QUEUE_LISTENERS`, once the config is loaded. */
+  private _queueAreaSettings(): QueueConfig | undefined {
+    return config.isLoaded ? config.get(QueueConfig) : undefined;
+  }
 
   /**
    * Tells the base that the connection uses an attached connection of another area (`dsr.5.5`),
@@ -2037,8 +2086,8 @@ export abstract class QueueBase<
         `The ${tech} queue works once it is connected`,
         {
           queue: this.name,
-          hint: `The ${tech} client exists only while the connection is open: QueueHost opens it at bootstrap and closes it at shutdown.`,
-          fix: 'Use the connection (and .native) after the application has started, not in a constructor or at import; a script awaits connect() first.',
+          hint: `The ${tech} client exists only while the connection is open: QueueHost opens it at bootstrap for a connection with workers or an eager one, else its first add does; it closes at shutdown.`,
+          fix: 'Await connect() before reading .native, read it after an add, or open the connection at start with .configure({ eager: true }) (QUEUE_EAGER=true).',
         },
       );
     }
@@ -2702,6 +2751,10 @@ export abstract class QueueBase<
       connection?.assertUp();
     }
     try {
+      // A connection left for its first use opens here; concurrent first calls share one open.
+      if (connection !== undefined && !this.isConnected) {
+        await connection.ensureOpen();
+      }
       if (!this.isConnected) {
         throw new QueueUnavailableError({ queue: this.name, op });
       }

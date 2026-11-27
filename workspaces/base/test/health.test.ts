@@ -147,7 +147,8 @@ describe('health checks', () => {
     const check = infra.checks.get('queue-jobs');
     assert.equal(check?.critical, false);
     assert.equal(check.connection?.isRequired, false);
-    testMatch.same(check.connection.users, [ReportDispatcher.name, ReportWorker.name]);
+    // The workers are prepared before the dispatchers are declared: they decide the opens.
+    testMatch.same(check.connection.users, [ReportWorker.name, ReportDispatcher.name]);
     await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(jobs.add('reports.build-report', { data: 1 }), QueueUnavailableError);
     jobs.failOpen = undefined;
@@ -163,7 +164,7 @@ describe('health checks', () => {
 
 describe('tasks of leyyo run', () => {
   // After queue-t76: its worker and dispatcher stay in the registry, bound to the connection `jobs`.
-  test('[queue-t77] a task run opens the connection and declares the dispatchers but starts no worker', async () => {
+  test('[queue-t77] a task run declares the dispatchers but starts no worker; the connection opens on its first add', async () => {
     vi.useFakeTimers();
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
@@ -184,10 +185,12 @@ describe('tasks of leyyo run', () => {
     try {
       const host = new QueueHost();
       await host.connect();
-      assert.equal(jobs.isConnected, true);
+      // No worker is started in a task, so nothing opens the connection at start.
+      assert.equal(jobs.isConnected, false);
       testMatch.same(declare.mock.calls, testMatch.someOf([['reports.build-report']]));
       assert.equal(workers.list().length, 0);
       await jobs.add('mails.send-mail', { data: 1 });
+      assert.equal(jobs.isConnected, true);
       await vi.advanceTimersByTimeAsync(10);
       testMatch.same(got, []);
       await host.close();

@@ -25,8 +25,13 @@ import { queues } from './pool.ts';
 
 const log = logger.named('leyyo.queue.WorkerPool');
 
-/** A worker method of an optional connection that is down, started once the connection is back. */
+/**
+ * A compiled worker method: prepared for `mount`, held back until `start`, or waiting for its
+ * optional connection that is down.
+ */
 interface WaitingWorker {
+  /** The worker class. */
+  readonly cls: string;
   readonly target: string;
   readonly connection: string;
   /** `<connection>/<queue>`. */
@@ -144,11 +149,34 @@ export interface WorkerDeliverOptions {
 /** The workers of the process: started once, after the connections are open. */
 export interface WorkerPool {
   /**
-   * Compiles the worker methods and starts each with its queue. `QueueHost` calls it at bootstrap.
-   * @throws {DeveloperError} `leyyo.queue.duplicate-queue`, `leyyo.queue.not-found`, the checks of
-   * `process` and of `compileHandler`.
+   * Compiles the worker methods, before any connection opens: each class of a pulling worker
+   * becomes an inbound user of its connection (`use(cls, 'inbound')` of `@leyyo/core`), so the
+   * connection opens at start, and `mount` starts it. A pushed worker (`mode: 'push'`) takes
+   * nothing from its connection and opens nothing. The pulling workers of a connection whose
+   * workers are off (`listeners: false`, `QUEUE_<DRIVER>_LISTENERS=off`, `QUEUE_LISTENERS=off`)
+   * are held back instead, logged once at `info`, until `start`. `QueueHost` calls it at bootstrap.
+   * @throws {DeveloperError} `leyyo.queue.duplicate-queue`, `leyyo.queue.not-found`,
+   * `leyyo.queue.invalid-options`, `leyyo.core.connections.inbound-on-outbound` for a worker of an
+   * outbound driver, and the checks of `compileHandler`.
+   */
+  prepare(options?: WorkerMountOptions): void;
+  /**
+   * Starts each prepared worker method with its queue (`prepare` runs first, with these options,
+   * when nothing was prepared). A worker of an optional connection that is down waits for it
+   * (`mountWaiting`). `QueueHost` calls it at bootstrap.
+   * @throws {DeveloperError} the checks of `prepare` and of `process`.
    */
   mount(options?: WorkerMountOptions): Promise<void>;
+  /**
+   * Starts the workers held back at start (`prepare`), of one connection or of all; their
+   * connection opens when it is not open yet. A worker of an optional connection that is down
+   * waits for it. Called by the application (a command, a hub message) when the pod should run
+   * jobs.
+   * @throws {BaseError} what `process` throws for a required connection.
+   */
+  start(connection?: string): Promise<void>;
+  /** The worker classes held back at start, of one connection or of all, not started yet. */
+  held(connection?: string): readonly string[];
   /**
    * Starts the workers of an optional connection that was down when they were mounted;
    * `QueueHost` calls it once the connection is back. A worker whose connection is still down
@@ -192,7 +220,10 @@ export interface WorkerPool {
   stop(): Promise<void>;
   /** The running workers, one per `@OnJob` method. */
   list(): Processor[];
-  /** Only for tests: forgets the workers and the waiting ones without stopping them, and the mode. */
+  /**
+   * Only for tests: forgets the workers, the prepared, held and waiting ones without stopping
+   * them, and the mode.
+   */
   $testReset(): void;
 }
 
@@ -204,8 +235,12 @@ class WorkerPoolImpl implements WorkerPool {
   /** Set by `stop` (a shutdown), cleared by the next `mount`. */
   private _isStopped = false;
   // `<connection>/<queue>` → `<class>.<method>`, so a queue has one worker method per process.
-  private readonly _owners = new Map<string, string>();
+  private _owners = new Map<string, string>();
   private readonly _waiting: WaitingWorker[] = [];
+  /** The worker methods `prepare` compiled for `mount`. */
+  private _prepared: WaitingWorker[] | undefined;
+  /** The worker methods held back at start, until `start`. */
+  private readonly _held: WaitingWorker[] = [];
 
   get mode(): DeliveryMode {
     return this._mode;
@@ -215,7 +250,7 @@ class WorkerPoolImpl implements WorkerPool {
     this._mode = this._checkMode(mode);
   }
 
-  async mount(options: WorkerMountOptions = {}): Promise<void> {
+  prepare(options: WorkerMountOptions = {}): void {
     const {
       container = globalContainer,
       workers = container.classesBy(workerDef),
@@ -224,15 +259,85 @@ class WorkerPoolImpl implements WorkerPool {
     } = options;
     const compile = { ...given, container };
     this._checkMode(mode);
+    // Kept only once every class passed, so a failed prepare leaves nothing behind.
+    const owners = new Map(this._owners);
+    const prepared: WaitingWorker[] = [];
+    const held: WaitingWorker[] = [];
+    for (const cls of workers) {
+      const { queue, entries } = this._compile(cls, compile, mode, owners);
+      const connection = connections.find('queue', queue);
+      // The class runs the jobs of the connection (`usedBy` of /infra/ready). A pushed worker
+      // takes nothing from it, so it opens nothing at start and is never held back; nor does a
+      // class without a worker method.
+      if (mode === 'push' || entries.length === 0) {
+        connection?.use(cls.name);
+        prepared.push(...entries);
+      } else if (queues.get(queue).$leyyo.isListening()) {
+        connection?.use(cls.name, 'inbound');
+        prepared.push(...entries);
+      } else {
+        connection?.assertInbound(cls.name);
+        connection?.use(cls.name);
+        held.push(...entries);
+      }
+    }
+    this._owners = owners;
+    this._held.push(...held);
+    const byConnection = new Map<string, Set<string>>();
+    for (const entry of held) {
+      byConnection.set(
+        entry.connection,
+        (byConnection.get(entry.connection) ?? new Set()).add(entry.cls),
+      );
+    }
+    for (const [connection, names] of byConnection) {
+      log.info('workers held back until workers.start(...)', {
+        connection,
+        workers: [...names],
+      });
+    }
+    this._prepared = prepared;
+  }
+
+  async mount(options: WorkerMountOptions = {}): Promise<void> {
+    if (this._prepared === undefined) {
+      this.prepare(options);
+    }
+    const prepared = this._prepared ?? [];
+    this._prepared = undefined;
     this._isStopped = false;
     try {
-      for (const cls of workers) {
-        await this._start(cls, compile, mode);
+      for (const entry of prepared) {
+        await this._mountOne(entry);
       }
     } catch (e) {
       await this.stop();
       throw e;
     }
+  }
+
+  async start(connection?: string): Promise<void> {
+    const started = new Set<string>();
+    for (const entry of this._held.filter(
+      (h) => connection === undefined || h.connection === connection,
+    )) {
+      this._held.splice(this._held.indexOf(entry), 1);
+      if (!started.has(`${entry.connection}/${entry.cls}`)) {
+        started.add(`${entry.connection}/${entry.cls}`);
+        connections.find('queue', entry.connection)?.use(entry.cls, 'inbound');
+      }
+      await this._mountOne(entry);
+    }
+  }
+
+  held(connection?: string): readonly string[] {
+    return [
+      ...new Set(
+        this._held
+          .filter((h) => connection === undefined || h.connection === connection)
+          .map((h) => h.cls),
+      ),
+    ];
   }
 
   async mountWaiting(connection: string): Promise<void> {
@@ -282,6 +387,8 @@ class WorkerPoolImpl implements WorkerPool {
   async stop(): Promise<void> {
     this._isStopped = true;
     this._waiting.length = 0;
+    this._held.length = 0;
+    this._prepared = undefined;
     const running = this._processors.splice(0);
     this._byQueue.clear();
     this._owners.clear();
@@ -299,6 +406,8 @@ class WorkerPoolImpl implements WorkerPool {
     this._isStopped = false;
     this._owners.clear();
     this._waiting.length = 0;
+    this._held.length = 0;
+    this._prepared = undefined;
   }
 
   /** Whether the error is of an optional connection that is down; its workers wait for it then. */
@@ -326,21 +435,27 @@ class WorkerPoolImpl implements WorkerPool {
     return mode;
   }
 
-  private async _start(cls: AnyClass, compile: CompileOptions, mode: DeliveryMode): Promise<void> {
+  /**
+   * Compiles the `@OnJob` methods of a worker class into their entries, checking that each queue
+   * has one worker method per connection (`owners`, filled here); with the name of its connection.
+   */
+  private _compile(
+    cls: AnyClass,
+    compile: CompileOptions,
+    mode: DeliveryMode,
+    owners: Map<string, string>,
+  ): { queue: string; entries: WaitingWorker[] } {
     const [host] = registry.decoratorsOf(cls, { def: workerDef });
     const options = (host?.options as WorkerOptions | undefined) ?? {};
     const queue = queues.get(options.connection);
-    // The class runs the jobs of the connection (`usedBy` of /infra/ready).
-    const connection = connections.find('queue', queue.name);
-    connection?.use(cls.name);
-    const methods: { plan: HandlerPlan; spec: OnJobSpec; target: string }[] = [];
+    const entries: WaitingWorker[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
       const member = entry.member ?? '';
       const spec = entry.options as OnJobSpec;
       const name = messagingPolicyTool.nameOf(spec.queue);
       const key = `${queue.name}/${name}`;
       const target = `${cls.name}.${member}`;
-      const other = this._owners.get(key);
+      const other = owners.get(key);
       if (other !== undefined) {
         throw new DeveloperError(
           'leyyo.queue.duplicate-queue',
@@ -353,44 +468,45 @@ class WorkerPoolImpl implements WorkerPool {
           },
         );
       }
-      this._owners.set(key, target);
-      methods.push({
-        plan: compileHandler(cls, member, { ...compile, joinScope: true }),
-        spec,
-        target,
-      });
-    }
-    for (const { plan, spec, target } of methods) {
-      const entry: WaitingWorker = {
+      owners.set(key, target);
+      const plan = compileHandler(cls, member, { ...compile, joinScope: true });
+      entries.push({
+        cls: cls.name,
         target,
         connection: queue.name,
-        key: `${queue.name}/${messagingPolicyTool.nameOf(spec.queue)}`,
+        key,
         options: {
           queue: spec.queue,
           handler: (job) => this._handle(plan, job),
           mode,
           ...(spec.concurrency === undefined ? {} : { concurrency: spec.concurrency }),
         },
-      };
-      // An optional connection that is down: the worker starts once it is back. A pushed worker
-      // takes nothing from the connection, so it starts at once.
-      if (
-        mode === 'pull' &&
-        connection !== undefined &&
-        !connection.isRequired &&
-        !connection.isUp
-      ) {
-        this._waiting.push(entry);
-        continue;
+      });
+    }
+    return { queue: queue.name, entries };
+  }
+
+  /** Starts one worker method, or keeps it waiting while its optional connection is down. */
+  private async _mountOne(entry: WaitingWorker): Promise<void> {
+    const connection = connections.find('queue', entry.connection);
+    // An optional connection that is down: the worker starts once it is back. A pushed worker
+    // takes nothing from the connection, so it starts at once.
+    if (
+      entry.options.mode !== 'push' &&
+      connection !== undefined &&
+      !connection.isRequired &&
+      !connection.isUp
+    ) {
+      this._waiting.push(entry);
+      return;
+    }
+    try {
+      this._add(entry.key, await queues.get(entry.connection).process(entry.options));
+    } catch (e) {
+      if (!this._isDown(entry.connection, e)) {
+        throw e;
       }
-      try {
-        this._add(entry.key, await queue.process(entry.options));
-      } catch (e) {
-        if (!this._isDown(queue.name, e)) {
-          throw e;
-        }
-        this._waiting.push(entry);
-      }
+      this._waiting.push(entry);
     }
   }
 

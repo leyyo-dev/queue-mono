@@ -22,6 +22,7 @@ import {
   QueueUnavailableError,
 } from '@leyyo/queue';
 import { QUEUE_AWS_CONFIG, QueueAws, QueueAwsConfig } from '@leyyo/queue-aws';
+import { sqs } from '@leyyo/queue-aws/sdk';
 
 afterEach(() => {
   config.$testReset();
@@ -154,9 +155,12 @@ describe('failures of SQS', () => {
     });
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const jobs = Array.from({ length: 12 }, () => ({
       value: '{}',
       headers: {},
@@ -191,9 +195,12 @@ describe('failures of SQS', () => {
     });
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       work: (options: object) => Promise<{ stop: () => Promise<void> }>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const processor = await inner.work({
       queue: 'emails.send-later',
       concurrency: 1,
@@ -219,9 +226,12 @@ describe('failures of SQS', () => {
     });
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const job = {
       value: '{}',
       headers: {},
@@ -258,9 +268,12 @@ describe('failures of SQS', () => {
     });
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const job = {
       value: '{}',
       headers: {},
@@ -299,8 +312,14 @@ describe('queues and timed-out jobs', () => {
       }
       return { QueueUrl: 'https://sqs/q' };
     });
-    const inner = queue as unknown as { _client: unknown; _url(name: string): Promise<string> };
+    const inner = queue as unknown as {
+      _client: unknown;
+      _sdk: unknown;
+      _url(name: string): Promise<string>;
+    };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     await inner._url('emails_send-welcome--failed');
     await inner._url('emails_send-welcome');
     inner._client = undefined;
@@ -323,6 +342,7 @@ describe('queues and timed-out jobs', () => {
     });
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       _run(
         client: unknown,
         url: string,
@@ -332,6 +352,8 @@ describe('queues and timed-out jobs', () => {
       ): Promise<void>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     let end: () => void = () => undefined;
     const overrun = new Promise<void>((resolve) => {
       end = resolve;
@@ -392,8 +414,14 @@ describe('queues and timed-out jobs', () => {
       }
       return { QueueUrl: 'https://sqs/failed' };
     });
-    const inner = queue as unknown as { _client: unknown; _url(name: string): Promise<string> };
+    const inner = queue as unknown as {
+      _client: unknown;
+      _sdk: unknown;
+      _url(name: string): Promise<string>;
+    };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     assert.equal(await inner._url('emails_send-welcome--failed'), 'https://sqs/failed');
     inner._client = undefined;
     testMatch.same(sent.slice(1), [
@@ -445,9 +473,12 @@ describe('calls of a worker outside the base', () => {
     };
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       work: (options: object) => Promise<{ stop: () => Promise<void> }>;
     };
     inner._client = fake;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown): void => void unhandled.push(e);
     process.on('unhandledRejection', onUnhandled);
@@ -480,6 +511,7 @@ describe('calls of a worker outside the base', () => {
     const cut: unknown[] = [];
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       _run(
         client: unknown,
         url: string,
@@ -510,6 +542,8 @@ describe('calls of a worker outside the base', () => {
       },
     };
     inner._client = client;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     try {
       const started = Date.now();
       await inner._run(
@@ -552,6 +586,7 @@ describe('calls of a worker outside the base', () => {
     };
     const inner = queue as unknown as {
       _client: unknown;
+      _sdk: unknown;
       _run(
         client: unknown,
         url: string,
@@ -561,6 +596,8 @@ describe('calls of a worker outside the base', () => {
       ): Promise<void>;
     };
     inner._client = client;
+    // The SDK the driver loads when it opens.
+    inner._sdk = sqs;
     const lines = logger.$testCapture();
     const reasons: unknown[] = [];
     try {

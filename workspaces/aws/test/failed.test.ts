@@ -2,7 +2,8 @@ import { afterAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues } from '@leyyo/queue';
-import { QueueAws, sqs } from '@leyyo/queue-aws';
+import { QueueAws } from '@leyyo/queue-aws';
+import { sqs } from '@leyyo/queue-aws/sdk';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set; skipped otherwise.
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];

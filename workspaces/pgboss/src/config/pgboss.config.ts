@@ -74,4 +74,14 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   @Field('leyyo.core.Integer | undefined') jobGraceMs: number | undefined;
   /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */
   @Field('leyyo.core.Integer | undefined') heartbeatSeconds: number | undefined;
+  /**
+   * `QUEUE_PGBOSS_EAGER`: the connection opens at start also without workers; off when missing (it
+   * opens on its first add). `QUEUE_EAGER` wins over it.
+   */
+  @Field('boolean | undefined') eager: boolean | undefined;
+  /**
+   * `QUEUE_PGBOSS_LISTENERS`: `off` holds its workers back at start until `workers.start(...)`; on
+   * when missing. `QUEUE_LISTENERS` wins over it.
+   */
+  @Field('boolean | undefined') listeners: boolean | undefined;
 }

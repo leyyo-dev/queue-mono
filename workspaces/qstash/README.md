@@ -58,8 +58,13 @@ QueueQstash.create().configure(QUEUE_QSTASH_CONFIG).attach(); // QUEUE_QSTASH_*
 | `QUEUE_QSTASH_BASE_URL`            | the address of the API; `https://qstash.upstash.io` when missing |
 
 The tuning variables are those of every queue driver (`_RETRIES`, `_RETRY_DELAY_MS`, `_IS_BACKOFF`,
-`_JOB_TIMEOUT_MS`, `_JOB_GRACE_MS`, `_CALL_TIMEOUT_MS`, `_MAX_QUEUES`, `_IS_BAGGAGE_TRUSTED`). The
-connection fields are sealed.
+`_JOB_TIMEOUT_MS`, `_JOB_GRACE_MS`, `_CALL_TIMEOUT_MS`, `_MAX_QUEUES`, `_IS_BAGGAGE_TRUSTED`,
+`_EAGER`, `_LISTENERS`). The connection fields are sealed.
+
+The connection opens at bootstrap when a worker uses it or it is eager (`QUEUE_QSTASH_EAGER`, or
+`QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add. Its open checks the
+token with QStash, so a wrong token shows there. `QUEUE_QSTASH_LISTENERS=off` (or
+`QUEUE_LISTENERS=off`) holds its workers back until `workers.start(...)` (see `@leyyo/queue`).
 
 ## How it runs
 

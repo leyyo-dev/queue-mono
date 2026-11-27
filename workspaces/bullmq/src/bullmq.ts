@@ -21,14 +21,14 @@ import {
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
-import {
+import type * as Bullmq from 'bullmq';
+import type {
+  FlowJob,
   FlowProducer,
+  JobNode,
+  JobsOptions,
   Queue as BullQueue,
-  UnrecoverableError,
   Worker as BullWorker,
-  type FlowJob,
-  type JobNode,
-  type JobsOptions,
 } from 'bullmq';
 import { QueueBullmqConfig, type QueueBullmqOptions } from './config/bullmq.config.ts';
 
@@ -111,6 +111,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   );
   private readonly _running = new Set<Running>();
   private _flows: FlowProducer | undefined;
+  /** The module of BullMQ, loaded on the first open (`_bullmq`). */
+  private _module: typeof Bullmq | undefined;
 
   /** BullMQ throttles keys from the first add (deduplication with a `ttl`). */
   override readonly hasKeyWindows: boolean = true;
@@ -166,6 +168,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       return;
     }
     const { url, prefix, commandTimeoutMs } = this.resolved();
+    // Loaded on the first open: an application whose connection never opens never loads BullMQ.
+    this._module ??= await import('bullmq');
     // QUEUE_BULLMQ_COMMAND_TIMEOUT_MS limits the commands of the queue's own connection; a worker's
     // blocking connection has none (`work`).
     const setup = CacheIoredis.create(this.name).configure({ url, prefix, commandTimeoutMs });
@@ -251,7 +255,10 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       }),
     });
     const roots = jobs.filter((j) => !waited.has(j.ref));
-    this._flows ??= new FlowProducer({ ...this._prefix(), connection: connection.native });
+    this._flows ??= new this._bullmq.FlowProducer({
+      ...this._prefix(),
+      connection: connection.native,
+    });
     const added = await this._flows.addBulk(roots.map((r) => nodeOf(r)));
     const ids: Record<string, string> = {};
     const collect = (job: WireFlowJob, node: JobNode): void => {
@@ -429,7 +436,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     // job whose lock was not renewed in time.
     const leases = new Map<string, AbortController>();
     const renewedAt = new Map<string, number>();
-    const worker = new BullWorker<{ h: Record<string, string>; v: string }>(
+    const worker = new this._bullmq.Worker<{ h: Record<string, string>; v: string }>(
       this._bullName(options.queue),
       async (job) => {
         const id = job.id ?? '';
@@ -465,7 +472,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         // (`failedReasonOf`), never the handler's message, which may hold the job's data (the stack
         // is never kept, _opts).
         if (outcome.isFinal) {
-          throw new UnrecoverableError(this.failedReasonOf(outcome.error));
+          throw new this._bullmq.UnrecoverableError(this.failedReasonOf(outcome.error));
         }
         throw new BaseError(this.failedReasonOf(outcome.error));
       },
@@ -612,7 +619,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _queue(name: string): BullQueue {
     let found = this._queues.get(name);
     if (found === undefined) {
-      found = new BullQueue(this._bullName(name), {
+      found = new this._bullmq.Queue(this._bullName(name), {
         ...this._prefix(),
         connection: this._ready().native,
       });
@@ -705,5 +712,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
 
   private _ready(): CacheIoredis {
     return this.assertOpen(this._connection, 'BullMQ');
+  }
+
+  /**
+   * The module of BullMQ, loaded by `open`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before the first open.
+   */
+  private get _bullmq(): typeof Bullmq {
+    return this.assertOpen(this._module, 'BullMQ');
   }
 }

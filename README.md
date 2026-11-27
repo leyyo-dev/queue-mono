@@ -28,7 +28,8 @@
 # @leyyo/queue-mono
 
 Job queues of the Leyyo platform for Node.js: the queue base and its drivers. A queue connection
-is named, opens at bootstrap and closes at shutdown. Every job is taken by one worker of all the
+is named; it opens at bootstrap when a worker takes jobs from it or it is eager, otherwise on its
+first add, and closes at shutdown. Every job is taken by one worker of all the
 instances of a service; a failed job is tried again with a wait, and after its last try it stays
 `failed` in the queue. Jobs may be delayed and prioritized; adding writes the correlation id and
 the data version as headers, and every job runs in a context of its own. Events go through a
@@ -45,6 +46,12 @@ Each workspace versions on its own.
 
 pg-boss is the default driver. BullMQ needs a Redis that keeps its data (AOF), never the cache
 Redis, which loses everything when it restarts.
+
+A driver loads its library only when its connection opens, so importing it loads none. The library
+is re-exported from the driver's `/sdk` entry only, never from its main entry: a project that
+imported `bullmq` from `@leyyo/queue-bullmq`, `pgboss` from `@leyyo/queue-pgboss` or `sqs` from
+`@leyyo/queue-aws` imports it from `@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk` or
+`@leyyo/queue-aws/sdk` (breaking).
 
 ## Commands
 

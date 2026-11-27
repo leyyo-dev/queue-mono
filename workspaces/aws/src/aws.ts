@@ -20,20 +20,8 @@ import {
 } from '@leyyo/queue';
 import { awsCredentials } from '@leyyo/cloud-aws';
 import { retryTool } from '@leyyo/util-retry';
-import {
-  ChangeMessageVisibilityCommand,
-  CreateQueueCommand,
-  DeleteMessageCommand,
-  GetQueueUrlCommand,
-  ListQueuesCommand,
-  ReceiveMessageCommand,
-  SendMessageBatchCommand,
-  SendMessageCommand,
-  SetQueueAttributesCommand,
-  SQSClient,
-  type Message,
-  type SQSClientConfig,
-} from '@aws-sdk/client-sqs';
+import type * as Sqs from '@aws-sdk/client-sqs';
+import type { Message, SQSClient, SQSClientConfig } from '@aws-sdk/client-sqs';
 import { QueueAwsConfig, type QueueAwsOptions } from './config/aws.config.ts';
 
 /** The library's own options of `.native(...)`: credentials, retries, handlers of the client. */
@@ -142,6 +130,8 @@ const TIMEOUT_NAMES = new Set(['RequestTimeout', 'RequestTimeoutException', 'Tim
 export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   private readonly _library: QueueAwsNative;
   private _client: SQSClient | undefined;
+  /** The SQS module of the AWS SDK, loaded on the first open (`_sqs`). */
+  private _sdk: typeof Sqs | undefined;
   /** The URLs of the SQS queues, so a queue is looked up once (`maxQueues` of them). */
   private readonly _urls: QueueCache<string> = this.queueCache('queue URLs');
 
@@ -212,14 +202,16 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         });
       }
     }
-    const client = new SQSClient({
+    // Loaded on the first open: an application whose connection never opens never loads the SDK.
+    this._sdk ??= await import('@aws-sdk/client-sqs');
+    const client = new this._sdk.SQSClient({
       ...this._library,
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
       ...(credentials === undefined ? {} : { credentials }),
     });
     try {
-      await client.send(new ListQueuesCommand({ MaxResults: 1 }));
+      await client.send(new this._sqs.ListQueuesCommand({ MaxResults: 1 }));
     } catch (e) {
       client.destroy();
       throw e;
@@ -235,7 +227,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   protected async sendPing(): Promise<void> {
-    await this._ready().send(new ListQueuesCommand({ MaxResults: 1 }));
+    await this._ready().send(new this._sqs.ListQueuesCommand({ MaxResults: 1 }));
   }
 
   protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
@@ -251,7 +243,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       let result;
       try {
         result = await client.send(
-          new SendMessageBatchCommand({
+          new this._sqs.SendMessageBatchCommand({
             QueueUrl: url,
             Entries: part.map((j, index) => ({
               Id: String(index),
@@ -360,7 +352,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         let messages: Message[];
         try {
           const result = await client.send(
-            new ReceiveMessageCommand({
+            new this._sqs.ReceiveMessageCommand({
               QueueUrl: url,
               MaxNumberOfMessages: Math.min(BATCH, free),
               WaitTimeSeconds: WAIT_SECONDS,
@@ -469,7 +461,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       kept.isKeeping = true;
       client
         .send(
-          new ChangeMessageVisibilityCommand({
+          new this._sqs.ChangeMessageVisibilityCommand({
             QueueUrl: url,
             ReceiptHandle: receipt,
             VisibilityTimeout: VISIBILITY_SECONDS,
@@ -514,9 +506,12 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     try {
       // A settle is never cut by a stop, only by callTimeoutMs (`_limitOf`).
       if (outcome.isOk) {
-        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
-          abortSignal: this._limitOf(0),
-        });
+        await client.send(
+          new this._sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }),
+          {
+            abortSignal: this._limitOf(0),
+          },
+        );
       } else if (!outcome.isFinal && envelope !== undefined && attempt <= envelope.r) {
         // The job's own wait before its next try, doubled with its backoff, at most what SQS hides.
         const delayMs = retryTool.delayOf(
@@ -530,7 +525,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           attempt,
         );
         await client.send(
-          new ChangeMessageVisibilityCommand({
+          new this._sqs.ChangeMessageVisibilityCommand({
             QueueUrl: url,
             ReceiptHandle: receipt,
             VisibilityTimeout: Math.ceil(delayMs / 1000),
@@ -544,15 +539,18 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           a: attempt,
         };
         await client.send(
-          new SendMessageCommand({
+          new this._sqs.SendMessageCommand({
             QueueUrl: await this._url(wireName + FAILED),
             MessageBody: JSON.stringify(failed),
           }),
           { abortSignal: this._limitOf(0) },
         );
-        await client.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
-          abortSignal: this._limitOf(0),
-        });
+        await client.send(
+          new this._sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }),
+          {
+            abortSignal: this._limitOf(0),
+          },
+        );
       }
     } catch (e) {
       // The message comes back when it is no longer hidden, and runs again.
@@ -648,7 +646,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       const isFailed = wireName.endsWith(FAILED);
       try {
         const result = await client.send(
-          new CreateQueueCommand({
+          new this._sqs.CreateQueueCommand({
             QueueName: wireName,
             ...(wireName.endsWith(FIFO) ? { Attributes: { FifoQueue: 'true' } } : {}),
             ...(isFailed ? { Attributes: retention } : {}),
@@ -659,9 +657,11 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         if (!isFailed || (e as { name?: unknown } | null)?.name !== 'QueueNameExists') {
           throw e;
         }
-        const found = await client.send(new GetQueueUrlCommand({ QueueName: wireName }));
+        const found = await client.send(new this._sqs.GetQueueUrlCommand({ QueueName: wireName }));
         url = found.QueueUrl ?? '';
-        await client.send(new SetQueueAttributesCommand({ QueueUrl: url, Attributes: retention }));
+        await client.send(
+          new this._sqs.SetQueueAttributesCommand({ QueueUrl: url, Attributes: retention }),
+        );
       }
       this._urls.set(wireName, url);
     }
@@ -670,5 +670,13 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
 
   private _ready(): SQSClient {
     return this.assertOpen(this._client, 'SQS');
+  }
+
+  /**
+   * The SQS module of the AWS SDK, loaded by `open`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before the first open.
+   */
+  private get _sqs(): typeof Sqs {
+    return this.assertOpen(this._sdk, 'SQS');
   }
 }

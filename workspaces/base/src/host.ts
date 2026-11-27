@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  type ConnectionSpec,
   containerOf,
   healthChecks,
   Injectable,
@@ -18,7 +19,8 @@ import { workers } from './worker.ts';
 // The pool with the methods the package uses itself.
 
 /**
- * Puts the queue connections into the lifecycle: they open at bootstrap and close at shutdown.
+ * Puts the queue connections into the lifecycle: a connection with a worker (or an eager one) opens
+ * at bootstrap, any other on its first add; all close at shutdown.
  * Every connection gets a non-critical health check, `queue-<name>`, through `healthChecks` of
  * `@leyyo/core`: the server answers its ping and every worker of the pod is alive (a dead one
  * makes the check `DOWN`, so the service `DEGRADED`), with the workers and the jobs waiting in
@@ -28,30 +30,33 @@ import { workers } from './worker.ts';
 @Injectable()
 export class QueueHost {
   /**
-   * Opens every attached connection, registers their health checks, declares the dispatchers,
-   * then starts the workers. A required connection that fails stops the start; an optional one
-   * (`.optional()`) is tried again in the background, and its workers start once it is back. In
-   * a task of `leyyo run` the workers are not started (`tasks.isTask`): the connections open and
-   * the dispatchers are declared, so the task may add jobs, but nothing takes them.
-   * @throws {DeveloperError} the checks of `workers.mount`.
+   * Reads the config of every attached connection (a wrong config stops the start, opened or
+   * not), prepares the workers, opens the connections a worker uses and the eager ones
+   * (`.configure({ eager: true })`, `QUEUE_<DRIVER>_EAGER`, `QUEUE_EAGER`), registers their health
+   * checks, declares the dispatchers, then starts the workers. Any other connection opens on its
+   * first add (its driver loads its library then), and its health check is `UP` until then. A
+   * required connection that fails stops the start; an optional one (`.optional()`) is tried
+   * again in the background, and its workers start once it is back. In a task of `leyyo run` the
+   * workers are not started (`tasks.isTask`): the dispatchers are declared and the task may add
+   * jobs, but nothing takes them.
+   * @throws {DeveloperError} the checks of `workers.prepare` and `workers.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
     queues.$leyyo.verify();
-    await Promise.all(
-      queues.list().map((q) =>
-        connections.open({
-          area: 'queue',
-          name: q.name,
-          open: () => q.connect(),
-          probe: () => this._probe(q),
-          unavailable: () => new QueueUnavailableError({ queue: q.name, op: 'down' }),
-        }),
-      ),
-    );
-    this._registerChecks();
+    const list = queues.list();
+    // Read and checked at start, also for a connection that opens later.
+    list.forEach((q) => q.$leyyo.options());
+    const specs = list.map((q) => this._specOf(q));
+    specs.forEach((s) => connections.register(s));
     // The handlers of the application this host runs in, not every class of the process.
     const container = containerOf(this);
+    // The workers first: they decide which connections open at start.
+    if (!tasks.isTask) {
+      workers.prepare({ container });
+    }
+    await Promise.all(specs.map((s) => connections.start(s)));
+    this._registerChecks();
     dispatchers.declare(container);
     if (!tasks.isTask) {
       await workers.mount({ container });
@@ -71,6 +76,19 @@ export class QueueHost {
     );
   }
 
+  /** How `connections` opens a queue connection, and when (its direction, whether it is eager). */
+  private _specOf(queue: QueueBase): ConnectionSpec {
+    return {
+      area: 'queue',
+      name: queue.name,
+      open: () => queue.connect(),
+      probe: () => this._probe(queue),
+      unavailable: () => new QueueUnavailableError({ queue: queue.name, op: 'down' }),
+      direction: queue.direction,
+      isEager: queue.$leyyo.isEager(),
+    };
+  }
+
   /** A non-critical health check per connection, once per process. */
   private _registerChecks(): void {
     for (const connection of queues.list()) {
@@ -80,6 +98,8 @@ export class QueueHost {
           name,
           critical: false,
           ...this._connectionOf(connection.name),
+          // A connection left for its first add is UP, with the workers held back on it.
+          idleDetails: () => this._heldOf(connection.name),
           check: async (signal) => {
             await connection.ping();
             return this._workersOf(connection, signal);
@@ -90,21 +110,29 @@ export class QueueHost {
   }
 
   /**
-   * The workers of a connection for its check: `DOWN` when one is down, with every worker in the
-   * details; nothing (`UP`) when the pod has none.
+   * The workers of a connection for its check: `DOWN` when one is down, with every worker and the
+   * workers held back (waiting for `workers.start`, never down) in the details; nothing (`UP`)
+   * when the pod has neither.
    */
   private async _workersOf(
     connection: QueueBase,
     signal: AbortSignal,
-  ): Promise<{ status: 'UP' | 'DOWN'; details: { workers: unknown } } | undefined> {
+  ): Promise<{ status: 'UP' | 'DOWN'; details: Record<string, unknown> } | undefined> {
     const found = await connection.workers(signal);
-    if (found.length === 0) {
+    const held = this._heldOf(connection.name);
+    if (found.length === 0 && held === undefined) {
       return undefined;
     }
     return {
       status: found.some((w) => w.status === 'down') ? 'DOWN' : 'UP',
-      details: { workers: found },
+      details: { ...(found.length === 0 ? {} : { workers: found }), ...held },
     };
+  }
+
+  /** The workers held back on a connection, for its check; `undefined` without any. */
+  private _heldOf(connection: string): { held: readonly string[] } | undefined {
+    const held = workers.held(connection);
+    return held.length === 0 ? undefined : { held };
   }
 
   /**

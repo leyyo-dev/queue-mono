@@ -486,6 +486,90 @@ it again
 sets those), and a pulling worker refuses `deliver` (`leyyo.queue.not-push`): a job pushed to it
 as well could run twice
 
+## A queue connection opens when it is first used
+
+**Situation.** An API service adds a report job now and then; the jobs run elsewhere. Opening the
+queue's connection at every start costs a Redis or PostgreSQL connection per pod, and a queue server
+that is down at that moment holds the start of a service that may not add a job for hours.
+
+**In NestJS.** `BullModule.registerQueue` (`@nestjs/bullmq`) makes the BullMQ queue when the module
+starts, and its ioredis connection connects then; opening it later is code by hand.
+
+**What Leyyo offers.** A connection opens at bootstrap only when a pulling worker takes jobs from
+it or it is eager; any other opens on its first add, concurrent first adds sharing one open. The
+config is still read and checked at bootstrap.
+
+```ts
+QueuePgboss.configure(QUEUE_PGBOSS_CONFIG); // no worker in this service: opens on its first add
+QueuePgboss.create('reports')
+  .configure({ ...options, eager: true })
+  .attach(); // at bootstrap
+```
+
+**What it brings.**
+
+- No connection to the queue server from a pod that never adds a job.
+- A wrong key still stops the start; only what the server alone can refuse (a password) shows on
+  the first add.
+- Until it opens, the health check is `UP` with `{ connection: 'idle' }`.
+- `QUEUE_EAGER=true` opens every connection at bootstrap without a code change, for a service that
+  wants its queue checked at start; `QUEUE_EAGER=false` turns the `eager` of the setups off.
+- A task of `leyyo run` starts no worker, so it opens a connection only when it adds a job.
+
+**Why it is shaped this way.** Whether a connection is needed at start follows from what is
+mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
+connection when it adds. A pushed worker takes nothing from its connection, so it opens nothing. A
+worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
+(`leyyo.core.connections.inbound-on-outbound`).
+
+**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77
+
+## Web pods and worker pods from one image
+
+**Situation.** One image runs as web pods that serve HTTP and add jobs, and as worker pods that run
+them. The web pods must not run jobs: their CPU and memory are sized for HTTP, and a long report
+would slow the answers.
+
+**In NestJS.** The application leaves the `@Processor` classes out of the web pods' module, or
+reads a variable of its own to skip them; there is no per-connection switch.
+
+**What Leyyo offers.** `listeners: false` on a connection, or `QUEUE_LISTENERS=off` for every
+connection of the pod, holds the workers back: they are compiled at bootstrap, logged once, listed
+by `workers.held()` and in the health check, and start on `workers.start()`.
+
+```ts
+// worker pods leave QUEUE_LISTENERS unset; web pods set QUEUE_LISTENERS=off
+await workers.start('reports'); // later, from a command or a hub message
+```
+
+**What it brings.**
+
+- The same code and image for both roles; the deployment sets one variable.
+- A held worker does not open its connection; a web pod opens it on its first add only.
+- The health check shows `held: ['ReportWorker']`, so an operator sees what waits, and it never
+  makes the check `DOWN`.
+
+**queue-u226** queue-t222
+
+## The queue library loads only when a connection opens
+
+**Situation.** A service imports `@leyyo/queue-aws` for jobs that run in some deployments only.
+Loading the AWS SDK, BullMQ or pg-boss in every process costs memory and start time for nothing.
+
+**In NestJS.** `@nestjs/bullmq` imports BullMQ with the module, whether or not a queue is used.
+
+**What Leyyo offers.** The drivers load their library when the connection opens, not when the
+package is imported. The libraries are re-exported only from the `/sdk` entries
+(`import { bullmq } from '@leyyo/queue-bullmq/sdk'`, `import { pgboss } from '@leyyo/queue-pgboss/sdk'`,
+`import { sqs } from '@leyyo/queue-aws/sdk'`), so importing a driver loads none.
+
+**What it brings.**
+
+- A process whose connection never opens never loads the library.
+- Code that needs the library's types or classes imports them from `/sdk` and loads it knowingly.
+
+**queue-u227** queue-t223, queue-t224
+
 ## At parity with NestJS
 
 - Retries with a fixed or doubling wait, delays, priorities and unique keys: `@nestjs/bullmq` has

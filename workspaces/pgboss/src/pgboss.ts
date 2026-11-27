@@ -21,15 +21,15 @@ import {
 } from '@leyyo/queue';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres, type SqlPostgresOptions } from '@leyyo/sql-postgres';
-import {
+import type {
+  ConstructorOptions,
+  DatabaseOptions,
+  Db,
+  JobWithMetadata,
   PgBoss,
-  type ConstructorOptions,
-  type DatabaseOptions,
-  type Db,
-  type JobWithMetadata,
-  type QueuePolicy,
-  type SendOptions,
-  type WorkOptions,
+  QueuePolicy,
+  SendOptions,
+  WorkOptions,
 } from 'pg-boss';
 import {
   QueuePgbossConfig,
@@ -249,6 +249,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       return;
     }
     const { schema } = this.resolved();
+    // Loaded on the first open: an application whose connection never opens never loads pg-boss.
+    const { PgBoss: Boss } = await import('pg-boss');
     const own = SqlPostgres.create(this.name).configure(this._serverOf()).$leyyo.build();
     const attached = sqls.list().filter((d): d is SqlPostgres => d instanceof SqlPostgres);
     const shared = this.shareOf(own, attached);
@@ -271,7 +273,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         return { rows: results.flatMap((r) => r.rows ?? []) };
       },
     };
-    const boss = new PgBoss({ ...this._library, ...(schema === undefined ? {} : { schema }), db });
+    const boss = new Boss({ ...this._library, ...(schema === undefined ? {} : { schema }), db });
     boss.on('error', (e) => {
       log.warn('pg-boss failed', e, { queue: this.name });
     });

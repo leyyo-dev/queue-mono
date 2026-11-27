@@ -53,7 +53,7 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
 - `QUEUE_BULLMQ_*` (`QueueBullmqConfig`) is the config of `@leyyo/cache-ioredis` under its own
   prefix, with `QUEUE_BULLMQ_KEY_PREFIX` and the retries. A key that is not set falls back to
   `CACHE_IOREDIS_*`, except the URL (a secret).
-- At bootstrap the queue shares an attached `CacheIoredis` with the same `url` and `prefix` (and
+- When the connection opens, the queue shares an attached `CacheIoredis` with the same `url` and `prefix` (and
   no `.native(...)`); otherwise it opens a connection of its own with the code of
   `@leyyo/cache-ioredis`, with the ioredis options of `.native(...)`, and closes it with the queue.
 - Adding and reading jobs use that connection; every worker gets a copy of it that waits for jobs
@@ -96,7 +96,15 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
   keeps its slot of `concurrency`, until the handler ends; then it fails and is tried again. So a
   BullMQ job never runs twice at once, but a handler that never ends holds its job until the
   worker stops.
-- `bullmq` is re-exported for what Leyyo does not offer: `import { bullmq } from '@leyyo/queue-bullmq'`.
+- The connection opens at bootstrap when a worker takes jobs from it or it is eager (`eager: true`,
+  `QUEUE_BULLMQ_EAGER`, or `QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add.
+  BullMQ is loaded then, not when the package is imported. `listeners: false`
+  (`QUEUE_BULLMQ_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back until
+  `workers.start(...)` (see `@leyyo/queue`).
+- `bullmq` is re-exported from the `/sdk` entry only, for what Leyyo does not offer:
+  `import { bullmq } from '@leyyo/queue-bullmq/sdk'`. The main entry (`@leyyo/queue-bullmq`) no
+  longer exports it; a project that imported it from there imports it from
+  `@leyyo/queue-bullmq/sdk` (breaking). Importing `/sdk` loads BullMQ.
 
 ## Redis Cluster
 
@@ -140,6 +148,8 @@ spread over the shards. Errors, logs, metrics, hooks and jobs keep the plain nam
 | `QUEUE_BULLMQ_FAILED_KEEP_COUNT`      | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_LOCK_DURATION_MS`       | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_MAX_STALLED_COUNT`      | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_EAGER`                  | boolean \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_LISTENERS`              | boolean \| undefined | (optional)                              |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
