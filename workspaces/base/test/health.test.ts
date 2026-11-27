@@ -179,7 +179,7 @@ describe('tasks of leyyo run', () => {
       }
     }
     assert.equal(MailWorker.name, 'MailWorker');
-    const jobs = QueueMemory.create('jobs').configure({}).attach();
+    const jobs = QueueMemory.create('jobs').configure({ eager: false }).attach();
     const declare = vi.spyOn(jobs, 'declare');
     tasks.$testRequest('queue.replay');
     try {

@@ -136,10 +136,10 @@ QueuePgboss.create('mails')
   .attach(); // workers wait
 ```
 
-| Option      | Driver key                 | Area key (wins)   | Default                                    |
-| ----------- | -------------------------- | ----------------- | ------------------------------------------ |
-| `eager`     | `QUEUE_{DRIVER}_EAGER`     | `QUEUE_EAGER`     | off: opens at bootstrap only with a worker |
-| `listeners` | `QUEUE_{DRIVER}_LISTENERS` | `QUEUE_LISTENERS` | on: workers start at bootstrap             |
+| Option      | Driver key                 | Area key (wins)   | Default                                                          |
+| ----------- | -------------------------- | ----------------- | ---------------------------------------------------------------- |
+| `eager`     | `QUEUE_{DRIVER}_EAGER`     | `QUEUE_EAGER`     | off: opens at bootstrap only with a worker; on for `QueueMemory` |
+| `listeners` | `QUEUE_{DRIVER}_LISTENERS` | `QUEUE_LISTENERS` | on: workers start at bootstrap                                   |
 
 The area keys are `QueueConfig` (FQN `QUEUE_CONFIG`), read for every connection of the process;
 set, they win over the driver's key and `.configure(...)`. `QUEUE_EAGER=true` opens every
@@ -161,8 +161,15 @@ connection at bootstrap; `QUEUE_LISTENERS=off` holds the workers of every connec
   `direction`): `mixed` for the drivers (they add jobs and run them). A pulling worker on a
   connection whose driver is `outbound` (only adds jobs) stops the start with
   `leyyo.core.connections.inbound-on-outbound`, also when it is held back.
-- `native` throws `leyyo.queue.not-open` while the connection is not open: await `connect()`
-  before reading it, read it after an add, or make the connection eager.
+- `QueueMemory` opens at bootstrap by default: it loads no library and opens nothing real, so a
+  test finds it open right after the start, its `native` (the kept jobs) at hand.
+  `.configure({ eager: false })` leaves it for its first use, and `QUEUE_EAGER=false` still wins
+  over both.
+- `native` of a driver's connection throws `leyyo.queue.not-open` while it is not open: await
+  `connect()` before reading it, read it after an add, or make the connection eager.
+- A driver says whether its connections open at bootstrap when nothing else decides in
+  `static defaultEager` (`false` on `QueueBase`, `true` on `QueueMemory`); a connection's own
+  `eager` and `QUEUE_EAGER` win over it.
 - A required connection whose first open on a call fails gives that call the error; the next call
   tries again. An optional one is marked down and tried again in the background (see "Optional
   connections").
@@ -462,7 +469,7 @@ next resume tries again; the other workers still resume. The new state goes up a
 
 ## Tests
 
-`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`; `drain()` waits for the running jobs and their retries.
+`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`; `drain()` waits for the running jobs and their retries. It opens at bootstrap unless `eager: false`.
 It is a test helper and stays there: only tests import `/testing`. While developing, the
 application runs on a driver against a local server (PostgreSQL for pg-boss, Redis with AOF for
 BullMQ, ElasticMQ for SQS), as it will in production; `main.ts` never imports a testing entry

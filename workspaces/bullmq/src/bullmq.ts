@@ -1,6 +1,8 @@
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
-import { CacheIoredis, Redis, type RedisOptions } from '@leyyo/cache-ioredis';
+import { CacheIoredis } from '@leyyo/cache-ioredis';
+import type * as IoredisSdk from '@leyyo/cache-ioredis/sdk';
+import type { Redis, RedisOptions } from '@leyyo/cache-ioredis/sdk';
 import {
   MAX_PRIORITY,
   QueueAuthenticationError,
@@ -113,6 +115,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   private _flows: FlowProducer | undefined;
   /** The module of BullMQ, loaded on the first open (`_bullmq`). */
   private _module: typeof Bullmq | undefined;
+  /** The module of ioredis, loaded on the first open (`_ioredis`): the worker connections need its `Redis`. */
+  private _sdk: typeof IoredisSdk | undefined;
 
   /** BullMQ throttles keys from the first add (deduplication with a `ttl`). */
   override readonly hasKeyWindows: boolean = true;
@@ -170,6 +174,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     const { url, prefix, commandTimeoutMs } = this.resolved();
     // Loaded on the first open: an application whose connection never opens never loads BullMQ.
     this._module ??= await import('bullmq');
+    this._sdk ??= await import('@leyyo/cache-ioredis/sdk');
     // QUEUE_BULLMQ_COMMAND_TIMEOUT_MS limits the commands of the queue's own connection; a worker's
     // blocking connection has none (`work`).
     const setup = CacheIoredis.create(this.name).configure({ url, prefix, commandTimeoutMs });
@@ -394,7 +399,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     delete options.commandTimeout;
     delete options.socketTimeout;
     // `replyMapping` only when set: ioredis types its `options` looser than its constructor.
-    return new Redis({
+    return new this._ioredis.Redis({
       ...options,
       ...(replyMapping === undefined ? {} : { replyMapping }),
       maxRetriesPerRequest: null,
@@ -429,7 +434,9 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     // them, every blocking read failed after `commandTimeoutMs` and a job added while the worker
     // waited was never taken.
     const client: RedisClient =
-      native instanceof Redis ? this._blocking(native) : this._blockingCluster(native);
+      native instanceof this._ioredis.Redis
+        ? this._blocking(native)
+        : this._blockingCluster(native);
     // The leases of the running jobs: BullMQ tells when it could not renew the lock of one (another
     // worker took it, or it is gone), and the base stops that job's handler (fencing). A renewal
     // that hangs (Redis unreachable for this worker only) tells nothing: `_watchLocks` fences a
@@ -720,5 +727,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
    */
   private get _bullmq(): typeof Bullmq {
     return this.assertOpen(this._module, 'BullMQ');
+  }
+
+  /**
+   * The module of ioredis (`@leyyo/cache-ioredis/sdk`), loaded by `open`.
+   * @throws {DeveloperError} `leyyo.queue.not-open` before the first open.
+   */
+  private get _ioredis(): typeof IoredisSdk {
+    return this.assertOpen(this._sdk, 'BullMQ');
   }
 }

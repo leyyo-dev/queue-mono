@@ -68,7 +68,9 @@ standard TC39 decorators, `@leyyo/core` imported first.
   connection at bootstrap, opens those a pulling worker uses and the eager ones there (`dsr.3.8`:
   `eager` and `listeners` of the options, `QUEUE_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
   `QUEUE_EAGER` / `QUEUE_LISTENERS` of `QueueConfig`, which win), and leaves any other for its
-  first add. The contract suite runs with `.configure({ eager: true })`.
+  first add. A driver's `static defaultEager` is `false` unless it opens nothing real:
+  `QueueMemory` sets `true`, so it opens at bootstrap when nothing else decides, and the contract
+  suite runs on it so.
 - The fields of a config that name, reach or authenticate the server, or say where it keeps the
   jobs or whom it trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, and the root's
   connection fields) are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job

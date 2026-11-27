@@ -515,6 +515,9 @@ QueuePgboss.create('reports')
 - `QUEUE_EAGER=true` opens every connection at bootstrap without a code change, for a service that
   wants its queue checked at start; `QUEUE_EAGER=false` turns the `eager` of the setups off.
 - A task of `leyyo run` starts no worker, so it opens a connection only when it adds a job.
+- The memory queue of the tests (`QueueMemory`) opens at bootstrap, as it loads nothing: a test
+  finds it open right after the start. `eager: false` or `QUEUE_EAGER=false` leaves it for its
+  first use, to test the lazy path.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
@@ -522,7 +525,7 @@ connection when it adds. A pushed worker takes nothing from its connection, so i
 worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
 (`leyyo.core.connections.inbound-on-outbound`).
 
-**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230
+**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231
 
 ## Web pods and worker pods from one image
 

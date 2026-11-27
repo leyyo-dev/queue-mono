@@ -11,9 +11,7 @@ dataSourceContractSuite(11, {
   area: 'queue',
   tech: 'memory',
   pool: queues,
-  // The contract opens every connection at bootstrap: eager, as before connections opened on their
-  // first use (dsr.3.8); the lazy open is covered by queue-t219 and the tests after it.
-  setup: (name) => FlakyQueue.flaky(name).configure({ eager: true }),
+  setup: (name) => FlakyQueue.flaky(name).configure({}),
   bare: (name) => QueueMemory.create(name),
   host: () => new QueueHost(),
   // A job added and processed, so both the counters and the durations are measured.

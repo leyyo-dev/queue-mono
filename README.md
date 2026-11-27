@@ -28,8 +28,8 @@
 # @leyyo/queue-mono
 
 Job queues of the Leyyo platform for Node.js: the queue base and its drivers. A queue connection
-is named; it opens at bootstrap when a worker takes jobs from it or it is eager, otherwise on its
-first add, and closes at shutdown. Every job is taken by one worker of all the
+is named; it opens at bootstrap when a worker takes jobs from it or it is eager (the memory queue of the
+tests is by default), otherwise on its first add, and closes at shutdown. Every job is taken by one worker of all the
 instances of a service; a failed job is tried again with a wait, and after its last try it stays
 `failed` in the queue. Jobs may be delayed and prioritized; adding writes the correlation id and
 the data version as headers, and every job runs in a context of its own. Events go through a

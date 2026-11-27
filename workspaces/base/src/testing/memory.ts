@@ -42,6 +42,9 @@ interface MemoryWorker {
  * assertions. It has no config: `.configure(...)` takes only options.
  */
 export class QueueMemory extends QueueBase<MemoryJobs> {
+  /** Opens at start unless `eager: false` (or the area's `_EAGER` key) says otherwise. */
+  static override defaultEager = true;
+
   private readonly _jobs: MemoryJobs = new Map();
   private readonly _waiting = new Map<string, MemoryJob[]>();
   private readonly _workers = new Map<string, Set<MemoryWorker>>();

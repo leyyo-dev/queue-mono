@@ -2,7 +2,7 @@ import { describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue/testing/suite';
-import { Redis } from '@leyyo/cache-ioredis';
+import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Runs against a real server when QUEUE_BULLMQ_URL is set (`redis://:password@host:6379/0`);

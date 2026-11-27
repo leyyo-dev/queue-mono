@@ -2,7 +2,8 @@ import { afterAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
-import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
+import { CacheIoredis } from '@leyyo/cache-ioredis';
+import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { queues } from '@leyyo/queue';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 

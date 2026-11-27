@@ -130,7 +130,7 @@ describe('queue connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     QueueMemory.create('jobs').configure({}).attach();
-    const lazy = GatedMemory.createGated('lazy').configure({}).attach();
+    const lazy = GatedMemory.createGated('lazy').configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
     try {
@@ -173,7 +173,7 @@ describe('queue connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const jobs = QueueMemory.create('jobs').configure({}).attach();
     const eager = QueueMemory.create('eager').configure({ eager: true }).attach();
-    const lazy = QueueMemory.create('lazy').configure({}).attach();
+    const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
     testMatch.same([jobs.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
@@ -215,7 +215,7 @@ describe('queue connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const lines = logger.$testCapture();
-    const jobs = QueueMemory.create('jobs').configure({ listeners: false }).attach();
+    const jobs = QueueMemory.create('jobs').configure({ listeners: false, eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
     try {
@@ -250,7 +250,9 @@ describe('queue connections opened on their first use', () => {
     // QUEUE_LISTENERS=off holds the workers of every connection back, over the connection setting.
     config.load({ sources: [testTool.source({ QUEUE_LISTENERS: 'off' })] });
     const area = testTool.infra();
-    const listening = QueueMemory.create('jobs').configure({ listeners: true }).attach();
+    const listening = QueueMemory.create('jobs')
+      .configure({ listeners: true, eager: false })
+      .attach();
     const offHost = new QueueHost();
     await offHost.connect();
     try {
@@ -276,7 +278,7 @@ describe('queue connections opened on their first use', () => {
   test('[queue-t228] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     QueueMemory.create('jobs').configure({}).attach();
-    const main = FlakyQueue.flaky('main').configure({}).attach();
+    const main = FlakyQueue.flaky('main').configure({ eager: false }).attach();
     const open = vi.spyOn(main, 'connect');
     const host = new QueueHost();
     await host.connect();
@@ -303,7 +305,7 @@ describe('queue connections opened on their first use', () => {
     vi.useFakeTimers();
     try {
       QueueMemory.create('jobs').configure({}).attach();
-      const audit = FlakyQueue.flaky('audit').configure({}).optional().attach();
+      const audit = FlakyQueue.flaky('audit').configure({ eager: false }).optional().attach();
       const opens = vi.spyOn(audit, 'connect');
       const optionalHost = new QueueHost();
       await optionalHost.connect();
@@ -329,5 +331,31 @@ describe('queue connections opened on their first use', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test('[queue-t231] a memory connection opens at start, so its native reads at once; eager: false or QUEUE_EAGER=false leave it for its first use', async () => {
+    config.load({ sources: [testTool.source()] });
+    const memory = QueueMemory.create('memory').configure({}).attach();
+    const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
+    // The worker of this file is bound to the connection `jobs`.
+    QueueMemory.create('jobs').configure({}).attach();
+    assert.equal(memory.$leyyo.isEager(), true);
+    assert.equal(lazy.$leyyo.isEager(), false);
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      assert.equal(memory.isConnected, true);
+      assert.equal(connections.find('queue', 'memory')?.isIdle, false);
+      assert.equal(memory.native.size, 0);
+      assert.equal(lazy.isConnected, false);
+    } finally {
+      await host.close();
+    }
+    await reset();
+
+    // The area's key still wins over the default of the memory driver.
+    config.load({ sources: [testTool.source({ QUEUE_EAGER: 'false' })] });
+    const held = QueueMemory.create('held').configure({}).attach();
+    assert.equal(held.$leyyo.isEager(), false);
   });
 });

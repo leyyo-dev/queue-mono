@@ -1,7 +1,8 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue/testing/suite';
-import { CacheIoredis, Redis } from '@leyyo/cache-ioredis';
+import { CacheIoredis } from '@leyyo/cache-ioredis';
+import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Runs against a Redis Cluster when QUEUE_BULLMQ_CLUSTER_URL is set (`redis://127.0.0.1:17000`);

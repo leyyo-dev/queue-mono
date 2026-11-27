@@ -109,10 +109,10 @@ export interface QueueOptions {
    */
   readonly isBaggageTrusted?: boolean | undefined;
   /**
-   * Whether the connection opens at start also without workers. Off by default: a connection with
-   * a worker opens at start, one without opens on its first add (or other call), so its library is
-   * loaded and its connection made only then, and a wrong secret shows there. Its config is still
-   * read and checked at start. `QUEUE_EAGER` wins over it.
+   * Whether the connection opens at start also without workers. Off by default (on for the memory
+   * driver): a connection with a worker opens at start, one without opens on its first add (or
+   * other call), so its library is loaded and its connection made only then, and a wrong secret
+   * shows there. Its config is still read and checked at start. `QUEUE_EAGER` wins over it.
    */
   readonly eager?: boolean | undefined;
   /**
@@ -673,6 +673,14 @@ export abstract class QueueBase<
    */
   static direction: ConnectionDirection = 'mixed';
 
+  /**
+   * Whether a connection of the driver opens at start when neither its own `eager` (option or
+   * key) nor the area's `_EAGER` key says: off, so it opens on its first use. A memory driver
+   * says `true`: it loads no library and opens nothing real, so its `native` reads right after
+   * the start; `eager: false` still makes it open on its first use.
+   */
+  static defaultEager = false;
+
   /** The name of the connection, unique among the queue connections of the process. */
   readonly name: string;
   /** The driver, e.g. `bullmq`. */
@@ -771,7 +779,10 @@ export abstract class QueueBase<
   get $leyyo(): QueueBaseLeyyo<O> {
     this._queueLeyyo ??= {
       options: () => this.resolved(),
-      isEager: () => this._queueAreaSettings()?.eager ?? this.resolved().eager === true,
+      isEager: () =>
+        this._queueAreaSettings()?.eager ??
+        (this.resolved().eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) ===
+          true,
       isListening: () =>
         this._queueAreaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._queueLibrary,
