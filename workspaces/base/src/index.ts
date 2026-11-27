@@ -68,6 +68,7 @@ export {
   type OnJobSpec,
   type WorkerDeliverOptions,
   type WorkerMountOptions,
+  type LazyWorkerOptions,
   type WorkerOptions,
   type WorkerPool,
 } from './worker.ts';

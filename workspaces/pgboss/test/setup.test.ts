@@ -138,7 +138,7 @@ describe('setup without a server', () => {
 });
 
 describe('sharing (dsr.5.5)', () => {
-  test('[queue-t161] an attached PostgreSQL connection with the same parameters is shared', async () => {
+  test('[queue-t161] an attached PostgreSQL connection with the same parameters is shared, also one that opens at start', async () => {
     const root = SqlPostgres.create('jobs').configure(NOWHERE).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const boss = QueuePgboss.create()
@@ -148,6 +148,17 @@ describe('sharing (dsr.5.5)', () => {
     // then fails on the root, which the stub left closed.
     await assert.rejects(boss.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
     assert.equal(opened.mock.calls.length, 1);
+
+    // `eager` says when the root opens, not to what: no connection parameter.
+    queues.$testReset();
+    sqls.$testReset();
+    const eager = SqlPostgres.create('jobs')
+      .configure({ ...NOWHERE, eager: true })
+      .attach();
+    const eagerOpened = vi.spyOn(eager, 'connect').mockResolvedValue();
+    const second = QueuePgboss.create().configure(NOWHERE).attach();
+    await assert.rejects(second.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
+    assert.equal(eagerOpened.mock.calls.length, 1);
   });
 
   test('[queue-t162] several matching connections stop the start', async () => {

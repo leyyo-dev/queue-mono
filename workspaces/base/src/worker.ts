@@ -6,14 +6,20 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  lazyFqnOf,
+  lazyHost,
   logger,
   messagingPolicyTool,
+  nameOf,
   registry,
+  setupError,
   stereotypes,
   token,
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  type LazyEntryLike,
+  type LazyHost,
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
@@ -30,13 +36,26 @@ const log = logger.named('leyyo.queue.WorkerPool');
  * optional connection that is down.
  */
 interface WaitingWorker {
-  /** The worker class. */
+  /** The class name of a decorated worker, the FQN of a lazy one. */
   readonly cls: string;
   readonly target: string;
   readonly connection: string;
   /** `<connection>/<queue>`. */
   readonly key: string;
   readonly options: ProcessOptions;
+}
+
+/** The `@OnJob` methods of a worker class, compiled: the plan of each queue it runs. */
+interface CompiledWorker {
+  readonly plans: ReadonlyMap<string, HandlerPlan>;
+}
+
+/** A worker declared with `workers.lazy`, its class loaded on its first job. */
+interface LazyWorker {
+  readonly options: LazyWorkerOptions;
+  readonly host: LazyHost<CompiledWorker>;
+  /** The compile options of `prepare`, which the load of the class uses. */
+  compile: CompileOptions;
 }
 
 /** Options of `@Worker`; they hold for every queue of the class. */
@@ -50,6 +69,20 @@ export interface OnJobSpec {
   /** The queue, by name or by its policy. */
   readonly queue: MessagingTarget;
   /** How many jobs of the queue this process runs at once; 1 by default. */
+  readonly concurrency?: number;
+}
+
+/**
+ * Options of `workers.lazy`: those of `@Worker` and `@OnJob` and the queues its `@OnJob` methods
+ * run, read at start without importing the class (its one declaration).
+ */
+export interface LazyWorkerOptions extends WorkerOptions {
+  /**
+   * The queues, by name or by their policy, whose workers start at start; each is run by the
+   * `@OnJob` method of the class that names it, and the class names no other.
+   */
+  readonly queues: readonly MessagingTarget[];
+  /** How many jobs of each of its queues this process runs at once; 1 by default. */
   readonly concurrency?: number;
 }
 
@@ -157,9 +190,32 @@ export interface WorkerPool {
    * are held back instead, logged once at `info`, until `start`. `QueueHost` calls it at bootstrap.
    * @throws {DeveloperError} `leyyo.queue.duplicate-queue`, `leyyo.queue.not-found`,
    * `leyyo.queue.invalid-options`, `leyyo.core.connections.inbound-on-outbound` for a worker of an
-   * outbound driver, and the checks of `compileHandler`.
+   * outbound driver, and the checks of `compileHandler`; for a lazy worker
+   * `leyyo.queue.lazy-without-unit` when no unit lists its FQN, and
+   * `leyyo.queue.lazy-declared-twice` for its class imported before the start with options on
+   * `@Worker` or `@OnJob`.
    */
   prepare(options?: WorkerMountOptions): void;
+  /**
+   * Declares a lazy worker: a worker known by the FQN of its class (or its `lazyEntry` handle),
+   * whose queues start at start like any worker's (an inbound user of its connection when it
+   * pulls), while its file is imported only when its first job comes, pulled or pushed
+   * (`workers.deliver`). The FQN is an entry of a unit (`defineUnit` of `@leyyo/core`), loaded
+   * through the catalog into the application's container; the class has `@Fqn(fqn)`, `@Worker()`
+   * without options and an `@OnJob` method without options for each declared queue. A load that
+   * fails fails that try of the job, which is tried again until its retries are used up and then
+   * stays `failed`, like any failure, and the next job loads again; the worker never stops for it.
+   * A class mounted with `@Worker` alone stays eager. Called before the application starts (where
+   * the units are defined).
+   * ```ts
+   * workers.lazy('velo.reports.ReportWorker', { queues: ['reports.build-report'], concurrency: 2 });
+   * ```
+   * @throws {DeveloperError} `leyyo.queue.invalid-worker` for a malformed FQN, `leyyo.queue.no-queues`,
+   * `leyyo.queue.invalid-options` for a concurrency that is no positive integer,
+   * `leyyo.queue.duplicate-worker` for an FQN declared already, `leyyo.queue.lazy-after-start`
+   * once the workers were prepared.
+   */
+  lazy(entry: LazyEntryLike, options: LazyWorkerOptions): void;
   /**
    * Starts each prepared worker method with its queue (`prepare` runs first, with these options,
    * when nothing was prepared). A worker of an optional connection that is down waits for it
@@ -241,6 +297,10 @@ class WorkerPoolImpl implements WorkerPool {
   private _prepared: WaitingWorker[] | undefined;
   /** The worker methods held back at start, until `start`. */
   private readonly _held: WaitingWorker[] = [];
+  /** The lazy workers declared (`lazy`), by FQN; prepared with the others. */
+  private readonly _lazy = new Map<string, LazyWorker>();
+  /** Whether `prepare` ran; a lazy worker declared later would never start. */
+  private _isPrepared = false;
 
   get mode(): DeliveryMode {
     return this._mode;
@@ -248,6 +308,51 @@ class WorkerPoolImpl implements WorkerPool {
 
   useMode(mode: DeliveryMode): void {
     this._mode = this._checkMode(mode);
+  }
+
+  lazy(entry: LazyEntryLike, options: LazyWorkerOptions): void {
+    const host = this._lazyHost(entry);
+    const fqn = host.fqn;
+    if (options.queues.length === 0) {
+      throw new DeveloperError('leyyo.queue.no-queues', 'workers.lazy takes at least one queue', {
+        worker: fqn,
+        hint: 'A lazy worker starts at start with the queues it declares, before its class is loaded; without one it would never run.',
+        fix: `workers.lazy('${fqn}', { queues: ['reports.build-report'] }).`,
+      });
+    }
+    const { concurrency } = options;
+    if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
+      throw new DeveloperError('leyyo.queue.invalid-options', 'concurrency is a positive integer', {
+        option: 'concurrency',
+        value: concurrency,
+        worker: fqn,
+        hint: 'concurrency is how many jobs of each queue one process runs at the same time; at least 1.',
+        fix: `Give a positive integer: workers.lazy('${fqn}', { queues: [...], concurrency: 5 }), or leave it out for 1.`,
+      });
+    }
+    if (this._isPrepared) {
+      throw new DeveloperError(
+        'leyyo.queue.lazy-after-start',
+        `The lazy worker ${fqn} is declared after the workers were prepared`,
+        {
+          worker: fqn,
+          hint: 'Workers start once, when the queue connections open at bootstrap; a worker declared later would never start.',
+          fix: `Call workers.lazy('${fqn}', { ... }) where the units are defined, before the application starts.`,
+        },
+      );
+    }
+    if (this._lazy.has(fqn)) {
+      throw new DeveloperError(
+        'leyyo.queue.duplicate-worker',
+        `The lazy worker ${fqn} is declared twice`,
+        {
+          worker: fqn,
+          hint: 'A lazy worker is known by its FQN and starts once, so it is declared once.',
+          fix: `Declare ${fqn} once with workers.lazy('${fqn}', { ... }), with all its queues.`,
+        },
+      );
+    }
+    this._lazy.set(fqn, { options, host, compile: {} });
   }
 
   prepare(options: WorkerMountOptions = {}): void {
@@ -263,21 +368,38 @@ class WorkerPoolImpl implements WorkerPool {
     const owners = new Map(this._owners);
     const prepared: WaitingWorker[] = [];
     const held: WaitingWorker[] = [];
+    // Set first: a lazy worker declared after a prepare, even a failed one, would never start.
+    this._isPrepared = true;
+    const compiled: { name: string; queue: string; entries: WaitingWorker[] }[] = [];
     for (const cls of workers) {
-      const { queue, entries } = this._compile(cls, compile, mode, owners);
+      const fqn = nameOf(cls);
+      if (this._lazy.has(fqn)) {
+        // A lazy worker's class imported before the start (by other code): its declaration is
+        // still the lazy one, and the class may declare nothing.
+        this._checkLazyClass(cls, fqn);
+        continue;
+      }
+      compiled.push({ name: cls.name, ...this._compile(cls, compile, mode, owners) });
+    }
+    for (const [fqn, declared] of this._lazy) {
+      declared.host.check();
+      declared.compile = compile;
+      compiled.push({ name: fqn, ...this._prepareLazy(fqn, declared, mode, owners) });
+    }
+    for (const { name, queue, entries } of compiled) {
       const connection = connections.find('queue', queue);
       // The class runs the jobs of the connection (`usedBy` of /infra/ready). A pushed worker
       // takes nothing from it, so it opens nothing at start and is never held back; nor does a
       // class without a worker method.
       if (mode === 'push' || entries.length === 0) {
-        connection?.use(cls.name);
+        connection?.use(name);
         prepared.push(...entries);
       } else if (queues.get(queue).$leyyo.isListening()) {
-        connection?.use(cls.name, 'inbound');
+        connection?.use(name, 'inbound');
         prepared.push(...entries);
       } else {
-        connection?.assertInbound(cls.name);
-        connection?.use(cls.name);
+        connection?.assertInbound(name);
+        connection?.use(name);
         held.push(...entries);
       }
     }
@@ -408,6 +530,8 @@ class WorkerPoolImpl implements WorkerPool {
     this._waiting.length = 0;
     this._held.length = 0;
     this._prepared = undefined;
+    this._lazy.clear();
+    this._isPrepared = false;
   }
 
   /** Whether the error is of an optional connection that is down; its workers wait for it then. */
@@ -455,20 +579,7 @@ class WorkerPoolImpl implements WorkerPool {
       const name = messagingPolicyTool.nameOf(spec.queue);
       const key = `${queue.name}/${name}`;
       const target = `${cls.name}.${member}`;
-      const other = owners.get(key);
-      if (other !== undefined) {
-        throw new DeveloperError(
-          'leyyo.queue.duplicate-queue',
-          `${name} is run by both ${other} and ${target}`,
-          {
-            queue: name,
-            targets: [other, target],
-            hint: 'A queue has one worker method per connection in a process, so every job reaches one handler.',
-            fix: `Keep one @OnJob('${name}') method, or move the other to another queue or to another connection (@Worker({ connection: 'other' })).`,
-          },
-        );
-      }
-      owners.set(key, target);
+      this._own(owners, key, name, target);
       const plan = compileHandler(cls, member, { ...compile, joinScope: true });
       entries.push({
         cls: cls.name,
@@ -484,6 +595,188 @@ class WorkerPoolImpl implements WorkerPool {
       });
     }
     return { queue: queue.name, entries };
+  }
+
+  /**
+   * The worker methods of a lazy worker from its declaration, importing nothing: each handler
+   * loads the class on the first job (once; a failed load fails that try and the next one loads
+   * again). Each queue gets one worker method per connection (`owners`, filled here).
+   */
+  private _prepareLazy(
+    fqn: string,
+    declared: LazyWorker,
+    mode: DeliveryMode,
+    owners: Map<string, string>,
+  ): { queue: string; entries: WaitingWorker[] } {
+    const { options, host } = declared;
+    const container = declared.compile.container;
+    const queue = queues.get(options.connection);
+    const entries: WaitingWorker[] = [];
+    for (const target of options.queues) {
+      const name = messagingPolicyTool.nameOf(target);
+      const key = `${queue.name}/${name}`;
+      this._own(owners, key, name, fqn);
+      entries.push({
+        cls: fqn,
+        target: fqn,
+        connection: queue.name,
+        key,
+        options: {
+          queue: target,
+          handler: async (job) => {
+            const loaded = await host.load(container === undefined ? {} : { container });
+            const plan = loaded.plans.get(name);
+            if (plan !== undefined) {
+              await this._handle(plan, job);
+            }
+          },
+          mode,
+          ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+        },
+      });
+    }
+    return { queue: queue.name, entries };
+  }
+
+  /**
+   * The declaration of a lazy worker through `lazyHost` of `@leyyo/core`, with the queue's errors.
+   * @throws {DeveloperError} `leyyo.queue.invalid-worker` for a malformed FQN.
+   */
+  private _lazyHost(entry: LazyEntryLike): LazyHost<CompiledWorker> {
+    return lazyHost<CompiledWorker>(entry, {
+      errors: {
+        invalid: (worker) =>
+          new DeveloperError(
+            'leyyo.queue.invalid-worker',
+            `Invalid FQN of a lazy worker: ${worker}`,
+            {
+              worker,
+              hint: 'A lazy worker is known by the FQN of its class, the entry of a unit that imports its file; the FQN is a dotted name.',
+              fix: "workers.lazy('velo.reports.ReportWorker', { queues: ['reports.build-report'] }), with @Fqn('velo.reports.ReportWorker') on the class.",
+            },
+          ),
+        unlisted: (worker) =>
+          setupError(
+            'leyyo.queue.lazy-without-unit',
+            `The lazy worker ${worker} is the entry of no unit`,
+            {
+              worker,
+              hint: 'A lazy worker is imported through the catalog of @leyyo/core, which finds its file by the entry of a unit; no defined unit lists the FQN.',
+              fix: `defineUnit('velo.reports.ReportsUnit', { entries: { '${worker}': () => import('./report.worker.ts') } });\nand check both FQNs for a typo.`,
+            },
+          ),
+        loadFailed: (e, worker) =>
+          DeveloperError.from(e, `The lazy worker ${worker} could not be loaded`, {
+            $code: 'leyyo.queue.lazy-load-failed',
+            worker,
+            hint: 'A lazy worker is imported through the entry of its unit when its first job comes; the import failed (a missing module, an error at its top level, a dependency of the unit). The job is tried again and stays failed once its retries are used up, like any failure.',
+            fix: `Check the entry of ${worker} in its unit: entries: { '${worker}': () => import('./report.worker.ts') }, and that the module loads on its own.`,
+          }),
+      },
+      prepare: (target, worker) => this._compileLazy(target, worker),
+      onLoaded: (_loaded, loadMs) => {
+        log.info('lazy worker loaded', { worker: lazyFqnOf(entry), loadMs });
+      },
+    });
+  }
+
+  /**
+   * Checks that the class the catalog gave for a lazy worker is a worker for its declared queues,
+   * and compiles it.
+   * @throws {DeveloperError} `leyyo.queue.lazy-not-a-worker`, `leyyo.queue.lazy-declared-twice`,
+   * `leyyo.queue.lazy-queues-mismatch`, and the checks of `compileHandler`.
+   */
+  private _compileLazy(target: object, fqn: string): CompiledWorker {
+    const declared = this._lazy.get(fqn);
+    const cls = target as AnyClass;
+    if (typeof target !== 'function' || !registry.has(cls, workerDef) || declared === undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.lazy-not-a-worker',
+        `The lazy worker ${fqn} is not a class of @Worker`,
+        {
+          worker: fqn,
+          hint: 'The FQN of a lazy worker names its worker class; the catalog gave a target with that FQN which is no worker.',
+          fix: `@Fqn('${fqn}')\n@Worker()\nexport class ReportWorker { @OnJob('reports.build-report') async build(data: BuildReportDto) { ... } }`,
+        },
+      );
+    }
+    this._checkLazyClass(cls, fqn);
+    const plans = new Map<string, HandlerPlan>();
+    const owners = new Map<string, string>();
+    for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
+      const member = entry.member ?? '';
+      const name = messagingPolicyTool.nameOf((entry.options as OnJobSpec).queue);
+      this._own(owners, name, name, `${fqn}.${member}`);
+      plans.set(name, compileHandler(cls, member, { ...declared.compile, joinScope: true }));
+    }
+    const declaredQueues = declared.options.queues.map((q) => messagingPolicyTool.nameOf(q));
+    const unhandled = declaredQueues.filter((q) => !plans.has(q));
+    const undeclared = [...plans.keys()].filter((q) => !declaredQueues.includes(q));
+    if (unhandled.length > 0 || undeclared.length > 0) {
+      throw new DeveloperError(
+        'leyyo.queue.lazy-queues-mismatch',
+        `The queues of the lazy worker ${fqn} differ from the @OnJob methods of its class`,
+        {
+          worker: fqn,
+          unhandled,
+          undeclared,
+          hint: 'A lazy worker starts at start with the queues of workers.lazy, before its class is loaded; each of them needs an @OnJob method, and a method of another queue would never get a job.',
+          fix: `Declare exactly the queues of its @OnJob methods: workers.lazy('${fqn}', { queues: [...] }).`,
+        },
+      );
+    }
+    return { plans };
+  }
+
+  /**
+   * A lazy worker's class declares nothing on `@Worker` or `@OnJob`: the declaration is
+   * `workers.lazy` (one source).
+   * @throws {DeveloperError} `leyyo.queue.lazy-declared-twice`.
+   */
+  private _checkLazyClass(cls: AnyClass, fqn: string): void {
+    const [host] = registry.decoratorsOf(cls, { def: workerDef });
+    const options = new Set(Object.keys((host?.options as WorkerOptions | undefined) ?? {}));
+    for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
+      for (const key of Object.keys(entry.options as OnJobSpec)) {
+        if (key !== 'queue') {
+          options.add(key);
+        }
+      }
+    }
+    if (options.size === 0) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.queue.lazy-declared-twice',
+      `The lazy worker ${fqn} declares ${[...options].join(', ')} on its class too`,
+      {
+        worker: fqn,
+        options: [...options],
+        hint: 'A lazy worker has one declaration, workers.lazy(entry, options), read at start without importing the class; options on @Worker or @OnJob would be a second source, unknown until it is loaded.',
+        fix: `Move the options into workers.lazy('${fqn}', { ... }) and leave @Worker() and @OnJob(queue) on the class without them.`,
+      },
+    );
+  }
+
+  /**
+   * Makes `target` the one worker method of the queue `name` under `key` (`<connection>/<queue>`).
+   * @throws {DeveloperError} `leyyo.queue.duplicate-queue` when another one runs it.
+   */
+  private _own(owners: Map<string, string>, key: string, name: string, target: string): void {
+    const other = owners.get(key);
+    if (other !== undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.duplicate-queue',
+        `${name} is run by both ${other} and ${target}`,
+        {
+          queue: name,
+          targets: [other, target],
+          hint: 'A queue has one worker method per connection in a process, so every job reaches one handler.',
+          fix: `Keep one @OnJob('${name}') method, or move the other to another queue or to another connection (@Worker({ connection: 'other' })).`,
+        },
+      );
+    }
+    owners.set(key, target);
   }
 
   /** Starts one worker method, or keeps it waiting while its optional connection is down. */

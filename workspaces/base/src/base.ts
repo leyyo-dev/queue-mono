@@ -822,18 +822,19 @@ export abstract class QueueBase<
   /**
    * The attached connection of the root driver a driver built on it shares (`dsr.5.5`): of the same
    * class as `own` (the connection the driver would open), without `.native(...)`, and with the
-   * same connection parameters, compared after the config is resolved. `undefined` when none
+   * same connection parameters, compared after the config is resolved; when a connection opens
+   * (`eager`) is no parameter, so a root that opens at start is shared too. `undefined` when none
    * matches; the driver then opens `own`.
    * @throws {DeveloperError} `leyyo.queue.ambiguous-share` when several match.
    */
   protected shareOf<R extends QueueRoot>(own: R, attached: readonly R[]): R | undefined {
-    const wanted = plain(own.$leyyo.options());
+    const wanted = this._queueParametersOf(own);
     const matches = attached.filter(
       (r) =>
         r.constructor === own.constructor &&
         r.$leyyo.library === undefined &&
         own.$leyyo.library === undefined &&
-        isDeepStrictEqual(plain(r.$leyyo.options()), wanted),
+        isDeepStrictEqual(this._queueParametersOf(r), wanted),
     );
     if (matches.length > 1) {
       throw new DeveloperError(
@@ -861,6 +862,16 @@ export abstract class QueueBase<
   /** What the driver does with its server: the `static direction` of its class. */
   get direction(): ConnectionDirection {
     return (this.constructor as { direction?: ConnectionDirection }).direction ?? 'mixed';
+  }
+
+  /**
+   * The connection parameters of a root connection, compared by `shareOf`: its options without
+   * `eager`, which says when it opens, not to what (found by timeseries-mono, 2026-11-27).
+   */
+  private _queueParametersOf(root: QueueRoot): unknown {
+    const parameters: Record<string, unknown> = { ...root.$leyyo.options() };
+    delete parameters['eager'];
+    return plain(parameters);
   }
 
   /**

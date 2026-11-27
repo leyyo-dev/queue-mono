@@ -78,7 +78,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
   timeouts, locks, polling) are not. Each driver's setup test checks which.
 - BullMQ and pg-boss build on `@leyyo/cache-ioredis` and `@leyyo/sql-postgres` (`dsr.5`): their
   configs extend the root's under their own prefix with a `fallback`, and `QueueBase.shareOf`
-  finds an attached root connection with the same parameters to share.
+  finds an attached root connection with the same parameters to share; `eager` is no parameter
+  (it says when a connection opens, not to what), so a root that opens at start is shared too.
 - Queue names are `<domain>.<command>`, kebab-case segments, imperative like the command topics of
   `nam.9.5` (`emails.send-welcome`); no version in the name (`dataVersion` travels in a header).
 - Every job runs in an `event` context (`ctx.9.3`): `messaging` holds the driver as `system`, the
@@ -130,6 +131,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
   and answers a `JobOutcome` each, which the platform settles. The platform keeps the retries, so
   queue needs no `single-try` mode as the broker does. `WireReceived` and `JobOutcome` are stable
   public contracts. broker-30 and pubsub-19 follow this shape.
+- A lazy worker (`workers.lazy(entry, { queues, connection, concurrency })`, broker-309) is
+  declared through `lazyHost` of `@leyyo/core` (`handler/lazy-host.ts`), as `listeners.lazy` of the
+  broker is: its queues start at bootstrap (pulled or pushed), the class loads on the first job,
+  and a failed load is a failed try (retries, then `failed`). A `@Worker` class stays eager.
 - Private members of `Queue` start with `_queue`, so a driver's own private names never clash.
 - `@Worker` / `@OnJob` and `@Dispatcher` / `@Enqueue` are stereotypes (`worker`, `dispatcher`),
   the queue side of the broker's `@Listener` and `@Producer`. A queue has one worker method per

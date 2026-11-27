@@ -100,7 +100,7 @@ describe('setup without a server', () => {
 });
 
 describe('sharing (dsr.5.5)', () => {
-  test('[queue-t136] an attached ioredis connection with the same parameters is shared', async () => {
+  test('[queue-t136] an attached ioredis connection with the same parameters is shared, also one that opens at start', async () => {
     const root = CacheIoredis.create('jobs').configure({ url: NOWHERE }).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const bull = QueueBullmq.create().configure({ url: NOWHERE, keyPrefix: 'x' }).attach();
@@ -109,6 +109,16 @@ describe('sharing (dsr.5.5)', () => {
     await bull.connect();
     assert.equal(opened.mock.calls.length, 1);
     await bull.close();
+
+    // `eager` says when the root opens, not to what: no connection parameter.
+    queues.$testReset();
+    cache.$testReset();
+    const eager = CacheIoredis.create('jobs').configure({ url: NOWHERE, eager: true }).attach();
+    const eagerOpened = vi.spyOn(eager, 'connect').mockResolvedValue();
+    const second = QueueBullmq.create().configure({ url: NOWHERE }).attach();
+    await second.connect();
+    assert.equal(eagerOpened.mock.calls.length, 1);
+    await second.close();
   });
 
   test('[queue-t137] several matching connections stop the start', async () => {
