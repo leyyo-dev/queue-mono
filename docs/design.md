@@ -273,3 +273,11 @@ READMEs keep the reference of each package; this file gathers the reasons.
     any other: a pulled job is tried again and then stays `failed`, a pushed one is answered as a
     failed try for the platform to deliver again, and the worker never stops. One `concurrency`
     holds for the whole class; retries stay per job.
+21. **A `@Lazy()` worker keeps its declaration on its class** (2026-11-27, common-1475): its
+    record, written by `leyyo gen` from the class (the arguments of `@OnJob` as written, which
+    `@OnJob` keeps with `lazyRecords.keepArgs` so the loaded class compares alike), is read at
+    start instead of the class, so the worker is declared once, where an eager one is, and its
+    queues start like those of a `workers.lazy` one, each with the concurrency of its own `@OnJob`.
+    A record that no longer fits its class is a warning, not a failure, and a job of a queue the
+    class dropped fails its try, so it stays `failed` for a retry instead of being done unrun; a
+    class with both a record and `workers.lazy` stops the start, since a queue has one worker.

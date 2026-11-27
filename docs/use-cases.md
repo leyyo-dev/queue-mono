@@ -613,6 +613,50 @@ workers.lazy('velo.reports.ReportWorker', { queues: ['reports.build-report'], co
 
 **queue-u239** queue-t234, queue-t235, queue-t236
 
+## A lazy worker declared on its class
+
+**Situation.** The heavy report worker of a service should load on its first job, but its team
+keeps the queues and their concurrency where they read them every day: on `@Worker` and `@OnJob`
+of the class. Declaring them a second time with `workers.lazy` in a unit file means two places to
+keep in step, and one `concurrency` for all the queues of the class.
+
+**In NestJS.** A BullMQ processor (`@Processor` of `@nestjs/bullmq`) cannot be declared without
+its class; `LazyModuleLoader` loads a module only from code that calls it.
+
+**What Leyyo offers.** `@Lazy()` on a `@Worker` class. `leyyo gen` reads the class and writes its
+record (the options of `@Worker`, and each `@OnJob` method with its queue and options) into
+`src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start the queues start from the record,
+each with the concurrency of its `@OnJob`, without importing the file; the class loads on its
+first job and is compared with its record. A stale record (the class changed after `leyyo gen`) is
+the developer warning `leyyo.core.lazy.stale.record`, and a job of a recorded queue the class no
+longer runs fails its try and stays `failed`, instead of being done unrun. With `LEYYO_LAZY=off`,
+or a class imported early, the worker is mounted eagerly from its class. A class declared by both
+a record and `workers.lazy`, or a record without a queue, stops the start.
+
+```ts
+@Fqn('velo.reports.ReportWorker')
+@Lazy()
+@Worker({ connection: 'reports' })
+export class ReportWorker {
+  @OnJob('reports.build-report', { concurrency: 2 })
+  async build(data: BuildReportDto): Promise<void> { ... }
+
+  @OnJob('reports.send-report')
+  async send(data: SendReportDto): Promise<void> { ... }
+}
+```
+
+**What it brings.**
+
+- One declaration, on the class, for an eager and a lazy worker alike, with a concurrency per
+  queue.
+- The start still imports nothing of the class; its queues are taken from the start.
+- A forgotten `leyyo gen` shows as a warning and failed jobs that can be retried, never as jobs
+  lost.
+- Tests load every lazy class at start with one variable.
+
+**queue-u244** queue-t240, queue-t241
+
 ## A job's span continues the trace that added it
 
 **Situation.** A request adds a job that sends a receipt; the job fails a minute later on another
