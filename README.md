@@ -53,6 +53,8 @@ imported `bullmq` from `@leyyo/queue-bullmq`, `pgboss` from `@leyyo/queue-pgboss
 `@leyyo/queue-aws` imports it from `@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk` or
 `@leyyo/queue-aws/sdk` (breaking).
 
+The reasons behind the design of the base and of each driver are in `docs/design.md`.
+
 ## Commands
 
 | Command                    | What it does                                                                    |

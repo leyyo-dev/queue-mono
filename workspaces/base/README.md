@@ -165,8 +165,12 @@ connection at bootstrap; `QUEUE_LISTENERS=off` holds the workers of every connec
   test finds it open right after the start, its `native` (the kept jobs) at hand.
   `.configure({ eager: false })` leaves it for its first use, and `QUEUE_EAGER=false` still wins
   over both.
-- `native` of a driver's connection throws `leyyo.queue.not-open` while it is not open: await
-  `connect()` before reading it, read it after an add, or make the connection eager.
+- `native` throws `leyyo.queue.not-open` while the connection is not open, on every driver and
+  `QueueMemory` alike: before its first open (for the memory connection only with `eager: false`
+  or `QUEUE_EAGER=false`) and again after `close()` (at shutdown). Await `connect()` before
+  reading it, read it after an add, or make the connection eager. A test that inspects the kept
+  jobs after shutdown keeps a reference taken while the connection is open
+  (`const jobs = queue.native;`).
 - A driver says whether its connections open at bootstrap when nothing else decides in
   `static defaultEager` (`false` on `QueueBase`, `true` on `QueueMemory`); a connection's own
   `eager` and `QUEUE_EAGER` win over it.
@@ -469,7 +473,7 @@ next resume tries again; the other workers still resume. The new state goes up a
 
 ## Tests
 
-`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`; `drain()` waits for the running jobs and their retries. It opens at bootstrap unless `eager: false`.
+`QueueMemory` of `@leyyo/queue/testing` (`QueueMemory.create().configure({}).attach()`) behaves as a server would and keeps every job in `native`; `drain()` waits for the running jobs and their retries. It opens at bootstrap unless `eager: false`, and `native` is readable only while it is open (see "When a connection opens").
 It is a test helper and stays there: only tests import `/testing`. While developing, the
 application runs on a driver against a local server (PostgreSQL for pg-boss, Redis with AOF for
 BullMQ, ElasticMQ for SQS), as it will in production; `main.ts` never imports a testing entry

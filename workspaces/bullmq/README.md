@@ -98,7 +98,8 @@ QueueBullmq.named('orders').configure({ url, keyPrefix: 'orders' });
   worker stops.
 - The connection opens at bootstrap when a worker takes jobs from it or it is eager (`eager: true`,
   `QUEUE_BULLMQ_EAGER`, or `QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add.
-  BullMQ is loaded then, not when the package is imported. `listeners: false`
+  BullMQ is loaded then, not when the package is imported, and so is ioredis, which the driver takes
+  from `@leyyo/cache-ioredis/sdk` (the `Redis` of the worker connections). `listeners: false`
   (`QUEUE_BULLMQ_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back until
   `workers.start(...)` (see `@leyyo/queue`).
 - `bullmq` is re-exported from the `/sdk` entry only, for what Leyyo does not offer:

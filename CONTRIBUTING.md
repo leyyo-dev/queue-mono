@@ -4,7 +4,7 @@ Leyyo monorepo of job queues (the leyyo `mon` rules). The base package `@leyyo/q
 `workspaces/base`; every driver is `@leyyo/queue-{role}` in `workspaces/{role}`. The root
 `workspaces` field lists them in build order. The developer tools (version, commit, publish,
 banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
-`workspaces.md` lists the drivers planned.
+`workspaces.md` lists the drivers planned; `docs/design.md` gathers the decisions and their reasons.
 
 ## Queue, broker or pub/sub
 
@@ -47,7 +47,8 @@ is needed).
   and re-exports it only from its `/sdk` entry (`@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk`,
   `@leyyo/queue-aws/sdk`), never from its main entry (`dsr.3.8`). A driver on a
   system another Leyyo package already connects to builds on that package instead, as a peer
-  dependency: `queue-bullmq` on `@leyyo/cache-ioredis` (its ioredis, which BullMQ takes as a peer),
+  dependency: `queue-bullmq` on `@leyyo/cache-ioredis` (its ioredis, which BullMQ takes as a peer,
+  loaded from `@leyyo/cache-ioredis/sdk` when the connection opens),
   `queue-pgboss` on `@leyyo/sql-postgres` (a database of its pool, which pg-boss runs its
   statements through).
 - There is no `queue-contracts` and no `queue-types`.

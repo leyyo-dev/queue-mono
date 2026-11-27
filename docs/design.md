@@ -1,0 +1,261 @@
+# Design
+
+Job queues of the Leyyo platform: pg-boss, BullMQ, Amazon SQS and Upstash QStash, in the same shape
+as the other leyyo data-source repos (`dsr`): a named connection set up with `.configure(...)`,
+opened at bootstrap when a worker takes jobs from it (or it is eager), else on its first add,
+closed by the lifecycle, in a pool and in DI, with a health check, metrics and mapped errors. The
+READMEs keep the reference of each package; this file gathers the reasons.
+
+## 1. Goals
+
+- Work taken by one worker of all the instances of a service: sending a mail, resizing an image,
+  building a report. A failed job is tried again with a wait until its tries are used up, then
+  stays `failed` in the queue, where it can be read. Jobs may wait (`delayMs`), go before others
+  (`priority`) and report their progress.
+- An event several services react to goes through a broker (leyyo/broker-mono); a signal every
+  instance must see and that may be lost through pub/sub (leyyo/pubsub-mono). Repeating jobs belong
+  to leyyo/scheduler-mono, long waits to leyyo/delayed-mono.
+- One API over every driver: a service with PostgreSQL gets a job queue with no new server, and a
+  switch of driver changes the setup, not the producers and the workers.
+- Every job runs in an `event` context with the correlation id of the call that added it.
+
+## 2. Packages
+
+| Folder              | Package               | Class         | Library                                            |
+| ------------------- | --------------------- | ------------- | -------------------------------------------------- |
+| `workspaces/base`   | `@leyyo/queue`        | `QueueBase`   | none                                               |
+| `workspaces/pgboss` | `@leyyo/queue-pgboss` | `QueuePgboss` | `pg-boss`, on a database of `@leyyo/sql-postgres`  |
+| `workspaces/bullmq` | `@leyyo/queue-bullmq` | `QueueBullmq` | `bullmq`, on the ioredis of `@leyyo/cache-ioredis` |
+| `workspaces/aws`    | `@leyyo/queue-aws`    | `QueueAws`    | `@aws-sdk/client-sqs`                              |
+| `workspaces/qstash` | `@leyyo/queue-qstash` | `QueueQstash` | QStash's HTTP API (no SDK), `@leyyo/server`        |
+
+- `@leyyo/core` is a peer dependency of every package; `@leyyo/queue` of every driver.
+- A driver loads its library with `await import(...)` when the connection opens, and re-exports it
+  only from its `/sdk` entry (`@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk`,
+  `@leyyo/queue-aws/sdk`), never from its main entry (`dsr.3.8`).
+- BullMQ and pg-boss build on `@leyyo/cache-ioredis` and `@leyyo/sql-postgres` (`dsr.5`): their
+  configs extend the root's under their own prefix with a `fallback` (secrets excepted), and
+  `QueueBase.shareOf` finds an attached root connection with the same parameters to share, so
+  nothing is configured twice. BullMQ takes ioredis as a peer, so the process keeps one copy of it.
+- There is no `queue-contracts` and no `queue-types`.
+- `@leyyo/queue/testing` holds `QueueMemory`, `@leyyo/queue/testing/suite` the shared `queueSuite`,
+  so `/testing` loads without Vitest.
+
+## 3. Lifecycle
+
+- `.attach()` adds the connection to the pool (`queues.get(name)`, `main` by default; a setup left
+  without it is attached at the start). `QueueHost` resolves the options of every connection at
+  bootstrap, calls `workers.prepare()` before any connection opens, opens the connections, starts
+  the workers, and stops them before it closes the connections at shutdown.
+- **Lazy open.** A connection a `pull` worker takes jobs from opens at bootstrap; any other (one
+  that only adds jobs, or whose workers are pushed) opens on its first add or other call, and
+  concurrent first calls share one open. Its driver loads its library then, so a process that never
+  adds a job never loads it. A wrong secret, which only the server can refuse, shows on the first
+  add.
+- **Eager.** `eager` of the options, `QUEUE_{DRIVER}_EAGER` or `QUEUE_EAGER` opens it at bootstrap;
+  the area key (`QueueConfig`) wins.
+- **The memory default.** `static defaultEager` is `false` on `QueueBase` and `true` on
+  `QueueMemory`, which loads no library and opens nothing real, so a test finds it open right after
+  the start and the contract suite runs on it so. `eager: false` or `QUEUE_EAGER=false` leaves it
+  for its first use. `native` throws `leyyo.queue.not-open` while a connection is not open, on every
+  driver and `QueueMemory` alike.
+- **Workers held.** `listeners: false` (`QUEUE_{DRIVER}_LISTENERS=off`, `QUEUE_LISTENERS=off`, which
+  wins) compiles the workers at bootstrap but does not start them and does not open their
+  connection; `workers.start(connection?)` starts them later, `workers.held()` lists them. Their
+  jobs wait in the queue meanwhile.
+- In a task of `leyyo run` the dispatchers are declared but no worker starts.
+- `static direction` is `mixed`; a pulling worker on an `outbound` driver stops the start with
+  `leyyo.core.connections.inbound-on-outbound`, also when it is held back.
+- A required connection whose first open fails gives that call the error, and the next call tries
+  again; an optional one (`.optional()`) is marked down, fails its calls at once and is opened again
+  in the background; its workers start once it is back.
+- Drivers implement `open` and `disconnect`, never `connect` or `close`. The close of the driver is
+  bounded by `callTimeoutMs`, so a half-open socket never holds the shutdown.
+- The fields that name, reach or authenticate the server, or say where it keeps the jobs or whom it
+  trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, the root's connection fields)
+  are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job timeouts, locks,
+  polling) are not.
+
+## 4. Queues and jobs
+
+- Queue names are `<domain>.<command>`, kebab-case, imperative like the command topics of `nam.9.5`
+  (`emails.send-welcome`); no version in the name (`dataVersion` travels in a header).
+- A queue has one worker method per process.
+- The base owns the meaning of the options; a driver maps them to its library: tries are
+  `retries + 1`, the wait doubles with `isBackoff`, a higher `priority` (0 to `MAX_PRIORITY`) is
+  taken first, a `ValidationError` or data that is not JSON fails a job at once.
+- A unique `key` means one thing everywhere: while a job with the key is not finished, an add adds
+  nothing and answers that job's id. A throttle (`throttleMs`) and a debounce (`debounceMs`) are
+  kinds of the key with a meaning of their own, owned by the base too.
+- A driver says what its system cannot do (`hasPriority`, `hasProgress`, `hasJobState`,
+  `hasUniqueKey`, `hasKeyWindows`, `hasDebounce`, `hasGroups`, `hasRateLimit`, `hasFailedJobs`,
+  `hasFlows`, `hasCancel`), and the base refuses a call that asks for it with a developer error, so
+  a switch of driver fails loudly where the code relies on a missing feature instead of quietly
+  losing priorities or groups. The flags are on the connection, so a shared library can check them.
+- A driver says its longest delay (`maxDelayMs`; SQS 900000, none on BullMQ and pg-boss); the base
+  refuses a longer `delayMs` or `debounceMs` (`leyyo.queue.delay-too-long`) and never shortens it,
+  since a job that should wait a day and runs after 15 minutes is a bug no test sees. The queue has
+  no `runAt`.
+- `cancel(queue, id)` (2026-11-27) removes a job that has not started; a running job finishes, and
+  a job of a flow is left, since its dependents would wait for ever. A driver removes it so that a
+  worker that takes the job meanwhile wins.
+- Delivery is at least once on every driver: a job whose worker died, stalled or ran past the
+  system's limit is run again, so a handler must be safe to run twice.
+- A failed job keeps only the FQN of its error class (the `reason` of `listFailed`), never the
+  handler's message or stack, which may hold the job's data.
+- A job that is not JSON is logged with its size and the error's name, never the parse error's
+  text, which quotes the payload. A bad `data-version` fails the job for good
+  (`QueueJobInvalidError`).
+- The baggage fields are taken only when the connection trusts it (`isBaggageTrusted`, else
+  `PROPAGATION_TRUSTED_KINDS`), since whoever can add a job could set them otherwise.
+- Push delivery (2026-11-27): where a platform hands the jobs over instead of being polled,
+  `workers.deliver(queue, jobs)` runs them through the same path and answers a `JobOutcome` each.
+  The platform keeps the retries, so the queue needs no `single-try` mode as the broker does.
+
+## 5. Running a job
+
+- One try takes at most `jobTimeoutMs` (15 minutes). Past it the try's signal is aborted with
+  `HandlerTimeoutError` and the worker keeps the job (its lock, its visibility) up to `jobGraceMs`
+  (5 % of the timeout, at least 1 s). A handler that has not ended then keeps its slot of the
+  worker's `concurrency` until it ends, so the pod never runs more jobs than its concurrency, and
+  every driver keeps the job until then, so it never runs twice at once. A promise cannot be
+  cancelled, so a handler must honour its signal and stay idempotent.
+- A stop of a worker or of its connection aborts the signal of its running jobs with
+  `QueueWorkerStoppedError` (503), so a shutdown does not wait out their timeout; it waits for each
+  at most `jobGraceMs`, and a job still running fails its try and is tried again while tries are
+  left. A pause of the hub aborts nothing: the worker stops after its running jobs.
+- A handler that stops its own worker or closes its own connection does not wait for itself; the
+  base knows it from an `AsyncLocalStorage`.
+- Fencing (2026-11-16): a driver that cannot keep the lease of a job (BullMQ's lock, SQS's
+  visibility, pg-boss's claim) aborts the handler's signal and fails the try back, so it never runs
+  next to the worker that has it now.
+
+## 6. Errors
+
+- One class per kind: `QueueUnavailableError` (503, the only one that marks the connection down),
+  `QueueQuotaError` (429), `QueueTimeoutError` (504), `QueueAuthenticationError` (500),
+  `QueueWorkerStoppedError` (503), `QueueJobInvalidError`, and SQS's `QueueJobRejectedError` (400)
+  and `QueueBatchError` (500). Each driver maps its library's errors in `errorClassOf`.
+- `callTimeoutMs` (120000, `0` off) bounds every call (`dsr.10.3`); a call past it fails with
+  `QueueTimeoutError` and leaves the connection up.
+- Developer error keys are plain string literals (`err.2.4`): one `new DeveloperError('...')` per
+  key, also for a family of keys.
+- Per-queue caches are bounded (`maxQueues`, 1000, `prd.6.1`); an evicted BullMQ queue is closed.
+
+## 7. Health and metrics
+
+- `QueueHost` gives every connection a non-critical check, `queue-<name>`, through `healthChecks` of
+  `@leyyo/core`; `queueMetrics` creates its metrics through `metricFactory` at their first use.
+  `@leyyo/app-infra` plugs into these contracts; the package never imports it, not even in its
+  tests.
+- A connection left for its first add is `UP` with `{ connection: 'idle' }` until it opens; held
+  workers are listed under `held`, never `DOWN`.
+- Once open, `ping` asks one cheap question that reads and writes no job: BullMQ a Redis `PING`,
+  pg-boss `SELECT 1`, SQS one page of `ListQueues`.
+- Past the ping the check lists the workers of the pod (2026-11-26). A `down` worker makes the check
+  `DOWN`, so the service turns `DEGRADED`; a paused one is not down. The jobs waiting are read only
+  where the driver reads them in one cheap call (BullMQ), and are never a failure of the check.
+- Metrics: `queue_jobs_added_total`, `queue_jobs_processed_total{result}`,
+  `queue_job_duration_seconds` (one try), `queue_jobs_waiting`.
+
+## 8. Hooks
+
+- `queues.hook(...)` adds to the `HookSet<QueueHook>`; the base's `connect()` sends `opened` the
+  first time the connection is open, `close()` sends `closed`. A driver that shares another area's
+  connection calls `markShared(area, name)`, so `opened` names it in `sharedWith`.
+- A connection's own hooks (`.hook(...)` of `QueueSetup`) go into a `HookSet` handed to the
+  connection after the factory, so drivers need no code for it.
+- `QueueHook` is a `MessagingHook`: workers are readers, producers writers; the endpoints, the
+  queue policies and the pauses of the hub follow `docs/hooks.md` of leyyo/common-mono.
+
+## 9. Testing
+
+- Every driver runs `queueSuite` against a real server when its own keys are set (`dsr.7.1`). A run
+  keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under a
+  prefix (SQS) of its own and removes them at the end, so a shared server is fine.
+- The contract of every data-source area runs from `dataSourceContractSuite` of `@leyyo/test/vitest`
+  through the memory queue.
+- `QueueMemory` is a test helper: only tests import `/testing`. While developing, the application
+  runs on a driver against a local server, as it will in production.
+
+## 10. Drivers
+
+- **pg-boss** (the default): jobs in PostgreSQL, which keeps them, through the pool of
+  `@leyyo/sql-postgres`. A unique `key` needs an `exclusive` queue (pg-boss's `singletonKey`); a
+  queue that exists with another policy is refused, since pg-boss cannot change it. Adding sends
+  `NOTIFY leyyo_queue`, so a worker wakes as soon as a job is added by any process instead of
+  waiting for its next poll; listening never fails the open. A running job is taken as lost a
+  minute after `jobTimeoutMs` and `jobGraceMs`, so pg-boss never gives a try the base still waits
+  for to another worker. `cancel` deletes a `created` or `retry` row in one statement; pg-boss's own
+  `cancel` would cancel a running job too and leave it among the failed ones.
+- **BullMQ**: jobs in Redis, on a Redis kept for it with persistence (AOF), never the cache Redis,
+  which runs without a disk and loses everything when it restarts (`cas.1.3`). Every queue name is
+  hash-tagged (`{orders.send}`), so the keys of a queue are in one slot, as its Lua scripts need,
+  and the queues spread over the shards of a Redis Cluster; moving to a cluster needs no
+  migration. A proxy is not supported: BullMQ needs `MULTI` and Lua scripts over several keys. A
+  worker's own connection has no command timeout, since BullMQ waits there with blocking reads.
+  Finished jobs are kept a day (completed) and 7 days (failed), so `listFailed` finds a failed job
+  for a week without Redis growing for ever. BullMQ runs a lower priority number first, so a Leyyo
+  priority `p` is sent as `MAX_PRIORITY + 1 - p`.
+- **SQS**: the queue of services on AWS (events on AWS belong to leyyo/broker-mono). Standard
+  queues; the tries and waits travel in the message, since SQS keeps no options per message. A job
+  that fails for good goes to `<name>--failed`, kept 14 days, the most SQS keeps. Jobs are sent in
+  batches of 10; a partial failure carries the ids sent, so a caller adds only the rest. SQS has no
+  priorities, progress, unique keys, debounce, job states or cancel, and delays of at most 15
+  minutes. `fifoQueues` makes chosen queues FIFO.
+- **QStash** (the user, 2026-11-18): the queue of services without a server of their own
+  (serverless, edge). QStash pushes each job to a route the driver adds to `@leyyo/server`, checked
+  by its signature; the answer tells QStash to keep, retry or drop the job. QStash's own queues
+  (`/v2/enqueue`) are not used: their parallelism is set by the publisher, which does not know the
+  worker's `concurrency`, and the local server delivers none of their jobs.
+
+## 11. Decisions
+
+1. **Queues are a data-source area** (`dsr`, `prv.6.1`): named connections, several side by side.
+2. **pg-boss is the default**: most services already have PostgreSQL, so a queue needs no new
+   server. BullMQ needs a Redis that keeps its data, never the cache Redis.
+3. **Build on the cache and the SQL drivers** (`dsr.5`): one config, one connection, one copy of
+   ioredis.
+4. **The base owns the meaning of every option**: a driver maps it, so a `key`, a priority or a
+   retry means the same on every driver, and `queueSuite` checks it.
+5. **Capability flags, not silent no-ops** (2026-11-13): a feature a driver lacks is refused, so a
+   switch of driver fails where the code relies on it.
+6. **One debounce on every driver** (2026-11-14): adds of a key within `debounceMs` collect into one
+   job that runs once, `debounceMs` after the last add, with the last data; an add while it runs
+   starts a new job, so a change made during a run is never lost. Not with `throttleMs` (Laravel
+   refuses debounce with `ShouldBeUnique` for the same reason) nor `delayMs`. Not the libraries'
+   own: pg-boss `sendDebounced` puts jobs into clock slots and neither replaces the data nor moves
+   the wait. BullMQ frees the key up to 100 ms before the job is due, since a ttl to the end would
+   drop an add in the moment the job is taken; `keepLastIfActive` was tried and answers the running
+   job's id and drops the adds while a due job waits for a busy worker. pg-boss's `upsert` runs only
+   on a `standard` queue, since an `exclusive` one holds the key while its job runs. No longest
+   wait: BullMQ has no equivalent.
+7. **Groups on pg-boss** (2026-11-13): `group` and `groupConcurrency`, so one tenant cannot starve
+   the others; BullMQ has groups only in its paid version.
+8. **The longest delay is a driver's, never shortened** (the user, 2026-11-25): long waits belong to
+   leyyo/delayed-mono; the queue has no `runAt`.
+9. **Failed jobs keep the error's FQN only**: the message or the stack may hold the job's data.
+10. **A timed-out job is held until its handler ends** (2026-11-15): it never runs twice at once and
+    the pod never runs more jobs than its concurrency.
+11. **Fencing of lost leases** (2026-11-16): a job whose lease is gone never runs next to the worker
+    that has it now.
+12. **A stop aborts running jobs** (2026-11-25, queue-7): a shutdown is as short as the handlers
+    allow, and a job cut short is tried again while tries are left.
+13. **Lazy open** (2026-11-27, broker-308, `dsr.3.8`): a connection without pulling workers opens on
+    its first add, and its driver loads its library then, so a process that never adds a job never
+    loads BullMQ, pg-boss or the AWS SDK; its config is still checked at start. `eager` and
+    `QUEUE_EAGER` bring the start-time open back.
+14. **The libraries only from `/sdk`** (2026-11-27): importing a driver loads none. This was
+    breaking: a project that imported `bullmq`, `pgboss` or `sqs` from the main entry imports it
+    from `/sdk`.
+15. **The memory queue is eager by default** (2026-11-27, `defaultEager`): it loads nothing, so a
+    test finds it open right after the start.
+16. **Workers can be held back** (2026-11-27): one image runs web pods that only add jobs
+    (`QUEUE_LISTENERS=off`) and worker pods that run them.
+17. **Connection fields are sealed** (2026-11-14, `dsr.9.1`): a value pushed while running cannot
+    swap the connection under the running workers; tuning fields stay open.
+18. **The grace is 5 % of the timeout, at least 1 s** (2026-11-16, every messaging area): 10 % would
+    push the broker's defaults past Kafka's poll interval of 300 s, and the areas share one rule.
+19. **No repeating jobs and no more drivers**: cron and every-n jobs belong to
+    leyyo/scheduler-mono. No driver is planned after QStash: Bee-Queue adds nothing BullMQ lacks,
+    and Agenda needs MongoDB, which the platform does not run.

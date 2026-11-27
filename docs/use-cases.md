@@ -525,7 +525,7 @@ connection when it adds. A pushed worker takes nothing from its connection, so i
 worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
 (`leyyo.core.connections.inbound-on-outbound`).
 
-**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231
+**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
 
 ## Web pods and worker pods from one image
 
