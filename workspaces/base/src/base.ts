@@ -29,6 +29,7 @@ import {
   sourceSettings,
   type SourceSettings,
   timeLimits,
+  tracing,
   ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
@@ -2451,15 +2452,20 @@ export abstract class QueueBase<
           callHandler.set('source', queue);
           propagation.fromInbound(wire.headers, { trusted });
           wire.writeCallFields?.();
-          return this._queueTimed(
-            (signal) => handler({ ...job, signal }),
-            timeoutMs,
-            graceMs,
-            (running) => {
-              // It holds its slot until it ends, or until the worker stops.
-              overrun = untilEndedOrAborted(running, signals.stopping);
-            },
-            { lease: wire.leaseLost, halt: signals.halt },
+          // The span of the job continues the trace it carries (`traceparent`): the handler's span
+          // is its child, and the lines written after the handler (its failure) carry the trace
+          // (broker-329).
+          return this._traced(`process ${queue}`, () =>
+            this._queueTimed(
+              (signal) => handler({ ...job, signal }),
+              timeoutMs,
+              graceMs,
+              (running) => {
+                // It holds its slot until it ends, or until the worker stops.
+                overrun = untilEndedOrAborted(running, signals.stopping);
+              },
+              { lease: wire.leaseLost, halt: signals.halt },
+            ),
           );
         },
         correlationId === undefined ? {} : { correlationId },
@@ -2608,6 +2614,25 @@ export abstract class QueueBase<
    */
   protected jobGraceMs(): number {
     return this.resolved().jobGraceMs ?? timeLimits.graceOf(this.jobTimeoutMs());
+  }
+
+  /**
+   * Runs `work` in a span of the running context, the child of the trace read from the job's
+   * headers; ended with the error `work` failed with. Without a tracer it only runs `work`.
+   */
+  private async _traced<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const span = tracing.start(name);
+    if (span === undefined) {
+      return work();
+    }
+    try {
+      const result = await span.within(work);
+      tracing.end(span);
+      return result;
+    } catch (e) {
+      tracing.end(span, BaseError.cast(e));
+      throw e;
+    }
   }
 
   /**

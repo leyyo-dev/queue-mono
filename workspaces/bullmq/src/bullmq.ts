@@ -409,17 +409,23 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
 
   /**
    * The worker's own connection to a Redis Cluster: its node options (password, TLS) without the
-   * command and socket timeouts. A cluster merges its options shallowly, so `redisOptions` is
-   * given whole.
+   * command and socket timeouts. `duplicate()` merges the `redisOptions` given into those of the
+   * cluster it copies (ioredis 6), so a timeout left out came back and every blocking read of the
+   * worker (`BZPOPMIN`, up to the time of the next delayed job) failed after `commandTimeoutMs`
+   * (queue-233); the timeouts are given as `undefined`, which the merge keeps.
    */
   private _blockingCluster(native: Exclude<RedisClient, Redis>): RedisClient {
     const { replyMapping, ...node } = native.options.redisOptions ?? {};
-    delete node.commandTimeout;
-    delete node.socketTimeout;
+    // `undefined` on purpose: the merge keeps it, where a missing key would let the copied one back.
+    const noTimeouts = { commandTimeout: undefined, socketTimeout: undefined } as unknown as Pick<
+      RedisOptions,
+      'commandTimeout' | 'socketTimeout'
+    >;
     return native.duplicate(undefined, {
       enableOfflineQueue: true,
       redisOptions: {
         ...node,
+        ...noTimeouts,
         ...(replyMapping === undefined ? {} : { replyMapping }),
         maxRetriesPerRequest: null,
       },
