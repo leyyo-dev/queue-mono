@@ -358,4 +358,27 @@ describe('queue connections opened on their first use', () => {
     const held = QueueMemory.create('held').configure({}).attach();
     assert.equal(held.$leyyo.isEager(), false);
   });
+
+  test('[queue-t232] the native store of a memory connection is a developer error while it is not open, before the first open and after the close', async () => {
+    config.load({ sources: [testTool.source()] });
+    const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
+    QueueMemory.create('jobs').configure({}).attach();
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      assert.equal(lazy.isConnected, false);
+      assert.equal(
+        testTool.codeOf(() => lazy.native),
+        'leyyo.queue.not-open',
+      );
+      await lazy.add('mails.send-mail', { data: 1 });
+      assert.equal(lazy.native.size, 1);
+    } finally {
+      await host.close();
+    }
+    assert.equal(
+      testTool.codeOf(() => lazy.native),
+      'leyyo.queue.not-open',
+    );
+  });
 });

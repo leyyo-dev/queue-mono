@@ -82,9 +82,12 @@ export class QueueMemory extends QueueBase<MemoryJobs> {
     super('memory', name, settings);
   }
 
-  /** Every job added, by its id. */
+  /**
+   * Every job added, by its id.
+   * @throws {DeveloperError} `leyyo.queue.not-open` while the connection is not open.
+   */
   get native(): MemoryJobs {
-    return this._jobs;
+    return this.assertOpen(this._isConnected ? this._jobs : undefined, 'memory');
   }
 
   /** Whether the connection is open. */
