@@ -125,7 +125,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[queue-t248] a driver that runs per request takes the request scope, never eager nor under a worker; every scope has a text', async () => {
+  test('[queue-t248] a driver that runs per request takes the request scope, never eager (not even by default) nor under a worker or a pulling process; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -165,6 +165,25 @@ describe('connection scope', () => {
       await testTool.rejectionCodeOf(new QueueHost().connect()),
       'leyyo.queue.eager-request',
     );
+
+    // The driver's default eagerness (on for the memory driver) is ignored under request: the
+    // connection never opens at start.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    const lazy = EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    const lazyHost = new QueueHost();
+    await lazyHost.connect();
+    assert.equal(lazy.isConnected, false);
+    // Processing on it directly in pull mode is refused like the worker pool; push mode never
+    // pulls, so it stays.
+    const handler = (): Promise<void> => Promise.resolve();
+    assert.equal(
+      await testTool.rejectionCodeOf(lazy.process({ queue: 'mails.send-mail', handler })),
+      'leyyo.queue.request-inbound',
+    );
+    const pushed = await lazy.process({ queue: 'mails.send-mail', mode: 'push', handler });
+    await pushed.stop();
+    await lazyHost.close();
 
     // A worker on a connection of the request scope: refused at start. Last: the class
     // stays registered.

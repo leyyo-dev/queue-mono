@@ -1,11 +1,12 @@
 {
   "name": "@leyyo/queue",
-  "version": "2.0.52",
+  "version": "2.0.53",
   "description": "The job queue base of the Leyyo platform for Node.js: named connections, jobs taken by one worker with retries, delays and priorities, workers and dispatchers, and the shared driver tests",
   "keywords": [
     "leyyo",
     "queue",
     "jobs",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-qstash",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Upstash QStash for @leyyo/queue: jobs published over its HTTP API and delivered to a route of @leyyo/server, their signatures checked",
   "keywords": [
     "leyyo",
@@ -8,6 +8,7 @@
     "jobs",
     "qstash",
     "upstash",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

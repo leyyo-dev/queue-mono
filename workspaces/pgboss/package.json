@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/queue-pgboss",
-  "version": "2.0.29",
+  "version": "2.0.30",
   "description": "The pg-boss driver of the Leyyo job queue: jobs in PostgreSQL, on a database of @leyyo/sql-postgres",
   "keywords": [
     "leyyo",
     "queue",
     "pg-boss",
     "postgres",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

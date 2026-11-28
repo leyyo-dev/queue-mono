@@ -889,19 +889,46 @@ export abstract class QueueBase<
 
   /**
    * Whether the connection opens at start: `QUEUE_EAGER`, else its own `eager`, else the driver's
-   * default.
+   * default; never with the request scope, whose client opens per request.
    * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of the
    * request scope.
    */
   private _queueIsEager(): boolean {
     const area = this._queueAreaSettings()?.eager;
     const options = this.resolved();
-    if (area === true && this._queueScopeOf(options) === 'request') {
-      this._queueRefuseEagerRequest('QUEUE_EAGER');
+    if (this._queueScopeOf(options) === 'request') {
+      // A client per request never opens at start, whatever the driver's default says.
+      if (area === true) {
+        this._queueRefuseEagerRequest('QUEUE_EAGER');
+      }
+      return false;
     }
     return (
       area ??
       (options.eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) === true
+    );
+  }
+
+  /**
+   * Refuses a worker in `pull` mode on a connection of the request scope, as the worker pool does:
+   * it is held open for longer than the one request its client lives for.
+   * @throws {DeveloperError} `leyyo.queue.request-inbound`.
+   */
+  private _queueCheckInboundScope(): void {
+    if (this.connectionScope !== 'request') {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.queue.request-inbound',
+      `${driver} (${this.name}) opens a client per request, so process cannot pull on it`,
+      {
+        queue: this.name,
+        driver,
+        call: 'process',
+        hint: 'A worker that pulls holds its client open until it stops; a connection of the request scope closes its client with each request, so the worker would close with it.',
+        fix: `Process on a connection of the process scope (leave connectionScope out of ${this.name}), or give the worker mode: 'push' and hand its jobs in with Processor.deliver(...).`,
+      },
     );
   }
 
@@ -1680,10 +1707,14 @@ export abstract class QueueBase<
    * Starts a worker of a queue in this process.
    * @throws {DeveloperError} `leyyo.queue.invalid-queue`, `leyyo.queue.invalid-options`, and
    * `leyyo.core.messaging.not-allowed` when the service is not among the readers of the queue's
-   * policy.
+   * policy, and `leyyo.queue.request-inbound` for one in `pull` mode on a connection of the request
+   * scope.
    * @throws {QueueUnavailableError} When the server does not take it.
    */
   async process<D>(options: ProcessOptions<D>): Promise<Processor> {
+    if ((options.mode ?? 'pull') === 'pull') {
+      this._queueCheckInboundScope();
+    }
     const queue = messagingPolicyTool.nameOf(options.queue);
     const policy = messagingPolicyTool.policyOf(options.queue);
     this._queueCheckName(queue);

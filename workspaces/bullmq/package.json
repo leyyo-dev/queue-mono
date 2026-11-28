@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/queue-bullmq",
-  "version": "2.0.30",
+  "version": "2.0.31",
   "description": "The BullMQ driver of the Leyyo job queue: jobs in Redis, on the ioredis of @leyyo/cache-ioredis",
   "keywords": [
     "leyyo",
     "queue",
     "bullmq",
     "redis",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"
