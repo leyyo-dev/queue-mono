@@ -6,7 +6,7 @@ import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
-// Runs against a Redis Cluster when QUEUE_BULLMQ_CLUSTER_URL is set (`redis://127.0.0.1:17000`);
+// Runs against a Redis Cluster when QUEUE_BULLMQ_CLUSTER_URL is set (`redis://127.0.0.1:47000`);
 // skipped otherwise. The queue shares a cache connection set up with `.cluster()`; the keys of a
 // run carry a prefix of their own and are removed at the end.
 const url = testTool.envOf('QUEUE_BULLMQ')['clusterUrl'];

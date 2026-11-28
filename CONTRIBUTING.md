@@ -268,11 +268,11 @@ to one of them is made in all four:
   where it has no form (`same`, `like`, `error`, `anyOf`, `text`, `someOf`). Never Vitest's
   `expect`; ESLint asks for `test` and for an assertion in every test.
 - Every driver runs the shared suite of `@leyyo/queue/testing/suite` (`queueSuite`) against a real
-  server when its own keys are set (`dsr.7.1`): `QUEUE_BULLMQ_URL` (`my-redis`),
-  `QUEUE_BULLMQ_CLUSTER_URL` (`my-redis-cluster`, through a `CacheIoredis` set up with `.cluster()`),
+  server when its own keys are set (`dsr.7.1`): `QUEUE_BULLMQ_URL` (`ly-redis`),
+  `QUEUE_BULLMQ_CLUSTER_URL` (`ly-redis-cluster`, through a `CacheIoredis` set up with `.cluster()`),
   `QUEUE_PGBOSS_HOST` with `_PORT`, `_DATABASE`, `_USER` (or `SQL_POSTGRES_*`) and
-  `QUEUE_PGBOSS_PASSWORD` (`my-postgres`), and
-  `QUEUE_AWS_ENDPOINT` (`my-elasticmq`), and `QUEUE_QSTASH_BASE_URL` with `_TOKEN`,
+  `QUEUE_PGBOSS_PASSWORD` (`ly-postgres`), and
+  `QUEUE_AWS_ENDPOINT` (`ly-elasticmq`), and `QUEUE_QSTASH_BASE_URL` with `_TOKEN`,
   `_CURRENT_SIGNING_KEY`, `_NEXT_SIGNING_KEY` (the local server of `npx @upstash/qstash-cli dev`,
   which prints them); it is skipped otherwise.
   A run keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under

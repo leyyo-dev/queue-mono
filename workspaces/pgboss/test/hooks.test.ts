@@ -52,8 +52,8 @@ describe('hooks', () => {
       .configure({
         host: 'db.local',
         database: 'app',
-        user: 'yelmer',
-        password: 'Fener77!!',
+        user: 'leyyo',
+        password: 'Foobar123!!',
         schema: 'jobs',
       })
       .attach();
@@ -64,10 +64,10 @@ describe('hooks', () => {
       tech: 'pgboss',
       name: 'main',
       given: 'options',
-      fields: { host: 'db.local', database: 'app', user: 'yelmer', schema: 'jobs' },
+      fields: { host: 'db.local', database: 'app', user: 'leyyo', schema: 'jobs' },
     });
-    testMatch.same(got[0]?.fields['password'], sourceHookTool.digest('Fener77!!', KEY));
-    assert.ok(!JSON.stringify(got[0]).includes('Fener77'));
+    testMatch.same(got[0]?.fields['password'], sourceHookTool.digest('Foobar123!!', KEY));
+    assert.ok(!JSON.stringify(got[0]).includes('Foobar123'));
     await queue.close();
   });
 });

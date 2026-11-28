@@ -8,7 +8,7 @@ import { queues } from '@leyyo/queue';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 
 // Live: the single server with QUEUE_BULLMQ_URL (`redis://:password@host:6379/1`), a Redis Cluster
-// with QUEUE_BULLMQ_CLUSTER_URL (`redis://127.0.0.1:17000`); each is skipped without its key.
+// with QUEUE_BULLMQ_CLUSTER_URL (`redis://127.0.0.1:47000`); each is skipped without its key.
 const env = testTool.envOf('QUEUE_BULLMQ');
 const single = env['url'];
 const clustered = env['clusterUrl'];

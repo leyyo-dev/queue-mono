@@ -5,7 +5,7 @@ import { QueueAws } from '@leyyo/queue-aws';
 import { sqs } from '@leyyo/queue-aws/sdk';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set (ElasticMQ or LocalStack,
-// `http://localhost:9324`); skipped otherwise. The queues of a run start with a prefix of their
+// `ly-elasticmq`, `http://127.0.0.1:39324`); skipped otherwise. The queues of a run start with a prefix of their
 // own and are deleted at the end.
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 
