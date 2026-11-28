@@ -281,3 +281,16 @@ READMEs keep the reference of each package; this file gathers the reasons.
     A record that no longer fits its class is a warning, not a failure, and a job of a queue the
     class dropped fails its try, so it stays `failed` for a retry instead of being done unrun; a
     class with both a record and `workers.lazy` stops the start, since a queue has one worker.
+22. **An isolated worker adds through the main thread** (2026-11-28, common-1463): in an isolated
+    worker of `@leyyo/core` an add (`@Enqueue`, `add`, `addMany`, `addFlow`) goes to the main
+    thread's connection of the same name through `isolated.relay` (`leyyo.queue.add`), which answers
+    the ids, and `QueueHost` opens nothing there, so the worker adds as it would on the main thread.
+    A connection of its own in the worker would cost its start on every run, add a client to the
+    server per worker alive, and make a second copy of the headers, metrics and policies; the relay
+    costs about 30 µs an add against the tens of milliseconds a worker costs anyway. The data
+    crosses as the JSON the connection would send, not as a structured clone, which would drop the
+    methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
+    worker, in the context of its call. Only the producers are relayed; the calls that read or
+    manage the server (`listFailed`, `retryFailed`, `findJob`, `cancel`) stay on the main thread,
+    and an add the main thread began is not stopped by an abort of the worker's call, since it may
+    already be on the wire.

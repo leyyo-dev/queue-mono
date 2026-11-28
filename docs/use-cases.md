@@ -707,6 +707,31 @@ read waits up to the next delayed job instead of failing after `commandTimeoutMs
 
 **queue-u243** queue-t140, queue-t238
 
+## A job in an isolated worker adds jobs on the main thread's connection
+
+**Situation.** A nightly job runs in an isolated worker of `@leyyo/core` so that its heavy imports
+are freed after each run. At its end it must add a job that mails the report. A connection of its
+own in the worker would start on every run and add one more client to the server per worker alive.
+
+**In NestJS.** A `worker_threads` worker has none of the application's providers: the team creates a
+client in the worker, or posts its own messages to the main thread and carries the correlation id
+and the trace by hand.
+
+**What Leyyo offers.** In an isolated worker the `@Enqueue` methods, `add`, `addMany` and `addFlow`
+go to the main thread through `isolated.relay` of `@leyyo/core`, which adds the jobs on its open
+connection of the same name, in the context of the worker's call: the job carries the worker's
+correlation id and propagated fields, and the headers, metrics and policies are the main thread's.
+The worker gets the job ids; an error of the main thread (a reserved header) fails the worker's call
+as its own class. Nothing opens or subscribes in the worker.
+
+**What it brings.**
+
+- A class moves into a worker without changing how it adds.
+- One connection per pod, whatever runs in its workers.
+- About 30 µs a call, against the tens of milliseconds a worker costs anyway.
+
+**queue-u246** queue-t245
+
 ## At parity with NestJS
 
 - Retries with a fixed or doubling wait, delays, priorities and unique keys: `@nestjs/bullmq` has
