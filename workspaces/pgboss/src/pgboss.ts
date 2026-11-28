@@ -1,4 +1,11 @@
-import { DeveloperError, logger, setupChecks, type ConfigClass } from '@leyyo/core';
+import {
+  backgroundWork,
+  DeveloperError,
+  logger,
+  setupChecks,
+  type ConfigClass,
+  type StopWork,
+} from '@leyyo/core';
 import {
   QueueAuthenticationError,
   QueueBase,
@@ -189,7 +196,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private readonly _workers = new Map<string, Set<string>>();
   private _listener: Listener | undefined;
   /** The next try to listen again, while one waits. */
-  private _relisten: NodeJS.Timeout | undefined;
+  /** Cancels the planned try to listen again (`backgroundWork.retryLater`). */
+  private _relisten: StopWork | undefined;
   /** Tries to listen that failed in a row: the wait before the next one grows with them. */
   private _listenFailures = 0;
 
@@ -314,7 +322,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._isOwned = false;
     this._created.clear();
     this._workers.clear();
-    clearTimeout(this._relisten);
+    this._relisten?.();
     this._relisten = undefined;
     this._listenFailures = 0;
     const listener = this._listener;
@@ -678,14 +686,18 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     this._listenFailures++;
     const delayMs = this.retryDelayOf(this._listenFailures);
-    this._relisten = setTimeout(() => {
-      this._relisten = undefined;
-      this._listen().catch((again: unknown) => {
-        this._listenLost(again);
-      });
-    }, delayMs);
-    // A wait for the database never keeps the process alive.
-    this._relisten.unref();
+    // A planned try of `backgroundWork` (never keeps the process alive), not deferred: the stop
+    // must not wait for a listener it is about to close.
+    this._relisten = backgroundWork.retryLater(
+      'leyyo.queue.pgboss.QueuePgboss.relisten',
+      delayMs,
+      () => {
+        this._relisten = undefined;
+        return this._listen().catch((again: unknown) => {
+          this._listenLost(again);
+        });
+      },
+    );
   }
 
   /** Gives a client back to the pool, destroyed; one given back already is left alone. */

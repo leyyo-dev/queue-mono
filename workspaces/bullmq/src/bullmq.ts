@@ -1,4 +1,4 @@
-import { BaseError, DeveloperError, logger } from '@leyyo/core';
+import { backgroundWork, BaseError, DeveloperError, logger, type StopWork } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type * as IoredisSdk from '@leyyo/cache-ioredis/sdk';
@@ -525,7 +525,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         }
       }
     });
-    const watch = this._watchLocks(worker.opts, leases, renewedAt, options.queue);
+    const stopWatch = this._watchLocks(worker.opts, leases, renewedAt, options.queue);
     const running: Running = { worker, client };
     this._running.add(running);
     return Promise.resolve({
@@ -535,7 +535,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         return (counts['waiting'] ?? 0) + (counts['prioritized'] ?? 0);
       },
       stop: async () => {
-        clearInterval(watch);
+        stopWatch();
         if (this._running.delete(running)) {
           try {
             await worker.close();
@@ -559,10 +559,11 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     leases: ReadonlyMap<string, AbortController>,
     renewedAt: ReadonlyMap<string, number>,
     name: string,
-  ): NodeJS.Timeout {
+  ): StopWork {
     const lockMs = opts.lockDuration ?? 30_000;
     const lookMs = Math.max(250, (opts.lockRenewTime ?? lockMs / 2) / 4);
-    const watch = setInterval(() => {
+    // A loop of `backgroundWork` (never keeps the process alive); nothing to defer, a look is sync.
+    return backgroundWork.every('leyyo.queue.bullmq.QueueBullmq.watchLocks', lookMs, () => {
       const now = Date.now();
       for (const [id, at] of renewedAt) {
         const lease = leases.get(id);
@@ -576,10 +577,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         });
         lease.abort(new QueueUnavailableError({ queue: this.name, op: 'lock' }));
       }
-    }, lookMs);
-    // A watch never keeps the process alive.
-    watch.unref();
-    return watch;
+    });
   }
 
   /** The BullMQ options of a job: tries, waits and priority. */
