@@ -521,8 +521,9 @@ QueuePgboss.create('reports')
   first use, to test the lazy path.
 - `connectionScope` (`process`, `request`) is in the options already, so a driver that opens a
   client per request on an edge runtime comes later without changing the API; the open on the first
-  add stays as it is. A connection of the `request` scope never opens at start, and a pulling worker
-  on one stops the start; a pushed worker is allowed.
+  add stays as it is. A connection of the `request` scope never opens at start (also the memory
+  queue, which opens at start by default), a pulling worker on one stops the start, and a direct
+  `process` in pull mode on one throws; a pushed worker is allowed.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
@@ -544,6 +545,12 @@ request, and a connection of that scope still opens on its first add.
 
 **queue-d253** queue-t248 — A pulling worker on a connection of the request scope: the start fails
 (`leyyo.queue.request-inbound`), also for a worker that is held back or lazy.
+
+**queue-d254** queue-t248 — A direct `process` in pull mode on a connection of the request scope:
+refused (`leyyo.queue.request-inbound`); a worker in push mode is allowed.
+
+**queue-e255** queue-t248 — A driver that opens at start by default (the memory driver) never opens
+at start under the request scope.
 
 ## Web pods and worker pods from one image
 

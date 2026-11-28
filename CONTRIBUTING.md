@@ -253,7 +253,8 @@ to one of them is made in all four:
   (`leyyo.{area}.unsupported-scope`). Every driver runs `process` only. With `request` the base
   refuses `eager` (the option, the driver's key or `QUEUE_EAGER`; `leyyo.queue.eager-request`) and,
   at start, a reader that pulls from the connection (`leyyo.queue.request-inbound`), as a reader
-  lives past any request. A driver built on another area's connection compares
+  lives past any request; a direct pulling call (`process` in pull mode) throws the same error.
+  Under `request` the driver's default eagerness is ignored: the connection never opens at start. A driver built on another area's connection compares
   `connectionScope: 'process'` as no value in `shareOf`, so naming the default on one side still
   shares.
 - Waits between tries come from `@leyyo/util-retry` (`retryTool.delayOf`, `retryTool.wait`), never
