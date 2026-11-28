@@ -15,6 +15,7 @@ import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { dispatchers } from './dispatcher.ts';
 import { queues } from './pool.ts';
 import { workers } from './worker.ts';
+import { queueRelay } from './relay.ts';
 
 // The pool with the methods the package uses itself.
 
@@ -29,6 +30,9 @@ import { workers } from './worker.ts';
  */
 @Injectable()
 export class QueueHost {
+  /** Removes the main thread's side of the relay of isolated workers. */
+  private _unserve: (() => void) | undefined;
+
   /**
    * Reads the config of every attached connection (a wrong config stops the start, opened or
    * not), prepares the workers, opens the connections a worker uses and the eager ones
@@ -38,11 +42,20 @@ export class QueueHost {
    * required connection that fails stops the start; an optional one (`.optional()`) is tried
    * again in the background, and its workers start once it is back. In a task of `leyyo run` the
    * workers are not started (`tasks.isTask`): the dispatchers are declared and the task may add
-   * jobs, but nothing takes them.
+   * jobs, but nothing takes them. It also registers the main thread's side of the relay that adds
+   * for isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does
+   * nothing: the worker opens no connection, starts no worker, and its adds go to the main thread.
    * @throws {DeveloperError} the checks of `workers.prepare` and `workers.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
+    if (queueRelay.isActive) {
+      // An isolated worker opens no connection and starts no worker: its adds go to the main
+      // thread's connections (common-1463).
+      return;
+    }
+    this._unserve?.();
+    this._unserve = queueRelay.serve((name) => queues.get(name));
     queues.$leyyo.verify();
     const list = queues.list();
     // Read and checked at start, also for a connection that opens later.
@@ -66,6 +79,8 @@ export class QueueHost {
   /** Stops the workers, then closes every connection; one that fails to close keeps no other open. */
   @OnShutdown()
   async close(): Promise<void> {
+    this._unserve?.();
+    this._unserve = undefined;
     connections.stop('queue');
     await workers.stop();
     // One failed close never stops the others, and it is logged, never swallowed.

@@ -18,6 +18,7 @@ import {
 } from '@leyyo/core';
 import type { AddInput } from './base.ts';
 import { queues } from './pool.ts';
+import { queueRelay } from './relay.ts';
 
 /** Options of `@Dispatcher`. */
 export interface DispatcherOptions {
@@ -201,12 +202,19 @@ function install(cls: AnyClass, options: DispatcherOptions): void {
     };
     Object.defineProperty(proto, member, {
       // Async, so a failed check rejects like a failed add instead of throwing.
-      value: async (data: unknown, dispatch: DispatchOptions = {}): Promise<string> =>
-        await queues.get(options.connection).add(spec.queue, {
+      value: async (data: unknown, dispatch: DispatchOptions = {}): Promise<string> => {
+        const job: AddInput = {
           ...dispatch,
           data: checked(data),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
-        }),
+        };
+        // An isolated worker has no connection of its own: the main thread adds (common-1463).
+        if (queueRelay.isActive) {
+          const [id] = await queueRelay.add(options.connection, spec.queue, [job]);
+          return id ?? '';
+        }
+        return await queues.get(options.connection).add(spec.queue, job);
+      },
       writable: true,
       configurable: true,
     });

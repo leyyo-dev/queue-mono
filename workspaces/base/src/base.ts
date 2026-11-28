@@ -46,6 +46,7 @@ import type { WorkerStatus } from './worker-status.ts';
 import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
+import { queueRelay } from './relay.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
@@ -1184,6 +1185,10 @@ export abstract class QueueBase<
 
   /** Adds jobs of one queue together and answers their ids, in the same order. */
   async addMany<D>(target: MessagingTarget, inputs: readonly AddInput<D>[]): Promise<string[]> {
+    if (queueRelay.isActive) {
+      // An isolated worker adds through the main thread's open connection (common-1463).
+      return queueRelay.add(this.name, target, inputs);
+    }
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     messagingPolicyTool.warnUsed('queue', target, 'writer');
@@ -1205,6 +1210,10 @@ export abstract class QueueBase<
    * @throws {QueueUnavailableError} When the server does not take them.
    */
   async addFlow(jobs: readonly FlowJobInput[]): Promise<Record<string, string>> {
+    if (queueRelay.isActive) {
+      // An isolated worker adds through the main thread's open connection (common-1463).
+      return queueRelay.addFlow(this.name, jobs);
+    }
     if (!this.hasFlows) {
       throw this._queueUnsupported('flows', { jobs: jobs.length });
     }
