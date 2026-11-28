@@ -138,7 +138,7 @@ describe('setup without a server', () => {
 });
 
 describe('sharing (dsr.5.5)', () => {
-  test('[queue-t161] an attached PostgreSQL connection with the same parameters is shared, also one that opens at start', async () => {
+  test('[queue-t161] an attached PostgreSQL connection with the same parameters is shared, also one that opens at start or names the process scope', async () => {
     const root = SqlPostgres.create('jobs').configure(NOWHERE).attach();
     const opened = vi.spyOn(root, 'connect').mockResolvedValue();
     const boss = QueuePgboss.create()
@@ -159,6 +159,17 @@ describe('sharing (dsr.5.5)', () => {
     const second = QueuePgboss.create().configure(NOWHERE).attach();
     await assert.rejects(second.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
     assert.equal(eagerOpened.mock.calls.length, 1);
+
+    // `connectionScope: 'process'` is the default: named on one side only, still shared (sql-22).
+    queues.$testReset();
+    sqls.$testReset();
+    const scoped = SqlPostgres.create('jobs')
+      .configure({ ...NOWHERE, connectionScope: 'process' })
+      .attach();
+    const scopedOpened = vi.spyOn(scoped, 'connect').mockResolvedValue();
+    const third = QueuePgboss.create().configure(NOWHERE).attach();
+    await assert.rejects(third.connect(), testMatch.error({ code: 'leyyo.sql.not-open' }));
+    assert.equal(scopedOpened.mock.calls.length, 1);
   });
 
   test('[queue-t162] several matching connections stop the start', async () => {

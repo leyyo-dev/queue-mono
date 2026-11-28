@@ -39,6 +39,7 @@ import { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
 import { QueueConfig } from './config/queue.config.ts';
+import type { QueueConnectionScope } from './queue-connection-scope.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import type { JobState } from './job-state.ts';
@@ -123,6 +124,13 @@ export interface QueueOptions {
    * jobs and worker pods that run them. `QUEUE_LISTENERS` wins over it.
    */
   readonly listeners?: boolean | undefined;
+  /**
+   * How long the client of the connection lives: `process` (default), one client for the process;
+   * `request`, one client per request, only on a driver that runs per request
+   * (`connectionScopes`), else a developer error (`leyyo.queue.unsupported-scope`). Given in code
+   * only: no driver config reads it, as it follows the runtime, not the deployment.
+   */
+  readonly connectionScope?: QueueConnectionScope | undefined;
 }
 
 /** A connection of another repo's driver that a queue driver builds on (`dsr.5`). */
@@ -555,6 +563,9 @@ const MAX_QUEUES = 1000;
 /** The highest `maxQueues`. */
 const MAX_MAX_QUEUES = 1_000_000;
 
+/** The scopes of a driver that opens one client for the process. */
+const PROCESS_SCOPE: readonly QueueConnectionScope[] = Object.freeze(['process']);
+
 /** The features a driver may lack, each refused with a developer error of its own key. */
 type QueueFeature =
   'flows' | 'failed-jobs' | 'groups' | 'rate-limit' | 'key-windows' | 'debounce' | 'cancel';
@@ -744,7 +755,8 @@ export abstract class QueueBase<
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
    * given in code are checked here; a config when it is read.
-   * @throws {DeveloperError} `leyyo.queue.invalid-name`, `leyyo.queue.invalid-options`.
+   * @throws {DeveloperError} `leyyo.queue.invalid-name`, `leyyo.queue.invalid-options`,
+   * `leyyo.queue.unsupported-scope`.
    */
   protected constructor(
     tech: string,
@@ -771,6 +783,7 @@ export abstract class QueueBase<
     this._queueLibrary = library;
     if ('options' in settings) {
       this._queueCheckOptions(settings.options);
+      this._queueCheckScope(settings.options);
     }
   }
 
@@ -801,13 +814,17 @@ export abstract class QueueBase<
    * The options, resolved once: those given in code, or the values of the config, read after the
    * config is loaded. Drivers read them when they connect.
    * @throws {ConfigLoadError}, {DeveloperError} `leyyo.queue.wrong-config`,
-   * `leyyo.queue.invalid-options`.
+   * `leyyo.queue.invalid-options`, `leyyo.queue.unsupported-scope`.
    */
   protected resolved(): O {
     if (this._queueResolved === undefined) {
       const read = sourceSettings.read(this._queueSettings, { area: 'queue', name: this.name });
       const options = 'options' in read ? read.options : this.toOptions(read.config);
       this._queueCheckOptions(options);
+      if (!('options' in read)) {
+        // Options in code were checked at attach; a driver may turn the config's values.
+        this._queueCheckScope(options);
+      }
       this._queueResolved = options;
     }
     return this._queueResolved;
@@ -822,11 +839,40 @@ export abstract class QueueBase<
   }
 
   /**
+   * Refuses a `connectionScope` the driver does not run.
+   * @throws {DeveloperError} `leyyo.queue.unsupported-scope`.
+   */
+  private _queueCheckScope(options: O): void {
+    const scope = this._queueScopeOf(options);
+    if (this.connectionScopes.includes(scope)) {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.queue.unsupported-scope',
+      `${driver} (${this.name}) does not run with the connection scope ${scope}`,
+      {
+        queue: this.name,
+        driver,
+        scope,
+        scopes: [...this.connectionScopes],
+        hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
+        fix: `Leave connectionScope out of the options of ${driver} (process), or use a driver that runs per request.`,
+      },
+    );
+  }
+
+  /** The `connectionScope` of the options; `process` without it. */
+  private _queueScopeOf(options: O): QueueConnectionScope {
+    return options.connectionScope ?? 'process';
+  }
+
+  /**
    * The attached connection of the root driver a driver built on it shares (`dsr.5.5`): of the same
    * class as `own` (the connection the driver would open), without `.native(...)`, and with the
    * same connection parameters, compared after the config is resolved; when a connection opens
-   * (`eager`) is no parameter, so a root that opens at start is shared too. `undefined` when none
-   * matches; the driver then opens `own`.
+   * (`eager`) is no parameter, so a root that opens at start is shared too, and `connectionScope`
+   * `process` is the default it names. `undefined` when none matches; the driver then opens `own`.
    * @throws {DeveloperError} `leyyo.queue.ambiguous-share` when several match.
    */
   protected shareOf<R extends QueueRoot>(own: R, attached: readonly R[]): R | undefined {
@@ -868,19 +914,46 @@ export abstract class QueueBase<
 
   /**
    * The connection parameters of a root connection, compared by `shareOf`: its options without
-   * `eager`, which says when it opens, not to what (found by timeseries-mono, 2026-11-27).
+   * `eager`, which says when it opens, not to what (found by timeseries-mono, 2026-11-27), and
+   * with `connectionScope` `process` taken as the default it is, so a root that names it still
+   * matches one that leaves it out (sql-22).
    */
   private _queueParametersOf(root: QueueRoot): unknown {
     const parameters: Record<string, unknown> = { ...root.$leyyo.options() };
     delete parameters['eager'];
+    if (parameters['connectionScope'] === 'process') {
+      delete parameters['connectionScope'];
+    }
     return plain(parameters);
   }
 
   /**
-   * The client of the driver's library, for what Leyyo does not offer.
+   * The client of the driver's library, for what Leyyo does not offer. With `connectionScope`
+   * `process` it is one object for the process; with `request` it may be the client of the
+   * current request only: read it where it is used, never keep it in a field or across requests
+   * (Workers refuse a socket of another request).
    * @throws {DeveloperError} `leyyo.queue.not-open` before the connection is open.
    */
   abstract get native(): N;
+
+  /**
+   * How long the client of the connection lives: `process` (default), one client opened once and
+   * shared by every call until shutdown, so `native` is the same object for every call; `request`,
+   * one client per request (an edge driver), so `native` belongs to the request that reads it and
+   * is never kept beyond it. Read from the options, so after the config is loaded for a config
+   * source.
+   */
+  get connectionScope(): QueueConnectionScope {
+    return this._queueScopeOf(this.resolved());
+  }
+
+  /**
+   * The connection scopes the driver runs: `process` only; a driver that opens a client per
+   * request adds `request`. Asked while the connection is built, so a getter, never a field.
+   */
+  protected get connectionScopes(): readonly QueueConnectionScope[] {
+    return PROCESS_SCOPE;
+  }
 
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;

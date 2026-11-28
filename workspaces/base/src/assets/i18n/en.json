@@ -1,4 +1,8 @@
 {
+  "leyyo.queue.QueueConnectionScope": {
+    "process": "One client for the process",
+    "request": "One client per request"
+  },
   "leyyo.queue.DeliveryMode": {
     "pull": "Pull",
     "push": "Push"
