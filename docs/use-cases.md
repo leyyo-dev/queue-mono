@@ -520,8 +520,9 @@ QueuePgboss.create('reports')
   finds it open right after the start. `eager: false` or `QUEUE_EAGER=false` leaves it for its
   first use, to test the lazy path.
 - `connectionScope` (`process`, `request`) is in the options already, so a driver that opens a
-  client per request on an edge runtime comes later without changing the API; the open on the
-  first add stays as it is. Workers have no rule under `request` yet (an open decision).
+  client per request on an edge runtime comes later without changing the API; the open on the first
+  add stays as it is. A connection of the `request` scope never opens at start, and a pulling worker
+  on one stops the start; a pushed worker is allowed.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
@@ -536,6 +537,13 @@ refused at attach, or at start when the options come from a config, never ignore
 
 **queue-e251** queue-t248 — A driver that lists `request` in its `connectionScopes` runs per
 request, and a connection of that scope still opens on its first add.
+
+**queue-d252** queue-t248 — `eager` with `connectionScope: 'request'`: refused
+(`leyyo.queue.eager-request`), the option at attach, its driver's key at start, or
+`QUEUE_EAGER=true` at start; never ignored.
+
+**queue-d253** queue-t248 — A pulling worker on a connection of the request scope: the start fails
+(`leyyo.queue.request-inbound`), also for a worker that is held back or lazy.
 
 ## Web pods and worker pods from one image
 

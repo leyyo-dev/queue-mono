@@ -46,6 +46,13 @@ queues.get(); // the `main` connection
   `QueueBase`; its setup takes one `.configure(...)` (the options, or the config's token, class or
   an arrow returning it), an optional `.native(...)` with the library's own options, and
   `.attach()`. The name is `main` without one; another name reads `QUEUE_{DRIVER}_{NAME}_*`.
+- A config reference the driver cannot read is a developer error with core's keys, the same in every
+  area: `leyyo.core.config.no-config` when the setup is built (`.attach()`, or the start for a setup
+  that is not attached) and the driver has no config, so it takes options only, or its config is not
+  a `@Config` class (for a name other than `main`); `leyyo.core.config.wrong-config` when the
+  options are read at start and the reference names another driver's config. Both carry `area`
+  (`queue`) and `name` (the connection) in their params; `wrong-config` adds `expected` and
+  `actual`, the two config classes.
 - `retries` (3), `retryDelayMs` (1000) and `isBackoff` (the wait doubles before each further try)
   are options of every driver (`QUEUE_{DRIVER}_RETRIES`, ...). A job may give its own.
 - `jobTimeoutMs` (900000, 15 minutes; 1000 to 86400000, `QUEUE_{DRIVER}_JOB_TIMEOUT_MS`) is how
@@ -721,10 +728,16 @@ the config is loaded for a connection that reads its config.
   `connectionScopes`.
 - The scope does not change when a connection opens: a `process` connection without a pulling worker
   is still left for its first add unless it is eager.
-- A current limit: workers have no rule under `request` yet. A worker reads for as long as the
-  process runs, past any request, so how it would run with a client per request is still open. Until
-  that rule exists, `request` is for a connection that only adds jobs; the base checks only that the
-  driver lists the scope, not whether workers are mounted on the connection.
+- A connection of the `request` scope never opens at start: `eager: true` in its options, or
+  `QUEUE_{DRIVER}_EAGER` in its driver's config, is the developer error `leyyo.queue.eager-request`,
+  at `.attach()` for options in code or at start for a config, and `QUEUE_EAGER=true` fails the
+  start with it too while such a connection is attached.
+- A worker that takes its jobs from the connection (pull, the default) is refused on a connection of
+  the `request` scope: the start fails with the developer error `leyyo.queue.request-inbound`, for a
+  held or a lazy worker too. A worker holds its consumer open for the life of the process, while a
+  client of that scope closes with its request. Pushed workers (`workers.useMode('push')`) take
+  nothing from the connection and are allowed, and so is a class without a worker method, so a
+  connection of the `request` scope adds jobs, and runs them only when a platform pushes them.
 
 ## Developer error codes
 
@@ -741,6 +754,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.duplicate-name`                 | A queue connection of this name is already attached                                              |
 | `leyyo.queue.duplicate-queue`                | ${name} is run by both ${other} and ${target}                                                    |
 | `leyyo.queue.duplicate-worker`               | The lazy worker ${fqn} is declared twice                                                         |
+| `leyyo.queue.eager-request`                  | ${driver} (${this.name}) opens a client per request, so it cannot open at start                  |
 | `leyyo.queue.invalid-flow`                   | Invalid flow: ${reason}                                                                          |
 | `leyyo.queue.invalid-data-version`           | A data version is a positive integer                                                             |
 | `leyyo.queue.invalid-name`                   | A queue connection name is kebab-case                                                            |
@@ -773,6 +787,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.not-found`                      | No queue connection of this name                                                                 |
 | `leyyo.queue.not-push`                       | The worker takes its jobs from the queue itself                                                  |
 | `leyyo.core.setup.repeated-option`           | .${method}() can be called once on a queue setup                                                 |
+| `leyyo.queue.request-inbound`                | The worker ${name} takes its messages on ${connection}, which opens a client per request         |
 | `leyyo.queue.reserved-header`                | The connection writes this header                                                                |
 | `leyyo.queue.unsupported-scope`              | ${driver} (${this.name}) does not run with the connection scope ${scope}                         |
 

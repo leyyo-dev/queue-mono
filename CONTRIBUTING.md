@@ -250,10 +250,12 @@ to one of them is made in all four:
 - Connection scope (sql-22, 2026-11-28): `connectionScope` of the options (`{Area}ConnectionScope`,
   `process` or `request`), given in code only; `connectionScopes` of the driver says which it runs,
   and the base refuses another at attach (options in code) or at the config read
-  (`leyyo.{area}.unsupported-scope`). Every driver runs `process` only. `request` waits for a rule
-  for the readers (consumers, workers, subscribers), which live past any request (open decision).
-  A driver built on another area's connection compares `connectionScope: 'process'` as no value in
-  `shareOf`, so naming the default on one side still shares.
+  (`leyyo.{area}.unsupported-scope`). Every driver runs `process` only. With `request` the base
+  refuses `eager` (the option, the driver's key or `QUEUE_EAGER`; `leyyo.queue.eager-request`) and,
+  at start, a reader that pulls from the connection (`leyyo.queue.request-inbound`), as a reader
+  lives past any request. A driver built on another area's connection compares
+  `connectionScope: 'process'` as no value in `shareOf`, so naming the default on one side still
+  shares.
 - Waits between tries come from `@leyyo/util-retry` (`retryTool.delayOf`, `retryTool.wait`), never
   a local copy (`prd.5.4`); reconnects and receive loops spread their waits by ±20 %.
 - Developer error keys are plain string literals (`err.2.4`), also for a family of keys
