@@ -45,6 +45,8 @@ npm install --save-dev vitest @leyyo/queue-testing
 
 ```ts
 import { queueSuite } from '@leyyo/queue-testing';
+
+queueSuite(2, async (prefix) => ({ queue, dispose }), 20_000);
 ```
 
 It is a test package: a dev dependency of tests only, never a dependency of production code, so
@@ -53,4 +55,9 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/queue/testing`.
 
 ## Exports
 
-- `queueSuite`
+- `queueSuite`: the behaviour every queue driver must have; a driver without job states, priorities, progress or cancel is checked on what its handlers see and on the errors it must give.
+
+Types:
+
+- `QueueSuiteFactory`: opens a connection; `prefix` is unique per call, so suites never share queues.
+- `QueueSuiteTarget`: a connected queue, with how to clean up afterwards.

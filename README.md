@@ -36,13 +36,14 @@ the data version as headers, and every job runs in a context of its own. Events 
 broker (leyyo/broker-mono), signals every instance must see through pub/sub (leyyo/pubsub-mono).
 Each workspace versions on its own.
 
-| Workspace | Folder              | Package               | What it is                                                    |
-| --------- | ------------------- | --------------------- | ------------------------------------------------------------- |
-| base      | `workspaces/base`   | `@leyyo/queue`        | the queue base, a memory queue and the shared driver tests    |
-| bullmq    | `workspaces/bullmq` | `@leyyo/queue-bullmq` | BullMQ in Redis, on the ioredis of `@leyyo/cache-ioredis`     |
-| pgboss    | `workspaces/pgboss` | `@leyyo/queue-pgboss` | pg-boss in PostgreSQL, on a database of `@leyyo/sql-postgres` |
-| aws       | `workspaces/aws`    | `@leyyo/queue-aws`    | Amazon SQS, through the AWS SDK                               |
-| qstash    | `workspaces/qstash` | `@leyyo/queue-qstash` | Upstash QStash: jobs pushed to a route of `@leyyo/server`     |
+| Workspace | Folder               | Package                | What it is                                                         |
+| --------- | -------------------- | ---------------------- | ------------------------------------------------------------------ |
+| base      | `workspaces/base`    | `@leyyo/queue`         | the queue base and a memory queue                                  |
+| testing   | `workspaces/testing` | `@leyyo/queue-testing` | the shared driver tests, on Vitest; a dev dependency of tests only |
+| bullmq    | `workspaces/bullmq`  | `@leyyo/queue-bullmq`  | BullMQ in Redis, on the ioredis of `@leyyo/cache-ioredis`          |
+| pgboss    | `workspaces/pgboss`  | `@leyyo/queue-pgboss`  | pg-boss in PostgreSQL, on a database of `@leyyo/sql-postgres`      |
+| aws       | `workspaces/aws`     | `@leyyo/queue-aws`     | Amazon SQS, through the AWS SDK                                    |
+| qstash    | `workspaces/qstash`  | `@leyyo/queue-qstash`  | Upstash QStash: jobs pushed to a route of `@leyyo/server`          |
 
 pg-boss is the default driver. BullMQ needs a Redis that keeps its data (AOF), never the cache
 Redis, which loses everything when it restarts.
