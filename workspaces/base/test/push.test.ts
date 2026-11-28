@@ -40,6 +40,24 @@ class ResizeImage {
 
 const resized: string[] = [];
 
+class NotifyUser {
+  @Field('leyyo.core.Email')
+  to!: string;
+}
+
+const notified: string[] = [];
+
+@Worker()
+class NotifyWorker {
+  @OnJob('emails.notify-user')
+  @Input(NotifyUser)
+  @Output('undefined')
+  notify(data: NotifyUser): Promise<void> {
+    notified.push(data.to);
+    return Promise.resolve();
+  }
+}
+
 @Worker()
 class ImageWorker {
   @OnJob('images.resize-image')
@@ -57,6 +75,7 @@ afterEach(async () => {
   queues.$testReset();
   logger.$testReset();
   resized.length = 0;
+  notified.length = 0;
 });
 
 describe('push delivery', () => {
@@ -189,5 +208,33 @@ describe('push delivery', () => {
     const [late] = await workers.deliver('images.resize-image', [received('c', { path: '/c' })]);
     assert.ok(late !== undefined && !late.isOk && !late.isFinal);
     assert.ok(late.error instanceof QueueWorkerStoppedError);
+  });
+
+  test('[queue-t249] a pushed job runs the input check of a pulled one: data that breaks it fails for good, unrun', async () => {
+    const queue = await open();
+    await workers.mount({ workers: [NotifyWorker] });
+    const pulled = await queue.add('emails.notify-user', {
+      data: { to: 'not an address' },
+      retries: 3,
+    });
+    await testTool.settle(20);
+    testMatch.like(await queue.findJob('emails.notify-user', pulled), {
+      state: 'failed',
+      attempts: 1,
+    });
+    await workers.stop();
+    workers.$testReset();
+
+    workers.useMode('push');
+    await workers.mount({ workers: [NotifyWorker] });
+    const outcomes = await workers.deliver('emails.notify-user', [
+      received('a', { to: 'not an address' }),
+      received('b', { to: 'a@example.com' }),
+    ]);
+    const [bad, good] = outcomes;
+    assert.ok(bad !== undefined && !bad.isOk && bad.isFinal);
+    assert.ok(bad.error instanceof ValidationError);
+    assert.ok(good?.isOk);
+    testMatch.same(notified, ['a@example.com']);
   });
 });

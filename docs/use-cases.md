@@ -28,8 +28,8 @@ const id = await queues.get().add('emails.send-welcome', { data: { userId }, del
 
 - A service with PostgreSQL gets a job queue with no new server.
 - pg-boss shares an attached `SqlPostgres` with the same parameters, also one that opens at
-  bootstrap (`SQL_POSTGRES_EAGER`), and its config falls back to `SQL_POSTGRES_*`, so nothing is
-  configured twice.
+  bootstrap (`SQL_POSTGRES_EAGER`) or names the default `connectionScope: 'process'`, and its
+  config falls back to `SQL_POSTGRES_*`, so nothing is configured twice.
 - On pg-boss a worker wakes as soon as a job is added, by any process (`NOTIFY leyyo_queue`),
   instead of waiting for the next poll.
 - Every driver passes the same shared suite (`queueSuite`), so the API means the same everywhere.
@@ -519,6 +519,9 @@ QueuePgboss.create('reports')
 - The memory queue of the tests (`QueueMemory`) opens at bootstrap, as it loads nothing: a test
   finds it open right after the start. `eager: false` or `QUEUE_EAGER=false` leaves it for its
   first use, to test the lazy path.
+- `connectionScope` (`process`, `request`) is in the options already, so a driver that opens a
+  client per request on an edge runtime comes later without changing the API; the open on the
+  first add stays as it is. Workers have no rule under `request` yet (an open decision).
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
@@ -527,6 +530,12 @@ worker on a driver that only adds jobs is a mistake of the setup, so it stops th
 (`leyyo.core.connections.inbound-on-outbound`).
 
 **queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
+
+**queue-dNEW1** queue-t247 — `connectionScope: 'request'` on a driver that runs `process` only:
+refused at attach, or at start when the options come from a config, never ignored.
+
+**queue-eNEW2** queue-t248 — A driver that lists `request` in its `connectionScopes` runs per
+request, and a connection of that scope still opens on its first add.
 
 ## Web pods and worker pods from one image
 
