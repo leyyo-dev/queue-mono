@@ -45,7 +45,9 @@ export class QueueHost {
    * jobs, but nothing takes them. It also registers the main thread's side of the relay that adds
    * for isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does
    * nothing: the worker opens no connection, starts no worker, and its adds go to the main thread.
-   * @throws {DeveloperError} the checks of `workers.prepare` and `workers.mount`.
+   * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of
+   * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`) and
+   * `workers.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {

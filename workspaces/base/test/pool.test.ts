@@ -42,7 +42,7 @@ describe('configure', () => {
   test('[queue-t100] the memory queue has no config to read', () => {
     assert.equal(
       testTool.codeOf(() => QueueMemory.create('ref').configure('leyyo.x.Config').attach()),
-      'leyyo.queue.no-config',
+      'leyyo.core.config.no-config',
     );
   });
 

@@ -31,7 +31,7 @@ export interface QueueSetupLeyyo<D extends QueueBase> {
   /**
    * Creates the queue without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `queues`; the package opens and closes it.
-   * @throws {DeveloperError} `leyyo.queue.missing-options`, `leyyo.queue.no-config`,
+   * @throws {DeveloperError} `leyyo.queue.missing-options`, `leyyo.core.config.no-config`,
    * `leyyo.core.setup.attached`.
    */
   build(): D;
@@ -138,7 +138,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * Creates the queue and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.queue.missing-options` without
-   * `.configure(...)`, `leyyo.queue.no-config`, `leyyo.core.setup.attached`,
+   * `.configure(...)`, `leyyo.core.config.no-config`, `leyyo.core.setup.attached`,
    * `leyyo.queue.duplicate-name` and the checks of the queue.
    */
   attach(): D {

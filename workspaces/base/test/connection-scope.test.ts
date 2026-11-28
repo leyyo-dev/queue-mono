@@ -6,7 +6,9 @@ import {
   QueueConnectionScopeItems,
   QueueHost,
   QueueSetup,
+  Worker,
   queues,
+  OnJob,
   workers,
   type QueueConnectionScope,
   type QueueSettings,
@@ -58,6 +60,23 @@ class ScopedMemory extends QueueMemory {
   }
 }
 
+/** A memory queue with a config whose driver runs per request, as an edge driver would. */
+class ScopedEdgeMemory extends ScopedMemory {
+  static scopedEdge(
+    name?: string,
+  ): QueueSetup<ScopedEdgeMemory, QueueMemoryOptions, ScopedMemoryConfig> {
+    return new QueueSetup<ScopedEdgeMemory, QueueMemoryOptions, ScopedMemoryConfig>(
+      name,
+      (settings, n) => new ScopedEdgeMemory(n, settings),
+      ScopedMemoryConfig,
+    );
+  }
+
+  protected override get connectionScopes(): readonly QueueConnectionScope[] {
+    return ['process', 'request'];
+  }
+}
+
 /** A memory queue that opens a client per request, as an edge driver would. */
 class EdgeMemory extends QueueMemory {
   static edge(name?: string): QueueSetup<EdgeMemory, QueueMemoryOptions> {
@@ -106,7 +125,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[queue-t248] a driver that runs per request takes the request scope; every scope has a text', async () => {
+  test('[queue-t248] a driver that runs per request takes the request scope, never eager nor under a worker; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -123,5 +142,46 @@ describe('connection scope', () => {
       'leyyo.queue.QueueConnectionScope'
     ];
     testMatch.same(Object.keys(texts ?? {}).sort(), [...QueueConnectionScopeItems].sort());
+
+    // Eager with request: refused at attach, and at start from the driver's key or QUEUE_EAGER.
+    await reset();
+    assert.equal(
+      testTool.codeOf(() =>
+        EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: true }).attach(),
+      ),
+      'leyyo.queue.eager-request',
+    );
+    await reset();
+    ScopedEdgeMemory.scopedEdge().configure(ScopedMemoryConfig).attach();
+    config.load({ sources: [testTool.source({ QUEUE_SCOPED_MEMORY_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      'leyyo.queue.eager-request',
+    );
+    await reset();
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    config.load({ sources: [testTool.source({ QUEUE_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      'leyyo.queue.eager-request',
+    );
+
+    // A worker on a connection of the request scope: refused at start. Last: the class
+    // stays registered.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: false }).attach();
+    @Worker({ connection: 'edge' })
+    class EdgeWorker {
+      @OnJob('mails.send-mail')
+      run(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+    assert.equal(
+      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      'leyyo.queue.request-inbound',
+    );
+    assert.equal(EdgeWorker.name, 'EdgeWorker');
   });
 });

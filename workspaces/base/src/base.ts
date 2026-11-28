@@ -160,6 +160,8 @@ export interface QueueBaseLeyyo<O> {
   /**
    * Whether the connection opens at start also without workers: `QUEUE_EAGER`, else its own
    * `eager`. Reads its options (after the config load).
+   * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection
+   * of the request scope.
    */
   isEager(): boolean;
   /**
@@ -794,10 +796,7 @@ export abstract class QueueBase<
   get $leyyo(): QueueBaseLeyyo<O> {
     this._queueLeyyo ??= {
       options: () => this.resolved(),
-      isEager: () =>
-        this._queueAreaSettings()?.eager ??
-        (this.resolved().eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) ===
-          true,
+      isEager: () => this._queueIsEager(),
       isListening: () =>
         this._queueAreaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._queueLibrary,
@@ -813,7 +812,7 @@ export abstract class QueueBase<
   /**
    * The options, resolved once: those given in code, or the values of the config, read after the
    * config is loaded. Drivers read them when they connect.
-   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.queue.wrong-config`,
+   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.core.config.wrong-config`,
    * `leyyo.queue.invalid-options`, `leyyo.queue.unsupported-scope`.
    */
   protected resolved(): O {
@@ -839,12 +838,16 @@ export abstract class QueueBase<
   }
 
   /**
-   * Refuses a `connectionScope` the driver does not run.
-   * @throws {DeveloperError} `leyyo.queue.unsupported-scope`.
+   * Refuses a `connectionScope` the driver does not run, and `eager: true` (option or driver key)
+   * with `request`.
+   * @throws {DeveloperError} `leyyo.queue.unsupported-scope`, `leyyo.queue.eager-request`.
    */
   private _queueCheckScope(options: O): void {
     const scope = this._queueScopeOf(options);
     if (this.connectionScopes.includes(scope)) {
+      if (scope === 'request' && options.eager === true) {
+        this._queueRefuseEagerRequest('eager');
+      }
       return;
     }
     const driver = this.constructor.name;
@@ -859,6 +862,46 @@ export abstract class QueueBase<
         hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
         fix: `Leave connectionScope out of the options of ${driver} (process), or use a driver that runs per request.`,
       },
+    );
+  }
+
+  /**
+   * Refuses opening a request-scoped connection at start: it has no request to belong to.
+   * @throws {DeveloperError} `leyyo.queue.eager-request`.
+   */
+  private _queueRefuseEagerRequest(source: 'eager' | 'QUEUE_EAGER'): never {
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.queue.eager-request',
+      `${driver} (${this.name}) opens a client per request, so it cannot open at start`,
+      {
+        queue: this.name,
+        driver,
+        source,
+        hint: 'A connection of the request scope opens a client for each request and closes it with the request; at start there is no request, so eager has nothing to open.',
+        fix:
+          source === 'eager'
+            ? `Leave eager out of the options and the config of ${driver} (${this.name}), or leave connectionScope out (process).`
+            : `Leave QUEUE_EAGER out where ${this.name} runs per request, or leave connectionScope out of its options (process).`,
+      },
+    );
+  }
+
+  /**
+   * Whether the connection opens at start: `QUEUE_EAGER`, else its own `eager`, else the driver's
+   * default.
+   * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of the
+   * request scope.
+   */
+  private _queueIsEager(): boolean {
+    const area = this._queueAreaSettings()?.eager;
+    const options = this.resolved();
+    if (area === true && this._queueScopeOf(options) === 'request') {
+      this._queueRefuseEagerRequest('QUEUE_EAGER');
+    }
+    return (
+      area ??
+      (options.eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) === true
     );
   }
 

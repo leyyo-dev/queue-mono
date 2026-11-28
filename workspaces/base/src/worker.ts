@@ -217,7 +217,8 @@ export interface WorkerPool {
    * `leyyo.queue.lazy-without-unit` when no unit lists its FQN, and
    * `leyyo.queue.lazy-declared-twice` for its class imported before the start with options on
    * `@Worker` or `@OnJob`; `leyyo.queue.duplicate-worker` for a record that `workers.lazy`
-   * declares too, and `leyyo.queue.no-queues` for a record without a queue.
+   * declares too, `leyyo.queue.no-queues` for a record without a queue, and
+   * `leyyo.queue.request-inbound` for a pulling worker on a connection of the request scope.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('worker')`, registered by
    * `src/leyyo.lazy.gen.ts`) starts its queues from the record, importing nothing, and loads on its
@@ -449,6 +450,9 @@ class WorkerPoolImpl implements WorkerPool {
       // The class runs the jobs of the connection (`usedBy` of /infra/ready). A pushed worker
       // takes nothing from it, so it opens nothing at start and is never held back; nor does a
       // class without a worker method.
+      if (mode !== 'push' && entries.length > 0) {
+        this._checkScope(name, queue);
+      }
       if (mode === 'push' || entries.length === 0) {
         connection?.use(name);
         prepared.push(...entries);
@@ -858,6 +862,27 @@ class WorkerPoolImpl implements WorkerPool {
    */
   private _recordDataOf(cls: AnyClass): LazyHostData {
     return lazyRecords.hostDataOf(cls, { host: workerDef, method: onJobDef });
+  }
+
+  /**
+   * Refuses a worker that takes its messages on a connection of the request scope: it holds its
+   * consumer open for the life of the process, a client of that scope lives for one request.
+   * @throws {DeveloperError} `leyyo.queue.request-inbound`.
+   */
+  private _checkScope(name: string, connection: string): void {
+    if (queues.get(connection).connectionScope !== 'request') {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.queue.request-inbound',
+      `The worker ${name} takes its messages on ${connection}, which opens a client per request`,
+      {
+        connection,
+        worker: name,
+        hint: 'A worker holds its consumer open for the life of the process; a connection of the request scope closes its client with each request, so the consumer would close with it.',
+        fix: `Mount the worker on a connection of the process scope (leave connectionScope out of ${connection}), or run its jobs with mode: 'push'.`,
+      },
+    );
   }
 
   /**
