@@ -531,10 +531,10 @@ worker on a driver that only adds jobs is a mistake of the setup, so it stops th
 
 **queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
 
-**queue-dNEW1** queue-t247 — `connectionScope: 'request'` on a driver that runs `process` only:
+**queue-d250** queue-t247 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.
 
-**queue-eNEW2** queue-t248 — A driver that lists `request` in its `connectionScopes` runs per
+**queue-e251** queue-t248 — A driver that lists `request` in its `connectionScopes` runs per
 request, and a connection of that scope still opens on its first add.
 
 ## Web pods and worker pods from one image
