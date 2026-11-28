@@ -99,7 +99,7 @@ token with QStash, so a wrong token shows there. `QUEUE_QSTASH_LISTENERS=off` (o
 
 ## Tests
 
-The shared suite of `@leyyo/queue/testing/suite` runs against the local server of
+The shared suite of `@leyyo/queue-testing` runs against the local server of
 `npx @upstash/qstash-cli dev` when `QUEUE_QSTASH_BASE_URL` is set (with `_TOKEN`,
 `_CURRENT_SIGNING_KEY` and `_NEXT_SIGNING_KEY`, which the server prints); QStash delivers to a server
 of the test process on `localhost` (the local server does not deliver to `127.0.0.1`).

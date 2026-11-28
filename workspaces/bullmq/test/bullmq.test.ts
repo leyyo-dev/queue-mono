@@ -1,7 +1,7 @@
 import { describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
-import { queueSuite } from '@leyyo/queue/testing/suite';
+import { queueSuite } from '@leyyo/queue-testing';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 

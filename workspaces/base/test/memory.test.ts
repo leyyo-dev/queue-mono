@@ -1,5 +1,5 @@
 import { QueueMemory } from '@leyyo/queue/testing';
-import { queueSuite } from '@leyyo/queue/testing/suite';
+import { queueSuite } from '@leyyo/queue-testing';
 
 queueSuite(2, async (prefix) => {
   const queue = QueueMemory.create(prefix).configure({}).attach();

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe } from 'vitest';
 import { config, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { FetchProvider } from '@leyyo/http-fetch';
-import { queueSuite } from '@leyyo/queue/testing/suite';
+import { queueSuite } from '@leyyo/queue-testing';
 import { QueueQstash } from '@leyyo/queue-qstash';
 import { httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';

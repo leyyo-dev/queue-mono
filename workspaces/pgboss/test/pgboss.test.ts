@@ -1,5 +1,5 @@
 import { describe } from 'vitest';
-import { queueSuite } from '@leyyo/queue/testing/suite';
+import { queueSuite } from '@leyyo/queue-testing';
 import { QueuePgboss } from '@leyyo/queue-pgboss';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { server } from './server.ts';

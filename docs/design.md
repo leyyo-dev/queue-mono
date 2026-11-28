@@ -39,7 +39,7 @@ READMEs keep the reference of each package; this file gathers the reasons.
   nothing is configured twice; `eager` says when a connection opens, not to what, so it is left out
   of the comparison and a root that opens at bootstrap is shared too. BullMQ takes ioredis as a peer, so the process keeps one copy of it.
 - There is no `queue-contracts` and no `queue-types`.
-- `@leyyo/queue/testing` holds `QueueMemory`, `@leyyo/queue/testing/suite` the shared `queueSuite`,
+- `@leyyo/queue/testing` holds `QueueMemory`, `@leyyo/queue-testing` the shared `queueSuite`,
   so `/testing` loads without Vitest.
 
 ## 3. Lifecycle

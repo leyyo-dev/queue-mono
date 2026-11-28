@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { queueSuite } from '@leyyo/queue/testing/suite';
+import { queueSuite } from '@leyyo/queue-testing';
 import { QueueAws } from '@leyyo/queue-aws';
 import { sqs } from '@leyyo/queue-aws/sdk';
 
