@@ -1,5 +1,6 @@
 import {
   DeveloperError,
+  isolated,
   stereotypes,
   type HookTransport,
   type HookAddOptions,
@@ -8,6 +9,7 @@ import {
 } from '@leyyo/core';
 import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
+import { QueueRelayStub } from './relay-stub.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -25,8 +27,11 @@ if (!stereotypes.has('queue')) {
 /** The queue connections of the process, by name. */
 export interface QueuePool {
   /**
-   * The connection of the name (`main` when none is given).
-   * @throws {DeveloperError} `leyyo.queue.not-found` when there is none.
+   * The connection of the name (`main` when none is given). In an isolated worker of `@leyyo/core`
+   * a name the worker did not attach answers a stub of the main thread's connection of that name:
+   * it opens nothing, and its adds and its calls on jobs (`listFailed`, `retryFailed`,
+   * `removeFailed`, `findJob`, `cancel`) are made on the main thread (common-1683).
+   * @throws {DeveloperError} `leyyo.queue.not-found` when there is none (on the main thread).
    */
   get(name?: string): QueueBase;
   /** The connection of the name, or `undefined`. */
@@ -104,9 +109,20 @@ class QueuePoolImpl implements QueuePool {
 
   private readonly _connections = new Map<string, QueueBase>();
   private readonly _pending = new Set<object>();
+  /** The stubs of the main thread's connections, in an isolated worker. */
+  private readonly _stubs = new Map<string, QueueRelayStub>();
 
   get(name = QUEUE_DEFAULT_NAME): QueueBase {
     const found = this._connections.get(name);
+    if (found === undefined && isolated.isWorker) {
+      // The worker's pool is its own: the connection is the main thread's (common-1683).
+      let stub = this._stubs.get(name);
+      if (stub === undefined) {
+        stub = new QueueRelayStub(name);
+        this._stubs.set(name, stub);
+      }
+      return stub;
+    }
     if (found === undefined) {
       throw new DeveloperError('leyyo.queue.not-found', 'No queue connection of this name', {
         name,
@@ -132,6 +148,7 @@ class QueuePoolImpl implements QueuePool {
   $testReset(): void {
     this._connections.clear();
     this._pending.clear();
+    this._stubs.clear();
     queueHooks.$testReset();
   }
 

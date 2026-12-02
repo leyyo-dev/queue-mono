@@ -937,6 +937,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       connectTimeoutMs: o.connectTimeoutMs,
       statementTimeoutMs: o.statementTimeoutMs,
       ssl: o.ssl,
+      // the exception from the transport policy goes with the server it is for; an unset one
+      // (`QUEUE_PGBOSS_INSECURE_REASON` missing) is none, and leaves the parameters as they are
+      ...(o.insecure?.reason === undefined ? {} : { insecure: { reason: o.insecure.reason } }),
     };
   }
 

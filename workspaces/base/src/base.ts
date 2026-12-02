@@ -1381,9 +1381,14 @@ export abstract class QueueBase<
 
   /**
    * A page of the failed jobs of a queue, the latest first.
+   * In an isolated worker it is made on the main thread's connection of the same name.
    * @throws {DeveloperError} `leyyo.queue.no-failed-jobs` on a driver that cannot list them.
    */
   async listFailed(target: MessagingTarget, query: FailedJobQuery = {}): Promise<FailedJobPage> {
+    if (queueRelay.isActive) {
+      // An isolated worker calls the main thread's open connection (common-1683).
+      return queueRelay.listFailed(this.name, target, query);
+    }
     const queue = this._queueFailedOf(target);
     // Out-of-range values are corrected, never refused (`pag.2.7`).
     const limit = Math.min(
@@ -1403,9 +1408,14 @@ export abstract class QueueBase<
   /**
    * Tries failed jobs of a queue again, from their first try; an id that is not a failed job of
    * the queue is skipped.
+   * In an isolated worker it is made on the main thread's connection of the same name.
    * @throws {DeveloperError} `leyyo.queue.no-failed-jobs`, `leyyo.queue.invalid-options`.
    */
   async retryFailed(target: MessagingTarget, ids: readonly string[]): Promise<void> {
+    if (queueRelay.isActive) {
+      // An isolated worker calls the main thread's open connection (common-1683).
+      return queueRelay.retryFailed(this.name, target, ids);
+    }
     const queue = this._queueFailedOf(target);
     this._queueCheckIds(ids);
     if (ids.length > 0) {
@@ -1415,9 +1425,14 @@ export abstract class QueueBase<
 
   /**
    * Removes failed jobs of a queue; an id that is not a failed job of the queue is skipped.
+   * In an isolated worker it is made on the main thread's connection of the same name.
    * @throws {DeveloperError} `leyyo.queue.no-failed-jobs`, `leyyo.queue.invalid-options`.
    */
   async removeFailed(target: MessagingTarget, ids: readonly string[]): Promise<void> {
+    if (queueRelay.isActive) {
+      // An isolated worker calls the main thread's open connection (common-1683).
+      return queueRelay.removeFailed(this.name, target, ids);
+    }
     const queue = this._queueFailedOf(target);
     this._queueCheckIds(ids);
     if (ids.length > 0) {
@@ -1430,11 +1445,16 @@ export abstract class QueueBase<
    * `delayMs` or waits for its next try is removed and never runs. A job that runs now finishes as
    * it would (its handler is never stopped by it), and a job that ended, or an id the queue never
    * had, is skipped. Answers whether the job was removed.
+   * In an isolated worker it is made on the main thread's connection of the same name.
    * @throws {DeveloperError} `leyyo.queue.no-cancel` on a driver that cannot remove a job by its
    * id (`hasCancel` is false: SQS, QStash), `leyyo.queue.invalid-options` for an empty id.
    * @throws {QueueUnavailableError} When the server does not answer.
    */
   async cancel(target: MessagingTarget, id: string): Promise<boolean> {
+    if (queueRelay.isActive) {
+      // An isolated worker calls the main thread's open connection (common-1683).
+      return queueRelay.cancel(this.name, target, id);
+    }
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     if (!this.hasCancel) {
@@ -1684,9 +1704,14 @@ export abstract class QueueBase<
   /**
    * What the queue knows about a job, or `undefined` when it has none (never added, or removed
    * after the time the system keeps finished jobs).
+   * In an isolated worker it is made on the main thread's connection of the same name.
    * @throws {DeveloperError} `leyyo.queue.no-job-state` on a driver that cannot tell.
    */
   async findJob(target: MessagingTarget, id: string): Promise<JobInfo | undefined> {
+    if (queueRelay.isActive) {
+      // An isolated worker calls the main thread's open connection (common-1683).
+      return queueRelay.findJob(this.name, target, id);
+    }
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     if (!this.hasJobState) {

@@ -309,8 +309,8 @@ export class MailDispatcher {
 
 A class marked `@Isolated()` of `@leyyo/core` runs its calls in a worker of their own (the README
 of `@leyyo/core`, "Isolated workers"); the scheduler runs its `@Lazy() @Isolated()` jobs so. A
-worker opens no queue connection: its adds go to the main thread, which adds the jobs on its open
-connection of the same name (`isolated.relay` of `@leyyo/core`, relay name `leyyo.queue.add`).
+worker opens no queue connection: its adds and its calls on jobs go to the main thread, which makes
+them on its open connection of the same name (`isolated.relay` of `@leyyo/core`).
 
 ```ts
 @Isolated()
@@ -323,11 +323,25 @@ export class MailReport {
 }
 ```
 
-- What goes to the main thread: the `@Enqueue` methods of a `@Dispatcher`, and `add`, `addMany`
-  and `addFlow` of a connection. The main thread adds on the connection the dispatcher names
-  (`main` without one); `QueueHost` registers that side at bootstrap and removes it at shutdown.
+- What goes to the main thread, under these relay names:
+
+  | Call                                                                   | Relay                       |
+  | ---------------------------------------------------------------------- | --------------------------- |
+  | the `@Enqueue` methods of a `@Dispatcher`, `add`, `addMany`, `addFlow` | `leyyo.queue.add`           |
+  | `listFailed`                                                           | `leyyo.queue.list-failed`   |
+  | `retryFailed`                                                          | `leyyo.queue.retry-failed`  |
+  | `removeFailed`                                                         | `leyyo.queue.remove-failed` |
+  | `findJob`                                                              | `leyyo.queue.find-job`      |
+  | `cancel`                                                               | `leyyo.queue.cancel`        |
+
+  The main thread makes the call on the connection the dispatcher or the connection names (`main`
+  without one); `QueueHost` registers these handlers at bootstrap and removes them at shutdown.
+
 - The worker gets the answer of the main thread: the id of the job, the ids of `addMany` in their
-  order, the ids of a flow by `ref`.
+  order, the ids of a flow by `ref`, the page of `listFailed` (`FailedJobPage`, its `failedAt` an
+  ISO text as the API says), the `JobInfo` of `findJob` or `undefined`, whether `cancel` removed
+  the job. The checks are the main thread's: a page out of range is corrected there, a wrong id or
+  queue name is refused there, a driver without failed jobs refuses there.
 - The jobs are added in the context of the worker's call: they carry the worker's correlation id,
   trace and propagated fields. The headers, the metrics and the queue policy are the main
   thread's, as for its own adds.
@@ -339,9 +353,13 @@ export class MailReport {
 - An abort of the worker's call rejects an add still waiting; an add the main thread already
   began is not stopped and the job may still be added.
 - In a worker `QueueHost` does nothing: no connection opens and no queue worker starts.
-- A connection taken by hand (`queues.get('mails')`) must be attached in the worker too, as the
-  worker has its own pool; its adds then go to the main thread as well. `listFailed`,
-  `retryFailed`, `findJob` and `cancel` are not relayed: call them on the main thread.
+- A connection taken by hand needs nothing attached in the worker: there `queues.get('mails')`
+  answers a stub of the main thread's connection of that name, which opens nothing and relays the
+  calls above (`queues.list()` stays empty). A name the main thread has not attached fails the
+  call with `leyyo.queue.not-found`. What only an open connection does (`native`, `connect`,
+  `ping`, `process`) is `leyyo.queue.relayed-connection` there; the stub's `has*` flags are all
+  `true`, since the main thread's driver decides. A connection attached in the worker itself
+  relays its calls the same way.
 
 ### Jobs pushed by a platform
 
