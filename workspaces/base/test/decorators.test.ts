@@ -2,6 +2,7 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   asl,
+  CALL_REQUEST,
   DeveloperError,
   Field,
   Input,
@@ -35,7 +36,13 @@ class SendWelcome {
   templateId!: number;
 }
 
-const got: { data: unknown; job: Job; correlationId: string | undefined; system: unknown }[] = [];
+const got: {
+  data: unknown;
+  job: Job;
+  correlationId: string | undefined;
+  system: unknown;
+  request: unknown;
+}[] = [];
 
 @Worker()
 class WelcomeMailWorker {
@@ -48,6 +55,7 @@ class WelcomeMailWorker {
       job: ctx.get(QUEUE_JOB),
       correlationId: asl.correlationId,
       system: messaging.system,
+      request: ctx.find(CALL_REQUEST),
     });
     return Promise.resolve();
   }
@@ -113,6 +121,20 @@ describe('worker', () => {
       ['emails.send-welcome'],
     );
     assert.equal(stereotypes.of(WelcomeMailWorker)?.kind, 'worker');
+  });
+
+  test('[queue-t257] the headers of a job are the request of its caller, names in lower case', async () => {
+    const queue = await open();
+    await workers.mount({ workers: [WelcomeMailWorker] });
+    await queue.add('emails.send-welcome', {
+      data: { to: 'a@b.c', templateId: 1 },
+      headers: { 'Idempotency-Key': 'k-1', Authorization: 'Bearer t-1' },
+    });
+    await testTool.settle(20);
+    testMatch.like(got[0]?.request, {
+      headers: { 'idempotency-key': 'k-1', authorization: 'Bearer t-1' },
+      query: {},
+    });
   });
 
   test('[queue-t70] data that breaks the input fails the job at once', async () => {

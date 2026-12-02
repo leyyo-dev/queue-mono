@@ -300,6 +300,10 @@ export class MailDispatcher {
 
 - Data that does not pass `@Input` is not added by a dispatcher, and fails a job at once in a
   worker. A queue has one worker method per process.
+- The headers of a job, names in lower case, are the request of its caller (`CALL_REQUEST` of
+  `@leyyo/core`), as the headers of a broker message are: middleware that reads the request
+  (`@Authenticate` of `@leyyo/security`, `@Idempotent` of `@leyyo/caller-idempotency`) reads what
+  the dispatcher sent (`queue.add(name, { data, headers: { 'idempotency-key': 'k-1' } })`).
 
 ### Dispatchers in an isolated worker
 

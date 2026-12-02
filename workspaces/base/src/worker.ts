@@ -1,5 +1,6 @@
 import {
   builtin,
+  CALL_REQUEST,
   compileHandler,
   connections,
   container as globalContainer,
@@ -990,9 +991,18 @@ class WorkerPoolImpl implements WorkerPool {
   /** Runs the method; an error result is thrown, so the connection tries the job again. */
   private async _handle(plan: HandlerPlan, job: Job): Promise<void> {
     // The plan joins the event context the connection opened, with its correlation id and
-    // messaging fields; the job itself stays in the handler context (ctx.6.2).
+    // messaging fields; the job itself stays in the handler context (ctx.6.2). Its headers are the
+    // caller's request (`CALL_REQUEST`), as a broker message's are, so middleware that reads the
+    // request (`@Authenticate`, `@Idempotent`) reads what the dispatcher sent.
+    const request = {
+      headers: Object.fromEntries(
+        Object.entries(job.headers).map(([name, value]) => [name.toLowerCase(), value]),
+      ),
+      query: {},
+    };
     const result = await plan.invoke(job.data, (ctx) => {
       ctx.setLocal(QUEUE_JOB, job);
+      ctx.setLocal(CALL_REQUEST, request);
     });
     if (!result.ok) {
       throw result.error;
