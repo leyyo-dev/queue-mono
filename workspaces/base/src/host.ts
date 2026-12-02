@@ -34,17 +34,19 @@ export class QueueHost {
   private _unserve: (() => void) | undefined;
 
   /**
-   * Reads the config of every attached connection (a wrong config stops the start, opened or
-   * not), prepares the workers, opens the connections a worker uses and the eager ones
+   * Reads the config of every attached connection (a wrong config stops the start, opened or not),
+   * prepares the workers, opens the connections a worker uses and the eager ones
    * (`.configure({ eager: true })`, `QUEUE_<DRIVER>_EAGER`, `QUEUE_EAGER`), registers their health
    * checks, declares the dispatchers, then starts the workers. Any other connection opens on its
    * first add (its driver loads its library then), and its health check is `UP` until then. A
-   * required connection that fails stops the start; an optional one (`.optional()`) is tried
-   * again in the background, and its workers start once it is back. In a task of `leyyo run` the
-   * workers are not started (`tasks.isTask`): the dispatchers are declared and the task may add
-   * jobs, but nothing takes them. It also registers the main thread's side of the relay that adds
-   * for isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does
-   * nothing: the worker opens no connection, starts no worker, and its adds go to the main thread.
+   * required connection that fails stops the start; an optional one (`.optional()`) is tried again
+   * in the background, and its workers start once it is back (the restore of its connection, run
+   * again with backoff while one of them fails; a developer error drops it; its check is `DOWN`
+   * meanwhile). In a task of `leyyo run` the workers are not started (`tasks.isTask`): the
+   * dispatchers are declared and the task may add jobs, but nothing takes them. It also registers
+   * the main thread's side of the relay that adds for isolated workers (`isolated.relay` of
+   * `@leyyo/core`); in an isolated worker it does nothing: the worker opens no connection, starts
+   * no worker, and its adds go to the main thread.
    * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of
    * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`) and
    * `workers.mount`.
@@ -99,7 +101,8 @@ export class QueueHost {
       area: 'queue',
       name: queue.name,
       open: () => queue.connect(),
-      probe: () => this._probe(queue),
+      probe: () => connections.probe(queue),
+      restore: () => this._restore(queue.name),
       unavailable: () => new QueueUnavailableError({ queue: queue.name, op: 'down' }),
       direction: queue.direction,
       isEager: queue.$leyyo.isEager(),
@@ -127,9 +130,10 @@ export class QueueHost {
   }
 
   /**
-   * The workers of a connection for its check: `DOWN` when one is down, with every worker and the
-   * workers held back (waiting for `workers.start`, never down) in the details; nothing (`UP`)
-   * when the pod has neither.
+   * The workers of a connection for its check: `DOWN` when one is down or a worker still waits
+   * for the connection (`waiting`), with every worker, the workers held back (waiting for
+   * `workers.start`, never down) and the waiting ones in the details; nothing (`UP`) when the pod
+   * has none of them.
    */
   private async _workersOf(
     connection: QueueBase,
@@ -137,12 +141,18 @@ export class QueueHost {
   ): Promise<{ status: 'UP' | 'DOWN'; details: Record<string, unknown> } | undefined> {
     const found = await connection.workers(signal);
     const held = this._heldOf(connection.name);
-    if (found.length === 0 && held === undefined) {
+    const waiting = workers.waiting(connection.name);
+    if (found.length === 0 && held === undefined && waiting.length === 0) {
       return undefined;
     }
     return {
-      status: found.some((w) => w.status === 'down') ? 'DOWN' : 'UP',
-      details: { ...(found.length === 0 ? {} : { workers: found }), ...held },
+      // A worker still waiting while the connection answers runs nothing: the check is DOWN.
+      status: found.some((w) => w.status === 'down') || waiting.length > 0 ? 'DOWN' : 'UP',
+      details: {
+        ...(found.length === 0 ? {} : { workers: found }),
+        ...held,
+        ...(waiting.length === 0 ? {} : { waiting }),
+      },
     };
   }
 
@@ -153,15 +163,13 @@ export class QueueHost {
   }
 
   /**
-   * Tells whether a connection known to be down is back; once it is, the workers that waited for
-   * it start (not in a task of `leyyo run`).
+   * Starts the workers that waited for a connection that was down (not in a task of `leyyo run`):
+   * the restore of its connection, run by the core each time it is back and again with backoff
+   * while one of them fails.
    */
-  private async _probe(queue: QueueBase): Promise<void> {
-    await connections.probe(queue);
-    // Up before the workers start, or their calls would fail at once again.
-    connections.find('queue', queue.name)?.report();
+  private async _restore(queue: string): Promise<void> {
     if (!tasks.isTask) {
-      await workers.mountWaiting(queue.name);
+      await workers.mountWaiting(queue);
     }
   }
 

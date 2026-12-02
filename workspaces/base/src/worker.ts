@@ -266,11 +266,17 @@ export interface WorkerPool {
   /** The worker classes held back at start, of one connection or of all, not started yet. */
   held(connection?: string): readonly string[];
   /**
-   * Starts the workers of an optional connection that was down when they were mounted;
-   * `QueueHost` calls it once the connection is back. A worker whose connection is still down
-   * keeps waiting.
+   * Starts the workers of an optional connection that was down when they were mounted: the restore
+   * of the connection (`ConnectionSpec.restore` of `@leyyo/core`), run by the core each time it is
+   * back. A worker that cannot start keeps waiting; the first error comes out, so the core runs it
+   * again with backoff (an unavailable error marks the connection down, and its return runs it
+   * again). A developer error (a mistake of the setup) never heals: that worker is dropped and
+   * logged as `error`.
+   * @throws {Error} the first error of a worker that could not start.
    */
   mountWaiting(connection: string): Promise<void>;
+  /** The worker classes waiting for their connection to take them, of one connection or of all. */
+  waiting(connection?: string): readonly string[];
   /**
    * Sets how the next `mount` starts the workers when its options say nothing: `push` where a
    * platform hands the jobs over (an edge queue consumer, a function triggered by a queue), so
@@ -525,6 +531,7 @@ class WorkerPoolImpl implements WorkerPool {
   }
 
   async mountWaiting(connection: string): Promise<void> {
+    let failure: { readonly error: unknown } | undefined;
     for (const entry of this._waiting.filter((w) => w.connection === connection)) {
       try {
         const processor = await queues.get(connection).process(entry.options);
@@ -532,13 +539,33 @@ class WorkerPoolImpl implements WorkerPool {
         this._add(entry.key, processor);
       } catch (e) {
         if (this._isDown(connection, e)) {
-          // Down again: the connection is tried again in the background and comes back here.
-          return;
+          // Down again: the core marks it down and runs this again once it is back.
+          throw e;
         }
-        this._waiting.splice(this._waiting.indexOf(entry), 1);
-        log.error('a worker could not start', e, { connection, worker: entry.target });
+        if (e instanceof DeveloperError) {
+          // A mistake of the setup never heals by trying again: dropped, loudly.
+          this._waiting.splice(this._waiting.indexOf(entry), 1);
+          log.error('a worker could not start', e, { connection, worker: entry.target });
+          continue;
+        }
+        // Kept waiting, never dropped: the core runs this again with backoff.
+        log.debug('a worker could not start', e, { connection, worker: entry.target });
+        failure ??= { error: e };
       }
     }
+    if (failure !== undefined) {
+      throw failure.error;
+    }
+  }
+
+  waiting(connection?: string): readonly string[] {
+    return [
+      ...new Set(
+        this._waiting
+          .filter((w) => connection === undefined || w.connection === connection)
+          .map((w) => w.cls),
+      ),
+    ];
   }
 
   async deliver(

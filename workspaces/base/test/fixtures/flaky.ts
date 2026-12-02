@@ -15,6 +15,8 @@ import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 export class FlakyQueue extends QueueMemory {
   failOpen: Error | undefined;
   isDropped = false;
+  /** The error its processors fail to start with while set (another than `isDropped`'s). */
+  failWork: Error | undefined;
 
   /** The setup of a flaky queue. */
   static flaky(name?: string): QueueSetup<FlakyQueue, QueueMemoryOptions> {
@@ -38,6 +40,9 @@ export class FlakyQueue extends QueueMemory {
   }
 
   protected override work(options: WireProcessOptions): Promise<WireProcessor> {
+    if (this.failWork !== undefined) {
+      return Promise.reject(this.failWork);
+    }
     return this.isDropped ? this._dropped('process') : super.work(options);
   }
 

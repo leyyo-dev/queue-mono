@@ -562,7 +562,10 @@ When it cannot open (at bootstrap or on its first call), it is logged once as do
 in the background; its calls (`add`, `addMany`, `findJob`, ...) fail at once with
 `QueueUnavailableError` until it is back, logged once too. A call that fails with
 `QueueUnavailableError` marks it down the same way. Its workers do not stop the start: they start
-once the connection is back. Its health check shows `required: false`, and `usedBy` lists its
+once the connection is back (started back through the restore of its connection, `ConnectionSpec.restore` of `@leyyo/core`): one that fails to start, with any error, keeps
+waiting and is tried again with backoff (1 s doubling up to 30 s), and the health check is `DOWN`
+with the waiting classes in `waiting` and `connection: 'restoring'` until all are started; a
+developer error (a mistake of the setup) is dropped and logged as `error`. Its health check shows `required: false`, and `usedBy` lists its
 `@Worker` and `@Dispatcher` classes.
 
 ## Health and metrics

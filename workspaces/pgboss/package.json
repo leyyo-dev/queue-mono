@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-pgboss",
-  "version": "2.0.32",
+  "version": "2.0.33",
   "description": "The pg-boss driver of the Leyyo job queue: jobs in PostgreSQL, on a database of @leyyo/sql-postgres",
   "keywords": [
     "leyyo",
@@ -61,13 +61,13 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.126",
+    "@leyyo/core": "^2.0.137",
     "@leyyo/queue": "^2.0.20",
     "@leyyo/sql": "^2.0.0",
     "@leyyo/sql-postgres": "^2.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.126",
+    "@leyyo/core": "^2.0.137",
     "@leyyo/queue": "*",
     "@leyyo/queue-testing": "*",
     "@leyyo/sql": "^2.0.0",

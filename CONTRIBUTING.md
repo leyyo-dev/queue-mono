@@ -257,6 +257,13 @@ to one of them is made in all four:
   Under `request` the driver's default eagerness is ignored: the connection never opens at start. A driver built on another area's connection compares
   `connectionScope: 'process'` as no value in `shareOf`, so naming the default on one side still
   shares.
+- Readers of an optional connection that was down (common-1590, 2026-12-02): the listeners,
+  workers and subscribers that wait for it are mounted by the restore of the connection
+  (`ConnectionSpec.restore` of `@leyyo/core`), which the core runs each time the connection is back
+  and again with backoff while it fails, whatever the error; `mountWaiting` keeps a reader that
+  fails and throws the first error, drops one only on a developer error, and the health check is
+  `DOWN` (`waiting`, `connection: 'restoring'`) until all are mounted. The host's probe only asks
+  the server (`connections.probe`).
 - Waits between tries come from `@leyyo/util-retry` (`retryTool.delayOf`, `retryTool.wait`), never
   a local copy (`prd.5.4`); reconnects and receive loops spread their waits by ±20 %.
 - Developer error keys are plain string literals (`err.2.4`), also for a family of keys
