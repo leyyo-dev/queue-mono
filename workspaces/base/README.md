@@ -552,6 +552,22 @@ data: {
   (`leyyo.queue.no-queues`), and a recorded concurrency that is no positive integer is
   `leyyo.queue.invalid-options`, as on `@OnJob`.
 
+#### A worker marked `@Lazy() @Isolated()`
+
+A lazy worker marked `@Isolated()` of `@leyyo/core` too (common-1463) is never loaded on the main
+thread: every job runs in a `worker_threads` worker of its own that ends after the job, so a rare
+heavy job frees what it imported. The main thread takes the job from the connection, with the
+queues and concurrency of the record, as for any lazy worker; the worker thread loads the class,
+compiles the `@OnJob` method of the job's queue and runs it in the event context the connection
+opened (correlation id, messaging fields, headers as `CALL_REQUEST`), with `ctx.get(QUEUE_JOB)`
+as on the main thread.
+
+- The job's `signal` (its timeout, the stop of its worker) aborts the worker thread's signal
+  (`isolated.signal`); `job.progress(percent)` there goes to the main thread, which saves it.
+- An error of the job is revived as its class and fails the try, which is retried as any.
+- Adds and publishes of the job go out on the main thread's connections (the relay above).
+- A job costs a worker start (about 70 ms plus the imports of the class); keep it for rare work.
+
 ## Optional connections
 
 Every connection is required: one that opens at bootstrap and cannot stops the start, and one

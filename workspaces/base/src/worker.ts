@@ -7,6 +7,8 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  isolated,
+  type IsolatedTarget,
   lazyFqnOf,
   lazyHost,
   lazyRecords,
@@ -70,7 +72,26 @@ interface LazyWorker {
   readonly concurrencies?: ReadonlyMap<string, number>;
   /** The compile options of `prepare`, which the load of the class uses. */
   compile: CompileOptions;
+  /**
+   * The class of a worker of `@Lazy() @Isolated()` (its record says `isolated`): every job runs in
+   * a worker thread of its own (`isolated.run`), which loads the class; this process never does.
+   */
+  readonly isolated?: IsolatedTarget;
 }
+
+/**
+ * A job of an isolated worker as it crosses into its worker thread: the job without its signal
+ * and its progress, which the worker thread takes from its call.
+ */
+type IsolatedJob = Omit<Job, 'signal' | 'progress'>;
+
+/** What the worker thread of an isolated job tells the main thread while the job runs. */
+interface IsolatedJobNotice {
+  readonly progress: number;
+}
+
+/** The name of the invoker that runs a job of an isolated worker in its worker thread. */
+const JOB_INVOKER = 'leyyo.queue.job';
 
 /** Options of `@Worker`; they hold for every queue of the class. */
 export interface WorkerOptions {
@@ -715,6 +736,10 @@ class WorkerPoolImpl implements WorkerPool {
         options: {
           queue: target,
           handler: async (job) => {
+            if (declared.isolated !== undefined) {
+              await this._runIsolated(declared.isolated, name, job);
+              return;
+            }
             const loaded = await host.load(container === undefined ? {} : { container });
             const plan = loaded.plans.get(name);
             if (plan === undefined) {
@@ -881,6 +906,10 @@ class WorkerPoolImpl implements WorkerPool {
       isRecorded: true,
       concurrencies,
       compile: {},
+      // The core registers an isolated record only with its URL.
+      ...(record.isolated === true && record.url !== undefined
+        ? { isolated: { fqn: record.fqn, url: record.url } }
+        : {}),
     };
   }
 
@@ -988,6 +1017,83 @@ class WorkerPoolImpl implements WorkerPool {
     }
   }
 
+  /**
+   * Runs a job of an isolated worker in a worker thread of its own (`isolated.run` through the
+   * invoker `leyyo.queue.job`), in the event context the connection opened, which the worker
+   * thread takes over: the job's signal aborts it, its progress comes back as notices. Its error
+   * is revived as its class and thrown, so the connection tries the job again.
+   */
+  private async _runIsolated(target: IsolatedTarget, queue: string, job: Job): Promise<void> {
+    const { signal } = job;
+    const carried: IsolatedJob = {
+      queue: job.queue,
+      id: job.id,
+      data: job.data,
+      dataVersion: job.dataVersion,
+      headers: job.headers,
+      attempt: job.attempt,
+    };
+    await isolated.run(target, queue, [carried], {
+      invoker: JOB_INVOKER,
+      signal,
+      onNotice: (value) => {
+        job.progress((value as IsolatedJobNotice).progress).catch((e: unknown) => {
+          log.warn('the progress of an isolated job was not saved', e, {
+            worker: target.fqn,
+            queue,
+            jobId: job.id,
+          });
+        });
+      },
+    });
+  }
+
+  /**
+   * In the worker thread of an isolated worker: compiles the `@OnJob` method of `queue` of the
+   * class and runs the job, as the main thread runs a job of a worker it loaded.
+   * @throws {DeveloperError} `leyyo.queue.lazy-not-a-worker`, `leyyo.queue.lazy-queues-mismatch`;
+   * the error of the job.
+   */
+  async runIsolated(cls: AnyClass, queue: string, carried: IsolatedJob): Promise<void> {
+    const fqn = nameOf(cls);
+    if (!registry.has(cls, workerDef)) {
+      throw new DeveloperError(
+        'leyyo.queue.lazy-not-a-worker',
+        `The isolated worker ${fqn} is not a class of @Worker`,
+        {
+          worker: fqn,
+          hint: 'The record of an isolated worker names its class by FQN; the worker thread loaded a class with that FQN which is no worker.',
+          fix: `@Fqn('${fqn}')\n@Lazy()\n@Isolated()\n@Worker()\nexport class ReportWorker { @OnJob('reports.build-report') async build(data: BuildReportDto) { ... } }`,
+        },
+      );
+    }
+    const entry = registry
+      .decoratorsOf(cls, { def: onJobDef })
+      .find((e) => messagingPolicyTool.nameOf((e.options as OnJobSpec).queue) === queue);
+    if (entry === undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.lazy-queues-mismatch',
+        `The class of the isolated worker ${fqn} runs no ${queue}`,
+        {
+          worker: fqn,
+          queue,
+          hint: 'The worker started at start with the queues of its record; its class has no @OnJob method of this one, so leyyo gen was not run after the class changed.',
+          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
+        },
+      );
+    }
+    const plan = compileHandler(cls, entry.member ?? '', { joinScope: true });
+    const job: Job = {
+      ...carried,
+      signal: isolated.signal ?? new AbortController().signal,
+      progress: (percent) => {
+        isolated.notify({ progress: percent } satisfies IsolatedJobNotice);
+        return Promise.resolve();
+      },
+    };
+    await this._handle(plan, job);
+  }
+
   /** Runs the method; an error result is thrown, so the connection tries the job again. */
   private async _handle(plan: HandlerPlan, job: Job): Promise<void> {
     // The plan joins the event context the connection opened, with its correlation id and
@@ -1010,8 +1116,15 @@ class WorkerPoolImpl implements WorkerPool {
   }
 }
 
+const workersImpl = new WorkerPoolImpl();
 /** The workers of the process. */
-export const workers: WorkerPool = new WorkerPoolImpl();
+export const workers: WorkerPool = workersImpl;
+
+// The worker thread of an isolated worker imports this package with the class (its `@Worker`), so
+// the invoker that runs its jobs is there.
+isolated.$leyyo.defineInvoker(JOB_INVOKER, (cls, queue, args) =>
+  workersImpl.runIsolated(cls, queue, args[0] as IsolatedJob),
+);
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.queue.workers', () => {
