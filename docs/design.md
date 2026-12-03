@@ -296,7 +296,14 @@ READMEs keep the reference of each package; this file gathers the reasons.
     costs about 30 µs an add against the tens of milliseconds a worker costs anyway. The data
     crosses as the JSON the connection would send, not as a structured clone, which would drop the
     methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
-    worker, in the context of its call. Only the producers are relayed; the calls that read or
-    manage the server (`listFailed`, `retryFailed`, `findJob`, `cancel`) stay on the main thread,
-    and an add the main thread began is not stopped by an abort of the worker's call, since it may
-    already be on the wire.
+    worker, in the context of its call. An add the main thread began is not stopped by an abort of
+    the worker's call, since it may already be on the wire. Since 2026-12-02 (common-1683) the
+    calls on jobs are relayed too: `listFailed` (`leyyo.queue.list-failed`), `retryFailed`
+    (`leyyo.queue.retry-failed`), `removeFailed` (`leyyo.queue.remove-failed`), `findJob`
+    (`leyyo.queue.find-job`) and `cancel` (`leyyo.queue.cancel`) go to the main thread's
+    connection of the same name, which checks them there (a page out of range corrected, a wrong
+    id or queue refused, a driver without failed jobs or cancel refusing) and answers its result or
+    its error, revived as its class. `queues.get(name)` in a worker answers a stub of the main
+    thread's connection that opens nothing and relays these calls; a name the main thread has not
+    attached fails with `leyyo.queue.not-found`, and what only an open connection does (`native`,
+    `connect`, `ping`, `process`) is `leyyo.queue.relayed-connection`.

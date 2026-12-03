@@ -748,13 +748,20 @@ correlation id and propagated fields, and the headers, metrics and policies are 
 The worker gets the job ids; an error of the main thread (a reserved header) fails the worker's call
 as its own class. Nothing opens or subscribes in the worker.
 
+The calls on jobs go the same way (common-1683): `listFailed`, `retryFailed`, `removeFailed`,
+`findJob` and `cancel` in the worker are made on the main thread's connection of the same name,
+which checks them there and answers the page, the `JobInfo`, whether the job was cancelled, or its
+error as its class. A worker that looks up a job it added, or a nightly job that retries the failed
+ones of a queue, needs no connection of its own either. `queues.get('mails')` in the worker answers
+a stub of the main thread's connection that opens nothing and relays these calls.
+
 **What it brings.**
 
 - A class moves into a worker without changing how it adds.
 - One connection per pod, whatever runs in its workers.
 - About 30 µs a call, against the tens of milliseconds a worker costs anyway.
 
-**queue-u246** queue-t245
+**queue-u246** queue-t245, queue-t261, queue-t262, queue-t263, queue-t264
 
 ## At parity with NestJS
 
