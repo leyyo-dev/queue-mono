@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.67 (2026-12-04)
+
+queue: add a job in the transaction of its record (outbox); name the queue connection in foreign errors
+
 ## 2.0.66 (2026-12-04)
 
 A first read of 0 writes the queue_jobs_waiting sample

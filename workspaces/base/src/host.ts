@@ -46,7 +46,8 @@ export class QueueHost {
    * dispatchers are declared and the task may add jobs, but nothing takes them. It also registers
    * the main thread's side of the relay that adds for isolated workers (`isolated.relay` of
    * `@leyyo/core`); in an isolated worker it does nothing: the worker opens no connection, starts
-   * no worker, and its adds go to the main thread.
+   * no worker, and its adds go to the main thread. Last it starts the relay of every connection with
+   * an outbox (`.outbox(...)`, not in a task); `close` stops them first.
    * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of
    * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`) and
    * `workers.mount`.
@@ -77,6 +78,9 @@ export class QueueHost {
     dispatchers.declare(container);
     if (!tasks.isTask) {
       await workers.mount({ container });
+      // The relays of the outboxes add the jobs written in transactions (not in a task, whose
+      // jobs the service's pods add).
+      list.forEach((q) => q.outbox?.start());
     }
   }
 
@@ -86,6 +90,7 @@ export class QueueHost {
     this._unserve?.();
     this._unserve = undefined;
     connections.stop('queue');
+    await Promise.all(queues.list().map((q) => q.outbox?.stop() ?? Promise.resolve()));
     await workers.stop();
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(

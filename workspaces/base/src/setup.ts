@@ -13,6 +13,7 @@ import {
 import type { QueueHook } from './hooks.ts';
 import { QUEUE_DEFAULT_NAME, type QueueBase, type QueueSettings } from './base.ts';
 import { queues } from './pool.ts';
+import type { QueueOutboxOptions } from './queue-outbox.ts';
 
 // The pool with the methods the package uses itself.
 
@@ -50,6 +51,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   private _given: { readonly value: O | ConfigRef<C> } | undefined;
   private _native: { readonly value: L } | undefined;
   private _hooks: HookSet<QueueHook> | undefined;
+  private _outbox: { readonly value: QueueOutboxOptions } | undefined;
   private _isUsed = false;
   private _isOptional = false;
   private _leyyo: QueueSetupLeyyo<D> | undefined;
@@ -113,6 +115,20 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._assertOnce(this._isOptional ? true : undefined, 'optional');
     this._isOptional = true;
     connections.markOptional('queue', this._name);
+    return this;
+  }
+
+  /**
+   * The outbox of the connection: jobs added with `tx` (`add(queue, input, { tx })`) are written
+   * into a table of this SQL connection of `@leyyo/sql`, in the caller's transaction, and a relay
+   * adds them to the queue (`QueueOutbox`): `.outbox({ sql: 'main' })`. Without it a `tx` is
+   * refused, and every add goes to the queue at once.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
+   */
+  outbox(options: QueueOutboxOptions): this {
+    this._assertOpen();
+    this._assertOnce(this._outbox, 'outbox');
+    this._outbox = { value: options };
     return this;
   }
 
@@ -188,6 +204,9 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     const built = this._create(settings, this._name, this._native?.value);
     if (this._hooks !== undefined) {
       built.$leyyo.setHooks(this._hooks);
+    }
+    if (this._outbox !== undefined) {
+      built.$leyyo.setOutbox(this._outbox.value);
     }
     // Used only once built: a build that fails leaves the setup open, so the start reports
     // the real error, not `leyyo.core.setup.attached`.

@@ -276,6 +276,69 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
   await queue.cancel('orders.remind-payment', id); // the order was cancelled
   ```
 
+### Jobs added in the transaction of a record (outbox)
+
+An `add` after a record was saved is two writes on two connections: with the queue down, the record
+is saved and its job is lost (503). With `tx` the job is written into an outbox table of the
+caller's SQL database (`@leyyo/sql`), in the caller's transaction, so the job is committed or rolled
+back with the record; a relay adds it to the queue once the queue is reachable (queue-t281 to
+queue-t283).
+
+```ts
+// the setup names the SQL connection whose transactions carry the jobs
+QueuePgboss.configure(QUEUE_PGBOSS_CONFIG).outbox({ sql: 'main' });
+
+await sqls.get('main').transaction(async (tx) => {
+  await tx.execute('INSERT INTO customers (id, email) VALUES ($1, $2)', [id, email]);
+  await queues.get().add('emails.send-welcome', { data: { customerId: id } }, { tx });
+});
+// in a @Transactional method, the connection itself joins the open transaction:
+// await queue.add('emails.send-welcome', { data }, { tx: this._db });
+```
+
+- Without `tx` nothing changes: the job goes to the queue at once, also on a connection with an
+  outbox (queue-t284). `tx` on a connection without `.outbox(...)` is the developer error
+  `leyyo.queue.no-outbox`; the job is checked as any add, so a wrong job fails the caller's call and
+  its transaction, not the relay later (queue-t285).
+- `add` answers the job's id in the outbox, not in the queue. `addMany` and the methods of a
+  dispatcher (`DispatchOptions`: `mails.sendWelcome(data, { tx })`) take `{ tx }` too; `addFlow`
+  does not (queue-t287).
+- The outbox runs on PostgreSQL, MySQL and SQLite (`leyyo.queue.outbox-unsupported-sql` on another
+  database). Its table is `leyyo_queue_outbox` (`.outbox({ sql, table })` for another), one for every
+  queue connection that names the SQL connection (a column `connection` tells them apart). The relay
+  creates it with its index on its first round, outside any transaction; on PostgreSQL and SQLite a
+  job written before that creates them in the caller's transaction. On MySQL a DDL statement would
+  commit the caller's transaction, so there the relay's first round must have run, or the table is
+  made by a migration:
+
+  ```sql
+  CREATE TABLE leyyo_queue_outbox (
+    id VARCHAR(36) NOT NULL PRIMARY KEY, connection VARCHAR(255) NOT NULL,
+    queue VARCHAR(255) NOT NULL, job TEXT NOT NULL, created_at BIGINT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, retry_at BIGINT, parked_at BIGINT, failure VARCHAR(255),
+    claimed_by VARCHAR(36), claimed_until BIGINT);
+  CREATE INDEX ix_leyyo_queue_outbox_connection_created_at
+    ON leyyo_queue_outbox (connection, created_at);
+  ```
+
+- `QueueHost` starts the relay of every connection with an outbox at bootstrap (not in a task of
+  `leyyo run`) and stops it at shutdown (queue-t287); `queue.outbox.runOnce()` runs one round by
+  hand and `queue.outbox.tick(deadline)` rounds until a short batch, for a platform cron. Every pod
+  runs one: a relay claims a job before it adds it (`claimed_by`, `claimed_until`, held `leaseMs`),
+  so two never add it at the same time.
+- An unavailable queue (503) stops the round; the jobs wait and are tried again, never counted as
+  failed (queue-t283). Any other failure is the job's own: it counts an attempt and waits
+  (`retryMs`, doubling up to 5 minutes); after `maxAttempts` it is parked (`parked_at`), logged as
+  an error and never added (queue-t286); set `parked_at` to `NULL` to add it again.
+- Delivery is at least once: a relay that dies between the add and the delete, or an add that
+  outlasts its claim, adds the job again, so handlers are idempotent. Jobs go out in the order they
+  were written, but a failed job lets the later ones pass. The job keeps the correlation id and the
+  baggage of the call that added it; a `delayMs` counts from the relay's add.
+- The relay's values come from `.outbox({ ... })`, else from the settings
+  `leyyo.queue.QueueOutboxSettings` (`batchSize` 100, `intervalMs` 1000, `maxAttempts` 10,
+  `retryMs` 1000, `leaseMs` 60000), read at every round.
+- An isolated worker adds no job in a transaction (`leyyo.queue.outbox-isolated`).
+
 ## Workers and dispatchers
 
 ```ts
@@ -759,7 +822,7 @@ The error classes the package defines.
 | `QueueJobInvalidError`     | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                       |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
-(`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).
+(`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). An error of another area's connection a driver runs on (the database of pg-boss: `SqlUnavailableError`, `SqlTimeoutError`, `SqlQuotaError`, `SqlAuthenticationError`) becomes the queue's class, which names the queue connection and keeps that error as its cause, so a closed port of the queue's database reads `Queue connection main is unavailable (connect)`, never `SQL database main ...` (queue-t288). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).
 
 ### Connection scope
 
@@ -832,6 +895,10 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-flows`                       | The ${this.tech} driver has no flows                                                             |
 | `leyyo.queue.no-groups`                      | The ${this.tech} driver has no groups                                                            |
 | `leyyo.queue.no-key-windows`                 | The ${this.tech} driver has no key windows                                                       |
+| `leyyo.queue.no-outbox`                      | Queue connection ${this.name} has no outbox for jobs added in a transaction                      |
+| `leyyo.queue.outbox-invalid`                 | An outbox names a SQL connection and a table in lowercase snake_case                             |
+| `leyyo.queue.outbox-isolated`                | An isolated worker adds no job in a transaction                                                  |
+| `leyyo.queue.outbox-unsupported-sql`         | The outbox of a queue does not run on ${tech} yet                                                |
 | `leyyo.queue.no-job-state`                   | The ${this.tech} driver cannot tell where a job is                                               |
 | `leyyo.queue.no-priority`                    | The ${this.tech} driver takes jobs in the order they come                                        |
 | `leyyo.queue.no-progress`                    | The ${this.tech} driver keeps no progress                                                        |

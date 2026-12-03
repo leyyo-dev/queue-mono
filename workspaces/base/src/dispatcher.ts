@@ -16,7 +16,7 @@ import {
   type UniversalDecorator,
   typeRecords,
 } from '@leyyo/core';
-import type { AddInput } from './base.ts';
+import type { AddInput, AddOptions } from './base.ts';
 import { queues } from './pool.ts';
 import { queueRelay } from './relay.ts';
 
@@ -34,8 +34,11 @@ export interface EnqueueSpec {
   readonly dataVersion?: number;
 }
 
-/** What a caller of a dispatcher method may add to a job. */
-export type DispatchOptions = Omit<AddInput, 'data' | 'dataVersion'>;
+/**
+ * What a caller of a dispatcher method may add to a job, and `tx`: the caller's SQL transaction,
+ * so the job goes into the connection's outbox with the caller's records (`add` with `tx`).
+ */
+export type DispatchOptions = Omit<AddInput, 'data' | 'dataVersion'> & AddOptions;
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -203,11 +206,16 @@ function install(cls: AnyClass, options: DispatcherOptions): void {
     Object.defineProperty(proto, member, {
       // Async, so a failed check rejects like a failed add instead of throwing.
       value: async (data: unknown, dispatch: DispatchOptions = {}): Promise<string> => {
+        const { tx, ...rest } = dispatch;
         const job: AddInput = {
-          ...dispatch,
+          ...rest,
           data: checked(data),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
         };
+        if (tx !== undefined) {
+          // Into the outbox, in the caller's transaction (refused in an isolated worker).
+          return await queues.get(options.connection).add(spec.queue, job, { tx });
+        }
         // An isolated worker has no connection of its own: the main thread adds (common-1463).
         if (queueRelay.isActive) {
           const [id] = await queueRelay.add(options.connection, spec.queue, [job]);

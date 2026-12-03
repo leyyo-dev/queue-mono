@@ -26,7 +26,7 @@ import {
   type WireProcessor,
   type WireProcessOptions,
 } from '@leyyo/queue';
-import { sqls } from '@leyyo/sql';
+import { SqlAuthenticationError, sqls } from '@leyyo/sql';
 import { SqlPostgres, type SqlPostgresOptions } from '@leyyo/sql-postgres';
 import type {
   ConstructorOptions,
@@ -530,6 +530,10 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   }
 
   protected override errorClassOf(e: unknown): QueueErrorClass | undefined {
+    // The database of the queue refused its credentials while it opened (`SqlPostgres.connect`).
+    if (e instanceof SqlAuthenticationError) {
+      return QueueAuthenticationError;
+    }
     const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
     if (typeof code !== 'string') {
       return undefined;

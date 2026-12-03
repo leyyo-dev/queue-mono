@@ -24,17 +24,20 @@ import {
   messagingPolicyTool,
   type MessagingReaderCommand,
   type MessagingTarget,
+  GatewayTimeoutError,
   propagation,
+  ServiceUnavailableError,
   sourceHookTool,
   sourceSettings,
   type SourceSettings,
   timeLimits,
+  TooManyRequestsError,
   tracing,
   ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
-import type { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
-import type { QueueQuotaError } from './errors/queue-quota.error.ts';
+import { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
+import { QueueQuotaError } from './errors/queue-quota.error.ts';
 import { QueueTimeoutError } from './errors/queue-timeout.error.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
@@ -48,6 +51,7 @@ import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
 import { queueRelay } from './relay.ts';
+import { QueueOutbox, type QueueOutboxOptions, type QueueTransaction } from './queue-outbox.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
@@ -174,6 +178,12 @@ export interface QueueBaseLeyyo<O> {
    * before it opens.
    */
   setHooks(own: HookSet<QueueHook>): void;
+  /**
+   * Gives the connection its outbox (`.outbox({ ... })` of its setup); its setup calls it before
+   * it opens.
+   * @throws {DeveloperError} `leyyo.queue.outbox-invalid`.
+   */
+  setOutbox(options: QueueOutboxOptions): void;
   /** Pauses the workers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the workers the command names that no other pause holds. */
@@ -275,6 +285,17 @@ export interface AddInput<D = unknown> {
    * many jobs of one group at a time. Needs `hasGroups`.
    */
   readonly group?: string;
+}
+
+/** How `add` and `addMany` add their jobs. */
+export interface AddOptions {
+  /**
+   * The caller's SQL transaction: the jobs are written into the outbox of the connection
+   * (`.outbox({ sql })` of its setup) in this transaction, so they are committed or rolled back
+   * with the caller's records, and its relay adds them to the queue once the queue is reachable.
+   * Without it the jobs go to the queue at once, as before.
+   */
+  readonly tx?: QueueTransaction;
 }
 
 /** A job of a flow (`addFlow`): a job that may wait for other jobs of the flow. */
@@ -747,6 +768,7 @@ export abstract class QueueBase<
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
+  private _queueOutbox: QueueOutbox | undefined;
   /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
   private readonly _queueWriters: QueueCache<() => void>;
   /** Grows with every close: an open that ends after a close closes the connection again. */
@@ -802,6 +824,11 @@ export abstract class QueueBase<
       library: this._queueLibrary,
       setHooks: (own) => {
         this._queueOwnHooks = own;
+      },
+      setOutbox: (options) => {
+        this._queueOutbox = new QueueOutbox(this.name, options, (queue, jobs) =>
+          this._queueEnqueue(queue, jobs),
+        );
       },
       pauseReaders: (command) => this._queuePauseReaders(command),
       resumeReaders: (command) => this._queueResumeReaders(command),
@@ -1053,7 +1080,13 @@ export abstract class QueueBase<
    * again: a late open must not leave a connection behind.
    */
   private async _queueOpen(epoch: number): Promise<void> {
-    await this.open();
+    try {
+      await this.open();
+    } catch (e) {
+      // An error of another area's connection the driver opens (the database of pg-boss) names
+      // this queue connection, with the other one as its cause; the library's own stay as they are.
+      throw e instanceof BaseError ? this.mapError(e, 'connect') : e;
+    }
     if (epoch !== this._queueEpoch) {
       await this.disconnect();
       throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
@@ -1320,14 +1353,31 @@ export abstract class QueueBase<
    * `leyyo.queue.invalid-options`, `leyyo.queue.no-priority` for a priority on a driver without
    * priorities, `leyyo.queue.no-unique-key` for a key on a driver without unique keys.
    * @throws {QueueUnavailableError} When the server does not take it.
+   *
+   * With `options.tx` the job is written into the outbox of the connection in the caller's
+   * transaction instead, and the id answered is its id in the outbox, not in the queue; the relay
+   * adds it once the transaction committed and the queue is reachable (`QueueOutbox`).
+   * @throws {DeveloperError} `leyyo.queue.no-outbox` for a `tx` on a connection without
+   * `.outbox(...)`, `leyyo.queue.outbox-isolated` for a `tx` in an isolated worker,
+   * `leyyo.queue.outbox-unsupported-sql`; the errors of the transaction's statement as they are.
    */
-  async add<D>(queue: MessagingTarget, input: AddInput<D>): Promise<string> {
-    const [id] = await this.addMany(queue, [input]);
+  async add<D>(queue: MessagingTarget, input: AddInput<D>, options?: AddOptions): Promise<string> {
+    const [id] = await this.addMany(queue, [input], options);
     return id ?? '';
   }
 
-  /** Adds jobs of one queue together and answers their ids, in the same order. */
-  async addMany<D>(target: MessagingTarget, inputs: readonly AddInput<D>[]): Promise<string[]> {
+  /**
+   * Adds jobs of one queue together and answers their ids, in the same order; with `options.tx`
+   * into the outbox, as `add`.
+   */
+  async addMany<D>(
+    target: MessagingTarget,
+    inputs: readonly AddInput<D>[],
+    options?: AddOptions,
+  ): Promise<string[]> {
+    if (options?.tx !== undefined) {
+      return this._queueAddInTransaction(target, inputs, options.tx);
+    }
     if (queueRelay.isActive) {
       // An isolated worker adds through the main thread's open connection (common-1463).
       return queueRelay.add(this.name, target, inputs);
@@ -1339,8 +1389,66 @@ export abstract class QueueBase<
       return [];
     }
     const jobs = inputs.map((i) => this._queueWire(i));
+    const ids = await this._queueEnqueue(queue, jobs);
+    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
+    return ids;
+  }
+
+  /**
+   * The outbox of the connection (`.outbox({ sql })` of its setup): its relay, to run by hand
+   * (`runOnce`, `tick`); `undefined` without one.
+   */
+  get outbox(): QueueOutbox | undefined {
+    return this._queueOutbox;
+  }
+
+  /** Adds jobs on the server and counts them; the relay of the outbox adds through it too. */
+  private async _queueEnqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
     const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
     queueMetrics.added(this.name, queue, ids.length);
+    return ids;
+  }
+
+  /**
+   * Writes jobs into the outbox in the caller's transaction (`add` with `tx`): checked as an add
+   * is, so a wrong job fails the caller's call, not the relay later.
+   */
+  private async _queueAddInTransaction<D>(
+    target: MessagingTarget,
+    inputs: readonly AddInput<D>[],
+    tx: QueueTransaction,
+  ): Promise<string[]> {
+    if (queueRelay.isActive) {
+      throw new DeveloperError(
+        'leyyo.queue.outbox-isolated',
+        'An isolated worker adds no job in a transaction',
+        {
+          queue: this.name,
+          hint: 'The adds of an isolated worker go to the main thread, which cannot write into the transaction of the worker.',
+          fix: 'Add the job in a transaction on the main thread, or add it without tx after the transaction committed.',
+        },
+      );
+    }
+    const outbox = this._queueOutbox;
+    if (outbox === undefined) {
+      throw new DeveloperError(
+        'leyyo.queue.no-outbox',
+        `Queue connection ${this.name} has no outbox for jobs added in a transaction`,
+        {
+          queue: this.name,
+          hint: 'A job added with tx is written into an outbox table of the SQL connection that runs the transaction; the setup names that connection.',
+          fix: `Give the setup the outbox: ${this.constructor.name}.configure(...).outbox({ sql: 'main' }), or add the job without tx.`,
+        },
+      );
+    }
+    const queue = messagingPolicyTool.nameOf(target);
+    this._queueCheckName(queue);
+    messagingPolicyTool.warnUsed('queue', target, 'writer');
+    if (inputs.length === 0) {
+      return [];
+    }
+    const jobs = inputs.map((i) => this._queueWire(i));
+    const ids = await outbox.write(tx, queue, jobs);
     this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
     return ids;
   }
@@ -2313,10 +2421,42 @@ export abstract class QueueBase<
    */
   protected mapError(e: unknown, op: string, params: Record<string, unknown> = {}): BaseError {
     if (e instanceof BaseError) {
-      return e;
+      const foreign = this._queueForeignClassOf(e);
+      return foreign === undefined ? e : foreign.from(e, { ...params, queue: this.name, op });
     }
     const cls = this.errorClassOf?.(e) ?? QueueUnavailableError;
     return cls.from(e, { ...params, queue: this.name, op });
+  }
+
+  /**
+   * The class of the queue for an error of another area's connection that the driver runs on
+   * (`SqlUnavailableError` of the database of pg-boss): unavailable, busy, timed out or (by the
+   * driver's `errorClassOf`) refused credentials, so the error names this queue connection and its
+   * cause the other one; `undefined` for an error of the queue's own, a developer error and any
+   * other, which stay as they are.
+   */
+  private _queueForeignClassOf(e: BaseError): QueueErrorClass | undefined {
+    if (
+      e instanceof QueueUnavailableError ||
+      e instanceof QueueWorkerStoppedError ||
+      e instanceof QueueTimeoutError ||
+      e instanceof QueueQuotaError ||
+      e instanceof QueueAuthenticationError ||
+      e instanceof DeveloperError
+    ) {
+      return undefined;
+    }
+    const own = this.errorClassOf?.(e);
+    if (own !== undefined) {
+      return own;
+    }
+    if (e instanceof GatewayTimeoutError) {
+      return QueueTimeoutError;
+    }
+    if (e instanceof TooManyRequestsError) {
+      return QueueQuotaError;
+    }
+    return e instanceof ServiceUnavailableError ? QueueUnavailableError : undefined;
   }
 
   /** Adds the jobs of a flow; a driver with `hasFlows` overrides it. */
