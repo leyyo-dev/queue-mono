@@ -1,4 +1,4 @@
-import { BaseError, DeveloperError, Fqn, logger, provider } from '@leyyo/core';
+import { BaseError, DeveloperError, Fqn, logger, provider, transportPolicy } from '@leyyo/core';
 import { HttpClient, HttpClientTimeoutError } from '@leyyo/http';
 import {
   QueueAuthenticationError,
@@ -89,6 +89,42 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
     settings: QueueSettings<QueueQstashOptions, QueueQstashOptions>,
   ) {
     super('qstash', name, settings);
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: QueueQstashOptions): QueueQstashOptions {
+    this._checkTransport(values);
+    return values;
+  }
+
+  /**
+   * Reports the deliveries to the transport policy of `@leyyo/core` (common-1660): QStash sends
+   * every job (its data and headers) to `deliveryUrl`, so off loopback it is `https://` unless the
+   * connection has an exception (`insecure`). The signature of a delivery proves where it comes
+   * from but hides nothing, and no credential of the service travels with it. An empty address is
+   * left to the check of `open` (`leyyo.queue.qstash.missing-options`).
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: QueueQstashOptions): void {
+    if (options.deliveryUrl.trim() === '') {
+      return;
+    }
+    transportPolicy.check({
+      kind: 'qstash-delivery',
+      name: this.name,
+      address: options.deliveryUrl,
+      tls: /^https:\/\//i.test(options.deliveryUrl.trim()) ? 'verified' : 'none',
+      hasCredentials: false,
+      insecure: options.insecure,
+      setting: 'QUEUE_QSTASH_DELIVERY_URL (https://), or QUEUE_QSTASH_INSECURE_REASON',
+    });
   }
 
   /** QStash keeps no progress. */

@@ -1,4 +1,11 @@
-import { Config, Field, Sealed, Secret } from '@leyyo/core';
+import {
+  Config,
+  Field,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { QueueOptions } from '@leyyo/queue';
 
 /** The FQN of `QueueQstashConfig`, its token in `.configure(...)`. */
@@ -21,11 +28,20 @@ export interface QueueQstashOptions extends QueueOptions {
   /**
    * The public address of the service as QStash reaches it, its context path included
    * (`https://api.velo.example/orders-api`): jobs are delivered to
-   * `{deliveryUrl}/leyyo/queue/qstash/{queue}`, the route the worker serves.
+   * `{deliveryUrl}/leyyo/queue/qstash/{queue}`, the route the worker serves. `https://` (an
+   * `http://` one on loopback only, or with `insecure`).
    */
   readonly deliveryUrl: string;
   /** The address of the API; `https://qstash.upstash.io` when missing (a region, the local server). */
   readonly baseUrl?: string | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660) for the deliveries:
+   * off loopback `deliveryUrl` must be `https://` unless the connection has
+   * `insecure: { reason }`, which lets `http://` through. The reason is required in `staging` and
+   * `production`. The calls to `baseUrl` go through `HttpClient`, which reports them itself and
+   * takes no exception from here.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -74,4 +90,6 @@ export class QueueQstashConfig implements QueueQstashOptions {
    * when missing. `QUEUE_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `QUEUE_QSTASH_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

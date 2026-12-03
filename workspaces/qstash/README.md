@@ -59,6 +59,7 @@ QueueQstash.create().configure(QUEUE_QSTASH_CONFIG).attach(); // QUEUE_QSTASH_*
 | `QUEUE_QSTASH_NEXT_SIGNING_KEY`    | the next signing key, taken during a rotation                    |
 | `QUEUE_QSTASH_DELIVERY_URL`        | the public address of the service, its context path included     |
 | `QUEUE_QSTASH_BASE_URL`            | the address of the API; `https://qstash.upstash.io` when missing |
+| `QUEUE_QSTASH_INSECURE_REASON`     | `insecure.reason`; the exception from the transport policy       |
 
 The tuning variables are those of every queue driver (`_RETRIES`, `_RETRY_DELAY_MS`, `_IS_BACKOFF`,
 `_JOB_TIMEOUT_MS`, `_JOB_GRACE_MS`, `_CALL_TIMEOUT_MS`, `_MAX_QUEUES`, `_IS_BAGGAGE_TRUSTED`,
@@ -68,6 +69,25 @@ The connection opens at bootstrap when a worker uses it or it is eager (`QUEUE_Q
 `QUEUE_EAGER` of `@leyyo/queue`, which wins); otherwise on its first add. Its open checks the
 token with QStash, so a wrong token shows there. `QUEUE_QSTASH_LISTENERS=off` (or
 `QUEUE_LISTENERS=off`) holds its workers back until `workers.start(...)` (see `@leyyo/queue`).
+
+**Behaviour change (2026-12-03, common-1660):** off loopback the delivery address must be
+`https://`, in every environment, through the transport policy of `@leyyo/core`
+(`transportPolicy`). Before, an `http://` `deliveryUrl` went as it was, so QStash sent every job
+(its data and headers) in plain text.
+
+- Off loopback, an `http://` `deliveryUrl` is refused at attach (or when the config is read, at
+  start) with `leyyo.core.transport.refused` (kind `qstash-delivery`, `tls: none`). On loopback
+  (`localhost`, `127.0.0.1`, `::1`, the local server of `npx @upstash/qstash-cli dev`) nothing
+  changes. The signature of a delivery proves where it comes from but hides nothing; no credential
+  of the service travels with it.
+- The calls to the API (`baseUrl`) go through `HttpClient` of `@leyyo/http`, which reports them to
+  the policy itself (kind `http`): `https://` off loopback; `insecure` does not cover them.
+- Fix: give the public `https://` address of the service. Only when something else protects the
+  path (TLS ending at a load balancer in front of a closed network), give the connection an
+  exception with its reason, `.configure({ ..., insecure: { reason: 'TLS ends at the load
+balancer' } })` or `QUEUE_QSTASH_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in `staging` and `production`; every
+  exception is warned about once and listed in the health output (`transport-exceptions`).
 
 ## How it runs
 

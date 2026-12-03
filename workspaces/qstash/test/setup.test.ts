@@ -35,6 +35,7 @@ describe('setup without a server', () => {
       'nextSigningKey',
       'deliveryUrl',
       'baseUrl',
+      'insecure',
       'isBaggageTrusted',
       'retries',
       'retryDelayMs',
@@ -48,6 +49,7 @@ describe('setup without a server', () => {
         'nextSigningKey',
         'deliveryUrl',
         'baseUrl',
+        'insecure',
         'isBaggageTrusted',
       ],
     );
