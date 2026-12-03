@@ -96,7 +96,7 @@ describe('a worker of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
         timeoutMs: 20_000,
       });
       // The error of the worker thread, as its class, with its params and the worker's stack.
-      const failed = lines.find((l) => l.message === 'a job failed');
+      const failed = lines.find((l) => l.message === 'a job failed and is not tried again');
       testMatch.like(failed?.error, {
         name: 'leyyo.core.NotFoundError',
         params: { entity: 'report', id: 'missing' },

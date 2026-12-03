@@ -283,6 +283,7 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
 export class WelcomeMailWorker {
   @OnJob('emails.send-welcome', { concurrency: 5 })
   @Input(SendWelcomeDto)
+  @Output('undefined') // or `leyyo gen`: a handler's output is always typed
   async send(data: SendWelcomeDto, ctx: HandlerContext): Promise<void> {
     const job = ctx.get(QUEUE_JOB); // id, attempt, headers, progress
   }

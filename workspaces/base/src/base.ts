@@ -2674,12 +2674,15 @@ export abstract class QueueBase<
         );
         return { isOk: false, error: e, isFinal, overrun };
       }
-      log.error('a job failed', e, {
+      // The last try says so, so the log shows when a job was given up (nvl-t609).
+      const isGivenUp = isFinal || wire.attempt > wire.retries;
+      log.error(isGivenUp ? 'a job failed and is not tried again' : 'a job failed', e, {
         driver: this.tech,
         queue,
         jobId: wire.id,
         attempt: wire.attempt,
-        isFinal,
+        retries: wire.retries,
+        isFinal: isGivenUp,
       });
       return { isOk: false, error: e, isFinal };
     }

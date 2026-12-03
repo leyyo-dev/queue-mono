@@ -461,8 +461,10 @@ describe('job timeout', () => {
       await testTool.settle(10);
     }
     assert.equal(queue.native.get(id)?.state, 'failed');
-    const line = lines.find((l) => l.message === 'a job failed');
+    const line = lines.find((l) => l.message === 'a job failed and is not tried again');
     assert.ok(JSON.stringify(line).includes('HandlerTimeoutError'));
+    // The last try (no retries) says it was given up (nvl-t609).
+    assert.ok(JSON.stringify(line).includes('"isFinal":true'));
     await processor.stop();
     logger.$testReset();
   });
