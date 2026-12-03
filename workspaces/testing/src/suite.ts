@@ -11,7 +11,7 @@ export interface QueueSuiteTarget {
   readonly dispose?: () => Promise<void>;
 }
 
-/** Opens a queue connection; `prefix` is unique per call, so suites never share queues. */
+/** Opens a queue connection; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get queues of their own. */
 export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
@@ -682,6 +682,33 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       await testTool.until(() => order.length === 3, { timeoutMs: waitMs * 2, intervalMs: 25 });
       assert.equal(order[2], 'report');
       await settled(queueName, ids['report'] ?? '', 'completed');
+      await processor.stop();
+    }, 60_000);
+  });
+
+  describe(`flows whose dependency failed`, () => {
+    test(`[queue-t275] a job of a flow whose dependency failed for good never runs`, async () => {
+      const queueName = name('ship-bundle');
+      if (!queue.hasFlows) {
+        return;
+      }
+      const runs: string[] = [];
+      const processor = await queue.process<string>({
+        queue: queueName,
+        handler: (job) => {
+          runs.push(job.data);
+          return job.data === 'part' ? Promise.reject(new Error('broken')) : Promise.resolve();
+        },
+      });
+      const ids = await queue.addFlow([
+        { queue: queueName, ref: 'ship', data: 'ship', dependsOn: ['part'] },
+        { queue: queueName, ref: 'part', data: 'part', retries: 0 },
+      ]);
+      await testTool.until(() => runs.includes('part'), { timeoutMs: waitMs, intervalMs: 25 });
+      await settled(queueName, ids['part'] ?? '', 'failed');
+      // Longer than a flow check of the slowest driver (pg-boss, 5 seconds by default).
+      await pause(6_000);
+      testMatch.same(runs, ['part']);
       await processor.stop();
     }, 60_000);
   });

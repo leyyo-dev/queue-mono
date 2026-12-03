@@ -59,5 +59,5 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/queue/testing`.
 
 Types:
 
-- `QueueSuiteFactory`: opens a connection; `prefix` is unique per call, so suites never share queues.
+- `QueueSuiteFactory`: opens a connection; `prefix` is made of the process id and the time the suite was declared (`t<pid>x<ms>`), so suites of other processes or of other test runs get queues of their own.
 - `QueueSuiteTarget`: a connected queue, with how to clean up afterwards.

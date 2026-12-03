@@ -275,6 +275,41 @@ describe('queue connections opened on their first use', () => {
     }
   });
 
+  test('[queue-t270] a pushed worker opens nothing of its connection and is never held back', async () => {
+    config.load({ sources: [testTool.source({ QUEUE_LISTENERS: 'off' })] });
+    const jobs = QueueMemory.create('jobs').configure({ listeners: false, eager: false }).attach();
+    workers.useMode('push');
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      // Listeners off on the connection and in the process: a pulled worker would be held back.
+      testMatch.same(workers.held(), []);
+      assert.equal(jobs.isConnected, false);
+      assert.equal(connections.find('queue', 'jobs')?.hasInbound ?? false, false);
+      const outcomes = await workers.deliver(
+        'mails.send-mail',
+        [
+          {
+            id: 'a',
+            value: '7',
+            headers: { 'content-type': 'application/json' },
+            attempt: 1,
+            retries: 0,
+          },
+        ],
+        { connection: 'jobs' },
+      );
+      testMatch.same(
+        outcomes.map((o) => o.isOk),
+        [true],
+      );
+      testMatch.same(got.at(-1), 7);
+      assert.equal(jobs.isConnected, false);
+    } finally {
+      await host.close();
+    }
+  });
+
   test('[queue-t228] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     QueueMemory.create('jobs').configure({}).attach();

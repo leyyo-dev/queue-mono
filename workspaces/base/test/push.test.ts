@@ -1,6 +1,14 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { Field, Input, logger, messaging, Output, ValidationError } from '@leyyo/core';
+import {
+  Field,
+  HandlerTimeoutError,
+  Input,
+  logger,
+  messaging,
+  Output,
+  ValidationError,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   OnJob,
@@ -236,5 +244,44 @@ describe('push delivery', () => {
     assert.ok(bad.error instanceof ValidationError);
     assert.ok(good?.isOk);
     testMatch.same(notified, ['a@example.com']);
+  });
+  test('[queue-t269] a pushed try that timed out is answered only once its handler ended', async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = QueueMemory.create('pushed-stuck')
+        .configure({ jobTimeoutMs: 1000, jobGraceMs: 500 })
+        .attach();
+      await queue.connect();
+      let end: () => void = () => undefined;
+      let hasEnded = false;
+      const processor = await queue.process({
+        queue: 'images.resize-image',
+        mode: 'push',
+        // Ignores its signal: it runs on past its timeout and its grace.
+        handler: () =>
+          new Promise<void>((resolve) => {
+            end = () => {
+              hasEnded = true;
+              resolve();
+            };
+          }),
+      });
+      const answer: { outcomes?: JobOutcome[] } = {};
+      void processor.deliver([received('a', {})]).then((outcomes) => {
+        answer.outcomes = outcomes;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      // Timed out and past its grace, but still running here: not answered yet.
+      assert.equal(answer.outcomes === undefined, true);
+      end();
+      await vi.advanceTimersByTimeAsync(10);
+      assert.equal(hasEnded, true);
+      const [outcome] = answer.outcomes ?? [];
+      assert.ok(outcome !== undefined && !outcome.isOk && !outcome.isFinal);
+      assert.ok(outcome.error instanceof HandlerTimeoutError);
+      await processor.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -87,10 +87,10 @@ QueuePgboss.create('jobs')
   growing wait (1 s doubled up to 30 s), as often as it takes; meanwhile workers poll. The wait is
   planned on `backgroundWork` of `@leyyo/core`, and the stop of the application does not wait for
   a try to listen again: it is about to close the listener. Listening
-  never fails the open.
+  never fails the open (queue-t150).
 - A running job is taken as lost and tried again a minute after `jobTimeoutMs` and `jobGraceMs`
   (pg-boss's `expireInSeconds` of the queue), so pg-boss never gives a try the base still waits
-  for to another worker. A timed-out try that did not end within its grace keeps its job (active)
+  for to another worker (queue-t154, queue-t163). A timed-out try that did not end within its grace keeps its job (active)
   and its slot of `localConcurrency` until it ends or the worker stops; only then the job is
   failed (and tried again while tries are left). A try that outlives the expiry is taken as lost by pg-boss and may run
   again meanwhile.
@@ -108,7 +108,7 @@ QueuePgboss.create('jobs')
   queue-t265). The reason is required in `staging` and `production`.
 - Retry waits are whole seconds, rounded up; with `isBackoff` pg-boss adds some jitter.
 - A failed job keeps the FQN of its error class as its output's `name` (the `reason` of
-  `listFailed`), never the handler's message or stack.
+  `listFailed`), never the handler's message or stack (queue-t60, queue-t186).
 - A job that fails at once (`ValidationError`) is cancelled; `findJob` reports a cancelled job as
   `failed`. pg-boss keeps no progress (`hasProgress` is `false`).
 - `cancel(queue, id)` deletes a job that has not started (`created`, or `retry` waiting for its

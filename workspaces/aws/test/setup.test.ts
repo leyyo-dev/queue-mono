@@ -643,3 +643,55 @@ describe('calls of a worker outside the base', () => {
     }
   });
 });
+
+describe('FIFO queues', () => {
+  test('[queue-t274] the jobs of a FIFO queue go in one group, each with a deduplication id of its own, so equal bodies are never dropped', async () => {
+    const queue = QueueAws.create('fifo')
+      .configure({ region: 'us-east-1', fifoQueues: ['orders.settle'] })
+      .attach();
+    const created: Record<string, unknown>[] = [];
+    const entries: Record<string, unknown>[] = [];
+    const fake = fakeSqs((name, input) => {
+      if (name === 'CreateQueueCommand') {
+        created.push(input);
+        return { QueueUrl: 'https://sqs/orders_settle.fifo' };
+      }
+      const sent = input['Entries'] as ({ Id: string } & Record<string, unknown>)[];
+      entries.push(...sent);
+      return {
+        Successful: sent.map((e) => ({ Id: e.Id, MessageId: `m${String(entries.length)}${e.Id}` })),
+      };
+    });
+    const inner = queue as unknown as {
+      _client: unknown;
+      _sdk: unknown;
+      enqueue: (queue: string, jobs: readonly object[]) => Promise<string[]>;
+    };
+    inner._client = fake;
+    inner._sdk = sqs;
+    const job = {
+      value: '{"order":7}',
+      headers: {},
+      delayMs: 0,
+      priority: 0,
+      retries: 0,
+      retryDelayMs: 0,
+      isBackoff: false,
+    };
+    // The same body three times: twice in one batch, once in another add.
+    await inner.enqueue('orders.settle', [job, job]);
+    await inner.enqueue('orders.settle', [job]);
+    inner._client = undefined;
+    testMatch.like(created, [
+      { QueueName: 'orders_settle.fifo', Attributes: { FifoQueue: 'true' } },
+    ]);
+    assert.equal(entries.length, 3);
+    testMatch.same(
+      entries.map((e) => e['MessageGroupId']),
+      ['orders.settle', 'orders.settle', 'orders.settle'],
+    );
+    const ids = entries.map((e) => e['MessageDeduplicationId']);
+    assert.ok(ids.every((i) => typeof i === 'string' && i !== ''));
+    assert.equal(new Set(ids).size, 3);
+  });
+});

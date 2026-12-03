@@ -97,7 +97,7 @@ balancer' } })` or `QUEUE_QSTASH_INSECURE_REASON`, or trust the network of the d
 - The first worker adds the route `POST /leyyo/queue/qstash/:queue` to the HTTP server (under its
   context path). Every delivery is checked first: `Upstash-Signature`, a JWT under the signing keys
   whose `sub` is that address and whose `body` is the SHA-256 of the body (`qstash` of
-  `@leyyo/webhook-signature`); one that fails answers 401 and never runs.
+  `@leyyo/webhook-signature`); one that fails answers 401 and never runs (queue-t196).
 - The answer tells QStash what to do: 200 when the job succeeded, 500 to try it again (QStash
   waits as told), 489 with `Upstash-NonRetryable-Error: true` when it failed for good (a
   `ValidationError`, or its last try), 503 when no worker of the queue runs in the process.

@@ -52,7 +52,7 @@ A driver loads its library only when its connection opens, so importing it loads
 is re-exported from the driver's `/sdk` entry only, never from its main entry: a project that
 imported `bullmq` from `@leyyo/queue-bullmq`, `pgboss` from `@leyyo/queue-pgboss` or `sqs` from
 `@leyyo/queue-aws` imports it from `@leyyo/queue-bullmq/sdk`, `@leyyo/queue-pgboss/sdk` or
-`@leyyo/queue-aws/sdk` (breaking).
+`@leyyo/queue-aws/sdk` (breaking; queue-t224, queue-t229).
 
 The reasons behind the design of the base and of each driver are in `docs/design.md`.
 

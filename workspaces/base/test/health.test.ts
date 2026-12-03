@@ -105,6 +105,26 @@ class RefusingQueue extends QueueMemory {
   }
 }
 
+/** A memory queue whose workers cannot read the jobs waiting in their queue. */
+class BlindQueue extends QueueMemory {
+  /** The setup of a blind queue. */
+  static blind(name: string): QueueSetup<BlindQueue, QueueMemoryOptions> {
+    return new QueueSetup<BlindQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new BlindQueue(n, settings),
+      undefined,
+    );
+  }
+
+  protected override async work(options: WireProcessOptions): Promise<WireProcessor> {
+    const processor = await super.work(options);
+    return {
+      ...processor,
+      waiting: () => Promise.reject(new QueueUnavailableError({ queue: this.name })),
+    };
+  }
+}
+
 afterEach(async () => {
   vi.useRealTimers();
   await workers.stop();
@@ -378,6 +398,32 @@ describe('the workers in the health check', () => {
       });
       await processor.stop();
       testMatch.like(await read(), { mine: [] });
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[queue-t272] a count of the jobs waiting that cannot be read is left out, never a failure', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const jobs = BlindQueue.blind('jobs').configure({}).attach();
+    const host = new QueueHost();
+    await host.connect();
+    try {
+      const processor = await jobs.process({
+        queue: 'stocks.audit-stock',
+        handler: () => Promise.resolve(),
+      });
+      // The workers of the file run on this connection too; this one is looked at.
+      testMatch.same(
+        (await jobs.workers()).filter((w) => w.queue === 'stocks.audit-stock'),
+        [{ queue: 'stocks.audit-stock', status: 'running', handling: 0 }],
+      );
+      const check = infra.checks.get('queue-jobs');
+      assert.ok(check !== undefined);
+      testMatch.like(await check.check(new AbortController().signal), { status: 'UP' });
+      assert.equal(infra.metrics.get('queue_jobs_waiting')?.calls.length ?? 0, 0);
+      await processor.stop();
     } finally {
       await host.close();
     }

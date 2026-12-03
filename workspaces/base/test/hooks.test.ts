@@ -87,6 +87,33 @@ describe('hooks', () => {
     assert.equal(read, 0);
   });
 
+  test('[queue-t273] a hook that throws or never answers neither delays nor fails the connection', async () => {
+    let told = 0;
+    queues.hook({
+      opened: () => {
+        told++;
+        throw new Error('a broken hook');
+      },
+      closed: () => {
+        told++;
+        throw new Error('a broken hook');
+      },
+    });
+    queues.hook({
+      opened: () => new Promise<void>(() => undefined),
+      closed: () => new Promise<void>(() => undefined),
+    });
+    const item = QueueMemory.create('hooked').configure({}).attach();
+    await item.connect();
+    assert.equal(item.isConnected, true);
+    const id = await item.add('reports.build-report', { data: 1 });
+    testMatch.like(await item.findJob('reports.build-report', id), { state: 'waiting' });
+    await item.close();
+    assert.equal(item.isConnected, false);
+    await testTool.settle();
+    assert.equal(told, 2);
+  });
+
   test('[queue-t87] a driver that shares a connection names it in opened', async () => {
     const opened: SourceOpened[] = [];
     queues.hook({ opened: (e) => void opened.push(e) });
