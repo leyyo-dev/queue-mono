@@ -51,45 +51,71 @@ export interface QueueQstashOptions extends QueueOptions {
 @Config(QUEUE_QSTASH_CONFIG, { prefix: 'QUEUE_QSTASH', onDemand: true })
 export class QueueQstashConfig implements QueueQstashOptions {
   /** `QUEUE_QSTASH_TOKEN`: the token of the account. */
-  @Field('leyyo.core.PlainText') @Secret() @Sealed() token!: string;
+  @Field('leyyo.core.PlainText')
+  @Secret()
+  @Sealed()
+  token!: string;
   /** `QUEUE_QSTASH_CURRENT_SIGNING_KEY`: the current signing key. */
-  @Field('leyyo.core.PlainText') @Secret() @Sealed() currentSigningKey!: string;
+  @Field('leyyo.core.PlainText')
+  @Secret()
+  @Sealed()
+  currentSigningKey!: string;
   /** `QUEUE_QSTASH_NEXT_SIGNING_KEY`: the next signing key. */
-  @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() nextSigningKey: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Secret()
+  @Sealed()
+  nextSigningKey: string | undefined;
   /** `QUEUE_QSTASH_DELIVERY_URL`: the public address of the service, its context path included. */
-  @Field('leyyo.core.PlainText') @Sealed() deliveryUrl!: string;
+  @Field('leyyo.core.PlainText')
+  @Sealed()
+  deliveryUrl!: string;
   /** `QUEUE_QSTASH_BASE_URL`: the address of the API; `https://qstash.upstash.io` when missing. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() baseUrl: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  baseUrl: string | undefined;
   /** `QUEUE_QSTASH_RETRIES`: tries of a failed job after the first; 3 when missing. */
-  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retries: number | undefined;
   /** `QUEUE_QSTASH_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryDelayMs: number | undefined;
   /** `QUEUE_QSTASH_IS_BACKOFF`: doubles the wait before each further try; off when missing. */
-  @Field('boolean | undefined') isBackoff: boolean | undefined;
+  @Field('boolean | undefined')
+  isBackoff: boolean | undefined;
   /** `QUEUE_QSTASH_JOB_TIMEOUT_MS`: how long one try of a job may run; 900000 when missing. */
-  @Field('leyyo.core.Integer | undefined') jobTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  jobTimeoutMs: number | undefined;
   /** `QUEUE_QSTASH_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('leyyo.core.Integer | undefined') jobGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  jobGraceMs: number | undefined;
   /** `QUEUE_QSTASH_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120000 when missing, 0 turns it off. */
-  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  callTimeoutMs: number | undefined;
   /** `QUEUE_QSTASH_MAX_QUEUES`: the most queues the connection keeps markers for; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') maxQueues: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxQueues: number | undefined;
   /**
    * `QUEUE_QSTASH_IS_BAGGAGE_TRUSTED`: workers read the `baggage` header. The connection's own
    * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
    * default).
    */
-  @Field('boolean | undefined') @Sealed() isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined')
+  @Sealed()
+  isBaggageTrusted: boolean | undefined;
   /**
    * `QUEUE_QSTASH_EAGER`: the connection opens at start also without workers; off when missing (it
    * opens on its first add). `QUEUE_EAGER` wins over it.
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `QUEUE_QSTASH_LISTENERS`: `off` holds its workers back at start until `workers.start(...)`; on
    * when missing. `QUEUE_LISTENERS` wins over it.
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
   /** `QUEUE_QSTASH_INSECURE_REASON`: the exception from the transport policy, with its reason. */
-  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
+  @Field(TransportInsecureConfig)
+  @Sealed()
+  insecure!: TransportInsecureConfig;
 }

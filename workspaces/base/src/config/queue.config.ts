@@ -15,11 +15,13 @@ export class QueueConfig {
    * connection's own `eager` decides (off by default: a connection without workers opens on its
    * first add).
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `QUEUE_LISTENERS`: `off` holds the workers of every connection back at start (web pods of an
    * image whose worker pods run the jobs); `workers.start(...)` starts them. When unset each
    * connection's own `listeners` decides (on by default).
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
 }

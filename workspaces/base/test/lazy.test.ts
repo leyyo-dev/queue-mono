@@ -58,7 +58,8 @@ class MailWorker {
 
 @Config('queue.test.LazyMemoryConfig', { prefix: 'QUEUE_LAZY_MEMORY', onDemand: true })
 class LazyMemoryConfig implements QueueOptions {
-  @Field('leyyo.core.Integer') retries!: number;
+  @Field('leyyo.core.Integer')
+  retries!: number;
 }
 
 /** A memory queue that reads `QUEUE_LAZY_MEMORY_*`, like a driver with a config class. */

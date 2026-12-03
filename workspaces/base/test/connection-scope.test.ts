@@ -32,7 +32,8 @@ async function reset(): Promise<void> {
 
 @Config('queue.test.ScopedMemoryConfig', { prefix: 'QUEUE_SCOPED_MEMORY', onDemand: true })
 class ScopedMemoryConfig implements QueueMemoryOptions {
-  @Field('boolean') eager!: boolean;
+  @Field('boolean')
+  eager!: boolean;
 }
 
 /**
