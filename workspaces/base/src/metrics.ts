@@ -66,12 +66,16 @@ class QueueMetricsImpl implements QueueMetrics {
       labelNames: ['connection', 'queue'],
     });
     const key = `${connection}\u0000${queue}`;
-    const delta = jobs - (this._waitingValues.get(key) ?? 0);
+    const before = this._waitingValues.get(key);
+    const delta = jobs - (before ?? 0);
     this._waitingValues.set(key, jobs);
     if (delta > 0) {
       this._waiting.inc({ connection, queue }, delta);
     } else if (delta < 0) {
       this._waiting.dec({ connection, queue }, -delta);
+    } else if (before === undefined) {
+      // The first read of 0 writes the sample too, so the series exists (nvl-t767).
+      this._waiting.inc({ connection, queue }, 0);
     }
   }
 

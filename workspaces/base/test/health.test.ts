@@ -26,6 +26,7 @@ import {
   QueueUnavailableError,
   Worker,
   workers,
+  queueMetrics,
 } from '@leyyo/queue';
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 import { FlakyQueue } from './fixtures/flaky.ts';
@@ -459,5 +460,14 @@ describe('the workers in the health check', () => {
       await processor.stop();
       await jobs.close();
     }
+  });
+
+  test('[queue-t280] a first read of 0 writes a sample, so the series exists', () => {
+    const infra = testTool.infra();
+    queueMetrics.waiting('main', 'stocks.move-stock', 0);
+    queueMetrics.waiting('main', 'stocks.move-stock', 0);
+    testMatch.same(infra.metrics.get('queue_jobs_waiting')?.calls, [
+      { op: 'inc', labels: { connection: 'main', queue: 'stocks.move-stock' }, value: 0 },
+    ]);
   });
 });
