@@ -6,6 +6,7 @@ import {
   logger,
   ServiceUnavailableError,
   settings,
+  timeLimits,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import type { WireJob } from './base.ts';
@@ -155,6 +156,7 @@ export class QueueOutbox {
   private readonly _id = randomUUID();
   private _isCreated = false;
   private _running: Promise<void> | undefined;
+  private _roundAbort: AbortController | undefined;
   private _isStopping = false;
   private _wake: (() => void) | undefined;
 
@@ -224,12 +226,16 @@ export class QueueOutbox {
   /**
    * Adds one batch of the oldest jobs that are due and deletes them; returns how many it added.
    * An unavailable queue stops the batch and is thrown; a job that fails otherwise stays in the
-   * outbox, waits and counts an attempt, and the batch goes on.
+   * outbox, waits and counts an attempt, and the batch goes on. The relay's shutdown signal stops
+   * the round at its next dispatch or persistence boundary.
    */
-  async runOnce(): Promise<number> {
+  async runOnce(signal?: AbortSignal): Promise<number> {
+    signal?.throwIfAborted();
     const db = await this._database();
+    signal?.throwIfAborted();
     const dialect = this._dialectOf(db.tech);
     await this._create(db, dialect);
+    signal?.throwIfAborted();
     const p = (index: number): string => dialect.param(index);
     const now = Date.now();
     const found = await db.execute(
@@ -238,6 +244,7 @@ export class QueueOutbox {
     );
     let count = 0;
     for (const raw of found.rows) {
+      signal?.throwIfAborted();
       const row: OutboxRow = {
         id: String(raw['id']),
         queue: String(raw['queue']),
@@ -253,6 +260,14 @@ export class QueueOutbox {
         // Another relay holds it, or added it meanwhile.
         continue;
       }
+      if (signal?.aborted === true) {
+        // Not sent yet: give the claim back, so another relay takes the job at once.
+        await this._release(db, dialect, row.id);
+        signal.throwIfAborted();
+      }
+      // From here on the round finishes this job before it looks at the signal again: a job that
+      // was sent is deleted, and a failed one is released or counted. Stopping between the send
+      // and the delete would leave a sent job claimed, to be sent again when its claim expires.
       try {
         await this._enqueue(row.queue, [row.job]);
       } catch (e) {
@@ -298,19 +313,38 @@ export class QueueOutbox {
       return;
     }
     this._isStopping = false;
-    this._running = this._loop().catch((e: unknown) => {
-      log.error('the outbox relay stopped with an error', BaseError.cast(e), {
-        queue: this.connection,
+    const controller = new AbortController();
+    this._roundAbort = controller;
+    this._running = this._loop(controller.signal)
+      .catch((e: unknown) => {
+        log.error('the outbox relay stopped with an error', BaseError.cast(e), {
+          queue: this.connection,
+        });
+      })
+      .finally(() => {
+        this._running = undefined;
+        this._roundAbort = undefined;
       });
-    });
   }
 
-  /** Stops after the running round; a wait between two rounds ends at once. */
-  async stop(): Promise<void> {
+  /**
+   * Stops after the running round; a wait between two rounds ends at once. If the round outlasts
+   * the given shutdown budget, it stops at its next boundary and any held claim can expire.
+   */
+  async stop(timeoutMs?: number): Promise<void> {
     this._isStopping = true;
     this._wake?.();
-    await this._running;
-    this._running = undefined;
+    const running = this._running;
+    if (running === undefined) {
+      return;
+    }
+    const controller = this._roundAbort;
+    if (timeoutMs !== undefined && (await timeLimits.outlasts(running, timeoutMs))) {
+      controller?.abort();
+      log.warn('an outbox round did not stop in time', { queue: this.connection, timeoutMs });
+      return;
+    }
+    await running;
   }
 
   /** Whether the relay runs its own loop (`start`). */
@@ -318,12 +352,15 @@ export class QueueOutbox {
     return this._running !== undefined;
   }
 
-  private async _loop(): Promise<void> {
+  private async _loop(signal: AbortSignal): Promise<void> {
     while (!this._hasStopped()) {
       let added = 0;
       try {
-        added = await this.runOnce();
+        added = await this.runOnce(signal);
       } catch (e) {
+        if (signal.aborted) {
+          return;
+        }
         log.warn('outbox round failed', BaseError.cast(e), { queue: this.connection });
       }
       if (added < this._batchSize() && !this._hasStopped()) {

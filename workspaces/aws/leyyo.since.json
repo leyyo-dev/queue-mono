@@ -1,0 +1,16 @@
+{
+  "leyyo.queue.aws.QueueAwsConfig": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.callTimeoutMs": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.eager": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.endpoint": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.endpoint#AWS_ENDPOINT_URL": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.endpoint#AWS_ENDPOINT_URL_SQS": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.isBackoff": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.jobGraceMs": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.jobTimeoutMs": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.listeners": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.maxQueues": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.retries": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.retryDelayMs": "2.0.0"
+}

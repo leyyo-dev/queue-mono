@@ -5,10 +5,13 @@ import {
   type ConnectionSpec,
   containerOf,
   healthChecks,
+  type HookCall,
   Injectable,
+  logger,
   OnBootstrap,
   OnShutdown,
   tasks,
+  timeLimits,
 } from '@leyyo/core';
 import type { QueueBase } from './base.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
@@ -17,7 +20,8 @@ import { queues } from './pool.ts';
 import { workers } from './worker.ts';
 import { queueRelay } from './relay.ts';
 
-// The pool with the methods the package uses itself.
+const log = logger.named('leyyo.queue.QueueHost');
+const DEFAULT_SHUTDOWN_MS = 10_000;
 
 /**
  * Puts the queue connections into the lifecycle: a connection with a worker (or an eager one) opens
@@ -86,12 +90,19 @@ export class QueueHost {
 
   /** Stops the workers, then closes every connection; one that fails to close keeps no other open. */
   @OnShutdown()
-  async close(): Promise<void> {
+  async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
     connections.stop('queue');
-    await Promise.all(queues.list().map((q) => q.outbox?.stop() ?? Promise.resolve()));
-    await workers.stop();
+    // Reserve time for connection cleanup even when an outbox round or a worker is stuck.
+    const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
+    await Promise.all(queues.list().map((q) => q.outbox?.stop(phaseMs) ?? Promise.resolve()));
+    const stopping = workers.stop();
+    if (await timeLimits.outlasts(stopping, phaseMs)) {
+      log.warn('queue workers did not stop in time', { timeoutMs: phaseMs });
+    } else {
+      await stopping;
+    }
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
       queues

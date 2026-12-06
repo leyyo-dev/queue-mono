@@ -271,6 +271,122 @@ describe('jobs added in the transaction of a record', () => {
     assert.equal(outbox.isRunning, false);
   });
 
+  test('[queue-t292] a stuck outbox round does not hold workers or connections open', async () => {
+    config.load({ sources: [testTool.source()] });
+    await records();
+    const queue = QueueMemory.create('jobs').configure({}).outbox({ sql: 'records' }).attach();
+    const outbox = queue.outbox;
+    assert.ok(outbox);
+    const round = Promise.withResolvers<number>();
+    vi.spyOn(outbox, 'runOnce').mockReturnValueOnce(round.promise);
+    const stopWorkers = vi.spyOn(workers, 'stop');
+    const closeQueue = vi.spyOn(queue, 'close');
+    const host = new QueueHost();
+
+    await host.connect();
+    try {
+      await host.close({ stage: 'shutdown', timeoutMs: 90, signal: new AbortController().signal });
+      assert.equal(outbox.isRunning, true);
+      assert.equal(stopWorkers.mock.calls.length, 1);
+      assert.equal(closeQueue.mock.calls.length, 1);
+    } finally {
+      round.resolve(0);
+      await outbox.stop();
+      stopWorkers.mockRestore();
+      closeQueue.mockRestore();
+    }
+  });
+
+  test('[queue-t293] an outbox claim that finishes after stop gives the job back unsent', async () => {
+    config.load({ sources: [testTool.source()] });
+    const db = await records();
+    const queue = QueueMemory.create('jobs').configure({}).outbox({ sql: 'records' }).attach();
+    await queue.connect();
+    const outbox = queue.outbox;
+    assert.ok(outbox);
+    await outbox.runOnce();
+    await db.transaction(async (tx) => {
+      await queue.add('emails.send-welcome', { data: 'late' }, { tx });
+    });
+
+    const claimed = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const execute = db.execute.bind(db);
+    const statements = vi.spyOn(db, 'execute').mockImplementation(async (sql, params) => {
+      const result = await execute(sql, params);
+      if (sql.includes('SET claimed_by =') && sql.includes('claimed_until <=')) {
+        claimed.resolve(undefined);
+        await release.promise;
+      }
+      return result;
+    });
+
+    outbox.start();
+    try {
+      await claimed.promise;
+      await outbox.stop(10);
+    } finally {
+      release.resolve(undefined);
+      await outbox.stop();
+      statements.mockRestore();
+    }
+
+    assert.equal(queue.native.size, 0);
+    const rows = await outboxRows(db);
+    assert.equal(rows.length, 1);
+    // Released, not left claimed: the next round takes it without waiting for the lease.
+    assert.equal(rows[0]?.['claimed_by'], null);
+
+    assert.equal(await outbox.runOnce(), 1);
+    assert.equal(queue.native.size, 1);
+    assert.equal((await outboxRows(db)).length, 0);
+  });
+
+  test('[queue-t294] a stop during the send of an outbox job deletes the sent job, never sends it twice', async () => {
+    config.load({ sources: [testTool.source()] });
+    const db = await records();
+    const queue = QueueMemory.create('jobs').configure({}).outbox({ sql: 'records' }).attach();
+    await queue.connect();
+    const outbox = queue.outbox;
+    assert.ok(outbox);
+    await db.transaction(async (tx) => {
+      await queue.add('emails.send-welcome', { data: 'in-flight' }, { tx });
+    });
+
+    const sending = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const driver = queue as unknown as {
+      enqueue(queue: string, jobs: readonly unknown[]): Promise<string[]>;
+    };
+    const enqueue = driver.enqueue.bind(queue);
+    const sends = vi.spyOn(driver, 'enqueue').mockImplementation(async (name, jobs) => {
+      sending.resolve(undefined);
+      await release.promise;
+      return enqueue(name, jobs);
+    });
+
+    outbox.start();
+    try {
+      await sending.promise;
+      await outbox.stop(10);
+    } finally {
+      release.resolve(undefined);
+      await outbox.stop();
+    }
+
+    assert.equal(sends.mock.calls.length, 1);
+    assert.equal(queue.native.size, 1);
+    testMatch.same(await outboxRows(db), []);
+    sends.mockRestore();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+    try {
+      assert.equal(await outbox.runOnce(), 0);
+      assert.equal(queue.native.size, 1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test('[queue-t288] an open that fails on the connection of another area names the queue connection, with that error as its cause', async () => {
     config.load({ sources: [testTool.source()] });
     const queue = FlakyQueue.flaky('mails').configure({}).attach();

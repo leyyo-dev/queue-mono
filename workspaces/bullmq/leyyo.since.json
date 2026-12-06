@@ -1,0 +1,20 @@
+{
+  "leyyo.queue.bullmq.QueueBullmqConfig": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.callTimeoutMs": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.completedKeepCount": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.completedKeepSeconds": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.eager": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.failedKeepCount": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.failedKeepSeconds": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.isBackoff": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.jobGraceMs": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.jobTimeoutMs": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.keyPrefix": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.listeners": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.lockDurationMs": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.maxQueues": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.maxStalledCount": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.retries": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.retryDelayMs": "2.0.0"
+}

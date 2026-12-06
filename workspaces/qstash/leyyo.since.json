@@ -1,0 +1,20 @@
+{
+  "leyyo.queue.qstash.QueueQstashConfig": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.baseUrl": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.callTimeoutMs": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.currentSigningKey": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.deliveryUrl": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.eager": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.insecure": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.isBackoff": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.jobGraceMs": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.jobTimeoutMs": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.listeners": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.maxQueues": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.nextSigningKey": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.retries": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.retryDelayMs": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.token": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashRoute": "2.0.0"
+}

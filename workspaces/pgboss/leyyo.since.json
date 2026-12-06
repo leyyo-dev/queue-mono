@@ -1,0 +1,17 @@
+{
+  "leyyo.queue.pgboss.QueuePgbossConfig": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.callTimeoutMs": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.eager": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.heartbeatSeconds": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.isBackoff": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.isListening": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.jobGraceMs": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.jobTimeoutMs": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.listeners": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.maxQueues": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.pollingIntervalSeconds": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.retries": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.retryDelayMs": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.schema": "2.0.0"
+}
