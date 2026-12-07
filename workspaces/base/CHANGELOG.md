@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.70 (2026-12-07)
+
+Remove the connection's own outbox table; jobs added in a transaction go into @leyyo/outbox
+
 ## 2.0.69 (2026-12-07)
 
 Write jobs added in a transaction into @leyyo/outbox, deprecate the own outbox table

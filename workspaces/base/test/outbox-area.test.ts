@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { asl, config, connections, logger, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { OUTBOX_EVENT_ID_HEADER, outboxes } from '@leyyo/outbox';
-import { QUEUE_OUTBOX_SUNSET, queues } from '@leyyo/queue';
+import { queues } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 import { sqls } from '@leyyo/sql';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
@@ -86,17 +86,5 @@ describe('jobs added in a transaction go into the outbox of @leyyo/outbox', () =
         'leyyo.outbox.unknown',
       );
     });
-  });
-
-  test('[queue-t299] .outbox({ sql }) still keeps its own table, with a developer warning that names its sunset', () => {
-    config.load({ sources: [testTool.source()] });
-    const lines = logger.$testCapture();
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the deprecated form is what is tested
-    const queue = QueueMemory.create('jobs').configure({}).outbox({ sql: 'records' }).attach();
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the deprecated form is what is tested
-    assert.ok(queue.outbox !== undefined);
-    const warned = lines.filter((l) => l.error?.code === 'leyyo.queue.outbox.table');
-    assert.equal(warned.length, 1);
-    assert.equal(warned[0]?.error?.params?.['sunset'], QUEUE_OUTBOX_SUNSET);
   });
 });

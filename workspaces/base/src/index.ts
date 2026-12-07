@@ -53,6 +53,7 @@ export {
   type QueueErrorClass,
   type QueueOptions,
   type QueueRoot,
+  type QueueTransaction,
   type QueueSettings,
   type QueueWorkerState,
   type WireFlowJob,
@@ -61,14 +62,6 @@ export {
   type WireProcessor,
   type WireReceived,
 } from './base.ts';
-export {
-  QUEUE_OUTBOX_SUNSET,
-  QUEUE_OUTBOX_TABLE,
-  QueueOutbox,
-  type QueueOutboxOptions,
-  type QueueTransaction,
-} from './queue-outbox.ts';
-export { QueueOutboxSettings } from './queue-outbox.settings.ts';
 export { QueueSetup, type QueueFactory, type QueueSetupLeyyo } from './setup.ts';
 export {
   OnJob,

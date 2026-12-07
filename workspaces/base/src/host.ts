@@ -50,8 +50,7 @@ export class QueueHost {
    * dispatchers are declared and the task may add jobs, but nothing takes them. It also registers
    * the main thread's side of the relay that adds for isolated workers (`isolated.relay` of
    * `@leyyo/core`); in an isolated worker it does nothing: the worker opens no connection, starts
-   * no worker, and its adds go to the main thread. Last it starts the relay of every connection with
-   * an outbox (`.outbox(...)`, not in a task); `close` stops them first.
+   * no worker, and its adds go to the main thread.
    * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of
    * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`) and
    * `workers.mount`.
@@ -82,10 +81,6 @@ export class QueueHost {
     dispatchers.declare(container);
     if (!tasks.isTask) {
       await workers.mount({ container });
-      // The relays of the outboxes add the jobs written in transactions (not in a task, whose
-      // jobs the service's pods add).
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- the own outbox table runs until queue-300
-      list.forEach((q) => q.outbox?.start());
     }
   }
 
@@ -95,12 +90,8 @@ export class QueueHost {
     this._unserve?.();
     this._unserve = undefined;
     connections.stop('queue');
-    // Reserve time for connection cleanup even when an outbox round or a worker is stuck.
+    // Reserve time for connection cleanup even when a worker is stuck.
     const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
-    await Promise.all(
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- the own outbox table runs until queue-300
-      queues.list().map((q) => q.outbox?.stop(phaseMs) ?? Promise.resolve()),
-    );
     const stopping = workers.stop();
     if (await timeLimits.outlasts(stopping, phaseMs)) {
       log.warn('queue workers did not stop in time', { timeoutMs: phaseMs });

@@ -11,7 +11,6 @@ import {
   contractNames,
   correlation,
   DeveloperError,
-  developerWarnings,
   type ErrorParams,
   getFqn,
   HandlerTimeoutError,
@@ -52,13 +51,13 @@ import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
 import { queueRelay } from './relay.ts';
-import { OUTBOX_DEFAULT_NAME, outboxes } from '@leyyo/outbox';
-import {
-  QUEUE_OUTBOX_SUNSET,
-  QueueOutbox,
-  type QueueOutboxOptions,
-  type QueueTransaction,
-} from './queue-outbox.ts';
+import { OUTBOX_DEFAULT_NAME, outboxes, type OutboxTransaction } from '@leyyo/outbox';
+
+/**
+ * The transaction a job is added in (`add(queue, input, { tx })`): a transaction of the store of
+ * the outbox it goes into, such as the `tx` of `transaction(async (tx) => ...)` of `@leyyo/sql`.
+ */
+export type QueueTransaction = OutboxTransaction;
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
@@ -186,12 +185,10 @@ export interface QueueBaseLeyyo<O> {
    */
   setHooks(own: HookSet<QueueHook>): void;
   /**
-   * Gives the connection its outbox (`.outbox(...)` of its setup): the name of an outbox of
-   * `@leyyo/outbox`, or the options of the table of its own (deprecated); its setup calls it before
-   * it opens.
-   * @throws {DeveloperError} `leyyo.queue.outbox-invalid`.
+   * Names the outbox of `@leyyo/outbox` the jobs added with `tx` go into (`.outbox(name)` of its
+   * setup); its setup calls it before it opens.
    */
-  setOutbox(outbox: string | QueueOutboxOptions): void;
+  setOutbox(name: string): void;
   /** Pauses the workers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the workers the command names that no other pause holds. */
@@ -776,7 +773,6 @@ export abstract class QueueBase<
   private _queueOpenedAt: number | undefined;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
-  private _queueOutbox: QueueOutbox | undefined;
   /** The outbox of `@leyyo/outbox` that jobs added with `tx` go into (`.outbox('name')`). */
   private _queueOutboxName: string = OUTBOX_DEFAULT_NAME;
   /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
@@ -835,24 +831,8 @@ export abstract class QueueBase<
       setHooks: (own) => {
         this._queueOwnHooks = own;
       },
-      setOutbox: (outbox) => {
-        if (typeof outbox === 'string') {
-          this._queueOutboxName = outbox;
-          return;
-        }
-        developerWarnings.warn(
-          'leyyo.queue.outbox.table',
-          `Queue connection ${this.name} keeps its own outbox table, which is deprecated`,
-          {
-            queue: this.name,
-            sunset: QUEUE_OUTBOX_SUNSET,
-            hint: 'The outbox of @leyyo/outbox replaces it: one relay for the jobs, broker messages and other targets of a service.',
-            fix: `Attach an outbox (OutboxSql.create().configure({ sql: '${outbox.sql}' }).attach() of @leyyo/outbox-sql) and drop .outbox({ sql }); jobs added with tx then go into the outbox main, or into .outbox('<name>').`,
-          },
-        );
-        this._queueOutbox = new QueueOutbox(this.name, outbox, (queue, jobs) =>
-          this._queueEnqueue(queue, jobs),
-        );
+      setOutbox: (name) => {
+        this._queueOutboxName = name;
       },
       pauseReaders: (command) => this._queuePauseReaders(command),
       resumeReaders: (command) => this._queueResumeReaders(command),
@@ -1419,17 +1399,7 @@ export abstract class QueueBase<
     return ids;
   }
 
-  /**
-   * The outbox table of the connection's own (`.outbox({ sql })` of its setup): its relay, to run
-   * by hand (`runOnce`, `tick`); `undefined` without one.
-   * @deprecated Since 2026-12-07, removed in the next major and not before 2027-06-07: the outbox
-   * of `@leyyo/outbox` (`outboxes.get(name)`) runs its relay.
-   */
-  get outbox(): QueueOutbox | undefined {
-    return this._queueOutbox;
-  }
-
-  /** Adds jobs on the server and counts them; the relay of the outbox adds through it too. */
+  /** Adds jobs on the server and counts them. */
   private async _queueEnqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
     const ids = await this._queueRun('add', () => this.enqueue(queue, jobs));
     queueMetrics.added(this.name, queue, ids.length);
@@ -1463,12 +1433,8 @@ export abstract class QueueBase<
       return [];
     }
     // Checked as an add is, so a wrong job fails the caller's call, not the relay later.
-    const jobs = inputs.map((i) => this._queueWire(i));
-    const own = this._queueOutbox;
-    if (own !== undefined) {
-      const ids = await own.write(tx, queue, jobs);
-      this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
-      return ids;
+    for (const input of inputs) {
+      this._queueWire(input);
     }
     const writer = outboxes.get(this._queueOutboxName).in(tx);
     const ids: string[] = [];

@@ -312,21 +312,6 @@ await sqls.get('main').transaction(async (tx) => {
   `@leyyo/outbox` runs them, and `OutboxSettings` tunes them.
 - An isolated worker adds no job in a transaction (`leyyo.queue.outbox-isolated`).
 
-#### The connection's own outbox table (deprecated)
-
-`.outbox({ sql, table?, batchSize?, ... })` keeps the jobs in a table of the queue's own,
-`leyyo_queue_outbox`, with a relay that `QueueHost` runs (queue-t281 to queue-t294). It is
-deprecated since 2026-12-07 and goes in the next major of `@leyyo/queue`, not before 2027-06-07
-(`QUEUE_OUTBOX_SUNSET`); the setup warns once (`leyyo.queue.outbox.table`). To move:
-
-1. Attach an outbox of `@leyyo/outbox` (`OutboxSql.create().configure({ sql: 'main' }).attach()`)
-   and drop `.outbox({ sql })` from the queue's setup.
-2. Jobs left in `leyyo_queue_outbox` are not moved: the pods of the old setup add them until they
-   stop. Check that the table is empty before you drop it, and add what is left by hand.
-
-The old table runs on PostgreSQL, MySQL and SQLite (`leyyo.queue.outbox-unsupported-sql`), takes the
-settings `leyyo.queue.QueueOutboxSettings`, and is created by its relay's first round.
-
 ## Workers and dispatchers
 
 ```ts
@@ -883,9 +868,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.queue.no-flows`                       | The ${this.tech} driver has no flows                                                             |
 | `leyyo.queue.no-groups`                      | The ${this.tech} driver has no groups                                                            |
 | `leyyo.queue.no-key-windows`                 | The ${this.tech} driver has no key windows                                                       |
-| `leyyo.queue.outbox-invalid`                 | An outbox names a SQL connection and a table in lowercase snake_case                             |
 | `leyyo.queue.outbox-isolated`                | An isolated worker adds no job in a transaction                                                  |
-| `leyyo.queue.outbox-unsupported-sql`         | The outbox of a queue does not run on ${tech} yet                                                |
 | `leyyo.queue.no-job-state`                   | The ${this.tech} driver cannot tell where a job is                                               |
 | `leyyo.queue.no-priority`                    | The ${this.tech} driver takes jobs in the order they come                                        |
 | `leyyo.queue.no-progress`                    | The ${this.tech} driver keeps no progress                                                        |

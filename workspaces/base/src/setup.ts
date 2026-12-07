@@ -13,7 +13,6 @@ import {
 import type { QueueHook } from './hooks.ts';
 import { QUEUE_DEFAULT_NAME, type QueueBase, type QueueSettings } from './base.ts';
 import { queues } from './pool.ts';
-import type { QueueOutboxOptions } from './queue-outbox.ts';
 
 // The pool with the methods the package uses itself.
 
@@ -51,7 +50,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   private _given: { readonly value: O | ConfigRef<C> } | undefined;
   private _native: { readonly value: L } | undefined;
   private _hooks: HookSet<QueueHook> | undefined;
-  private _outbox: { readonly value: string | QueueOutboxOptions } | undefined;
+  private _outbox: { readonly value: string } | undefined;
   private _isUsed = false;
   private _isOptional = false;
   private _leyyo: QueueSetupLeyyo<D> | undefined;
@@ -123,20 +122,10 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
    * `.outbox('billing')`. Without it they go into the outbox `main`.
    * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
-  outbox(name: string): this;
-  /**
-   * A table of the connection's own on this SQL connection of `@leyyo/sql`, with a relay of its
-   * own (`QueueOutbox`): `.outbox({ sql: 'main' })`.
-   * @deprecated Since 2026-12-07, removed in the next major and not before 2027-06-07: attach an
-   * outbox of `@leyyo/outbox` (`OutboxSql.create().configure({ sql: 'main' }).attach()`) and drop
-   * this; jobs added with `tx` go into it.
-   */
-  // eslint-disable-next-line @typescript-eslint/unified-signatures -- only the object form is deprecated (queue-300)
-  outbox(options: QueueOutboxOptions): this;
-  outbox(outbox: string | QueueOutboxOptions): this {
+  outbox(name: string): this {
     this._assertOpen();
     this._assertOnce(this._outbox, 'outbox');
-    this._outbox = { value: outbox };
+    this._outbox = { value: name };
     return this;
   }
 
