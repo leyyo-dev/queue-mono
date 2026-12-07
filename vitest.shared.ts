@@ -59,6 +59,10 @@ export function defineLeyyoConfig(files: LeyyoTestFiles): ReturnType<typeof defi
         environment: 'node',
         globals: false,
         restoreMocks: true,
+        // @leyyo/outbox imports @leyyo/queue back when it sends a job: run through Vite, it reaches
+        // the same source module as the tests; loaded by Node, it would get the source condition
+        // and a .ts file Node cannot run.
+        server: { deps: { inline: ['@leyyo/outbox'] } },
         coverage: {
           provider: 'v8',
           include: [...files.coverage],

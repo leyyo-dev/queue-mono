@@ -84,6 +84,7 @@ export class QueueHost {
       await workers.mount({ container });
       // The relays of the outboxes add the jobs written in transactions (not in a task, whose
       // jobs the service's pods add).
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- the own outbox table runs until queue-300
       list.forEach((q) => q.outbox?.start());
     }
   }
@@ -96,7 +97,10 @@ export class QueueHost {
     connections.stop('queue');
     // Reserve time for connection cleanup even when an outbox round or a worker is stuck.
     const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
-    await Promise.all(queues.list().map((q) => q.outbox?.stop(phaseMs) ?? Promise.resolve()));
+    await Promise.all(
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- the own outbox table runs until queue-300
+      queues.list().map((q) => q.outbox?.stop(phaseMs) ?? Promise.resolve()),
+    );
     const stopping = workers.stop();
     if (await timeLimits.outlasts(stopping, phaseMs)) {
       log.warn('queue workers did not stop in time', { timeoutMs: phaseMs });

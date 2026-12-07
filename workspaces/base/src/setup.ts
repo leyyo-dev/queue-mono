@@ -51,7 +51,7 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   private _given: { readonly value: O | ConfigRef<C> } | undefined;
   private _native: { readonly value: L } | undefined;
   private _hooks: HookSet<QueueHook> | undefined;
-  private _outbox: { readonly value: QueueOutboxOptions } | undefined;
+  private _outbox: { readonly value: string | QueueOutboxOptions } | undefined;
   private _isUsed = false;
   private _isOptional = false;
   private _leyyo: QueueSetupLeyyo<D> | undefined;
@@ -119,16 +119,24 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
   }
 
   /**
-   * The outbox of the connection: jobs added with `tx` (`add(queue, input, { tx })`) are written
-   * into a table of this SQL connection of `@leyyo/sql`, in the caller's transaction, and a relay
-   * adds them to the queue (`QueueOutbox`): `.outbox({ sql: 'main' })`. Without it a `tx` is
-   * refused, and every add goes to the queue at once.
+   * The outbox of `@leyyo/outbox` that jobs added with `tx` (`add(queue, input, { tx })`) go into:
+   * `.outbox('billing')`. Without it they go into the outbox `main`.
    * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
-  outbox(options: QueueOutboxOptions): this {
+  outbox(name: string): this;
+  /**
+   * A table of the connection's own on this SQL connection of `@leyyo/sql`, with a relay of its
+   * own (`QueueOutbox`): `.outbox({ sql: 'main' })`.
+   * @deprecated Since 2026-12-07, removed in the next major and not before 2027-06-07: attach an
+   * outbox of `@leyyo/outbox` (`OutboxSql.create().configure({ sql: 'main' }).attach()`) and drop
+   * this; jobs added with `tx` go into it.
+   */
+  // eslint-disable-next-line @typescript-eslint/unified-signatures -- only the object form is deprecated (queue-300)
+  outbox(options: QueueOutboxOptions): this;
+  outbox(outbox: string | QueueOutboxOptions): this {
     this._assertOpen();
     this._assertOnce(this._outbox, 'outbox');
-    this._outbox = { value: options };
+    this._outbox = { value: outbox };
     return this;
   }
 

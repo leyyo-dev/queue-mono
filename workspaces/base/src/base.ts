@@ -11,6 +11,7 @@ import {
   contractNames,
   correlation,
   DeveloperError,
+  developerWarnings,
   type ErrorParams,
   getFqn,
   HandlerTimeoutError,
@@ -51,7 +52,13 @@ import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
 import { queueRelay } from './relay.ts';
-import { QueueOutbox, type QueueOutboxOptions, type QueueTransaction } from './queue-outbox.ts';
+import { OUTBOX_DEFAULT_NAME, outboxes } from '@leyyo/outbox';
+import {
+  QUEUE_OUTBOX_SUNSET,
+  QueueOutbox,
+  type QueueOutboxOptions,
+  type QueueTransaction,
+} from './queue-outbox.ts';
 
 /** The error classes a driver maps an error of its library to (`QueueBase.errorClassOf`). */
 export type QueueErrorClass =
@@ -179,11 +186,12 @@ export interface QueueBaseLeyyo<O> {
    */
   setHooks(own: HookSet<QueueHook>): void;
   /**
-   * Gives the connection its outbox (`.outbox({ ... })` of its setup); its setup calls it before
+   * Gives the connection its outbox (`.outbox(...)` of its setup): the name of an outbox of
+   * `@leyyo/outbox`, or the options of the table of its own (deprecated); its setup calls it before
    * it opens.
    * @throws {DeveloperError} `leyyo.queue.outbox-invalid`.
    */
-  setOutbox(options: QueueOutboxOptions): void;
+  setOutbox(outbox: string | QueueOutboxOptions): void;
   /** Pauses the workers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the workers the command names that no other pause holds. */
@@ -290,10 +298,10 @@ export interface AddInput<D = unknown> {
 /** How `add` and `addMany` add their jobs. */
 export interface AddOptions {
   /**
-   * The caller's SQL transaction: the jobs are written into the outbox of the connection
-   * (`.outbox({ sql })` of its setup) in this transaction, so they are committed or rolled back
-   * with the caller's records, and its relay adds them to the queue once the queue is reachable.
-   * Without it the jobs go to the queue at once, as before.
+   * The caller's transaction: the jobs are written into an outbox of `@leyyo/outbox` in this
+   * transaction (`main`, or the one `.outbox('name')` of the setup names), so they are committed or
+   * rolled back with the caller's records, and its relay adds them to the queue once the queue is
+   * reachable. Without it the jobs go to the queue at once, as before.
    */
   readonly tx?: QueueTransaction;
 }
@@ -769,6 +777,8 @@ export abstract class QueueBase<
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
   private _queueOutbox: QueueOutbox | undefined;
+  /** The outbox of `@leyyo/outbox` that jobs added with `tx` go into (`.outbox('name')`). */
+  private _queueOutboxName: string = OUTBOX_DEFAULT_NAME;
   /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
   private readonly _queueWriters: QueueCache<() => void>;
   /** Grows with every close: an open that ends after a close closes the connection again. */
@@ -825,8 +835,22 @@ export abstract class QueueBase<
       setHooks: (own) => {
         this._queueOwnHooks = own;
       },
-      setOutbox: (options) => {
-        this._queueOutbox = new QueueOutbox(this.name, options, (queue, jobs) =>
+      setOutbox: (outbox) => {
+        if (typeof outbox === 'string') {
+          this._queueOutboxName = outbox;
+          return;
+        }
+        developerWarnings.warn(
+          'leyyo.queue.outbox.table',
+          `Queue connection ${this.name} keeps its own outbox table, which is deprecated`,
+          {
+            queue: this.name,
+            sunset: QUEUE_OUTBOX_SUNSET,
+            hint: 'The outbox of @leyyo/outbox replaces it: one relay for the jobs, broker messages and other targets of a service.',
+            fix: `Attach an outbox (OutboxSql.create().configure({ sql: '${outbox.sql}' }).attach() of @leyyo/outbox-sql) and drop .outbox({ sql }); jobs added with tx then go into the outbox main, or into .outbox('<name>').`,
+          },
+        );
+        this._queueOutbox = new QueueOutbox(this.name, outbox, (queue, jobs) =>
           this._queueEnqueue(queue, jobs),
         );
       },
@@ -1354,12 +1378,13 @@ export abstract class QueueBase<
    * priorities, `leyyo.queue.no-unique-key` for a key on a driver without unique keys.
    * @throws {QueueUnavailableError} When the server does not take it.
    *
-   * With `options.tx` the job is written into the outbox of the connection in the caller's
-   * transaction instead, and the id answered is its id in the outbox, not in the queue; the relay
-   * adds it once the transaction committed and the queue is reachable (`QueueOutbox`).
-   * @throws {DeveloperError} `leyyo.queue.no-outbox` for a `tx` on a connection without
-   * `.outbox(...)`, `leyyo.queue.outbox-isolated` for a `tx` in an isolated worker,
-   * `leyyo.queue.outbox-unsupported-sql`; the errors of the transaction's statement as they are.
+   * With `options.tx` the job is written into an outbox of `@leyyo/outbox` in the caller's
+   * transaction instead (`main`, or the outbox `.outbox('name')` names), and the id answered is its
+   * id in the outbox, not in the queue; it travels as the job's `event-id` header. The relay adds
+   * the job once the transaction committed and the queue is reachable.
+   * @throws {DeveloperError} `leyyo.queue.outbox-isolated` for a `tx` in an isolated worker,
+   * `leyyo.outbox.unknown` for an outbox name never attached, and the errors of the outbox's
+   * store as they are.
    */
   async add<D>(queue: MessagingTarget, input: AddInput<D>, options?: AddOptions): Promise<string> {
     const [id] = await this.addMany(queue, [input], options);
@@ -1395,8 +1420,10 @@ export abstract class QueueBase<
   }
 
   /**
-   * The outbox of the connection (`.outbox({ sql })` of its setup): its relay, to run by hand
-   * (`runOnce`, `tick`); `undefined` without one.
+   * The outbox table of the connection's own (`.outbox({ sql })` of its setup): its relay, to run
+   * by hand (`runOnce`, `tick`); `undefined` without one.
+   * @deprecated Since 2026-12-07, removed in the next major and not before 2027-06-07: the outbox
+   * of `@leyyo/outbox` (`outboxes.get(name)`) runs its relay.
    */
   get outbox(): QueueOutbox | undefined {
     return this._queueOutbox;
@@ -1429,27 +1456,30 @@ export abstract class QueueBase<
         },
       );
     }
-    const outbox = this._queueOutbox;
-    if (outbox === undefined) {
-      throw new DeveloperError(
-        'leyyo.queue.no-outbox',
-        `Queue connection ${this.name} has no outbox for jobs added in a transaction`,
-        {
-          queue: this.name,
-          hint: 'A job added with tx is written into an outbox table of the SQL connection that runs the transaction; the setup names that connection.',
-          fix: `Give the setup the outbox: ${this.constructor.name}.configure(...).outbox({ sql: 'main' }), or add the job without tx.`,
-        },
-      );
-    }
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     messagingPolicyTool.warnUsed('queue', target, 'writer');
     if (inputs.length === 0) {
       return [];
     }
+    // Checked as an add is, so a wrong job fails the caller's call, not the relay later.
     const jobs = inputs.map((i) => this._queueWire(i));
-    const ids = await outbox.write(tx, queue, jobs);
-    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
+    const own = this._queueOutbox;
+    if (own !== undefined) {
+      const ids = await own.write(tx, queue, jobs);
+      this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
+      return ids;
+    }
+    const writer = outboxes.get(this._queueOutboxName).in(tx);
+    const ids: string[] = [];
+    for (const input of inputs) {
+      ids.push(
+        await writer.enqueue(queue, input, {
+          connection: this.name,
+          ...(input.key === undefined ? {} : { orderKey: input.key }),
+        }),
+      );
+    }
     return ids;
   }
 

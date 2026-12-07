@@ -4,6 +4,8 @@ import { Field, Settings } from '@leyyo/core';
  * How the outbox relay of a queue connection moves its jobs to the queue (`QueueOutbox`);
  * changeable while it runs: `{ "leyyo.queue.QueueOutboxSettings": { "batchSize": 50 } }`. A value
  * given in `.outbox({ ... })` of the setup wins over them.
+ * Part of the connection's own outbox table, deprecated since 2026-12-07 (queue-300); the outbox
+ * of `@leyyo/outbox` has its own settings (`OutboxSettings`).
  */
 @Settings('leyyo.queue.QueueOutboxSettings')
 export class QueueOutboxSettings {

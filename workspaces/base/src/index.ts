@@ -62,6 +62,7 @@ export {
   type WireReceived,
 } from './base.ts';
 export {
+  QUEUE_OUTBOX_SUNSET,
   QUEUE_OUTBOX_TABLE,
   QueueOutbox,
   type QueueOutboxOptions,

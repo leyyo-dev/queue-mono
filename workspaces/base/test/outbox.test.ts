@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-deprecated -- the tests of the deprecated own outbox table, kept until queue-300 */
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { asl, config, connections, DeveloperError, Input, logger, testResets } from '@leyyo/core';
@@ -63,6 +64,8 @@ async function outboxRows(db: SqlSqlite): Promise<Record<string, unknown>[]> {
   return found.rows;
 }
 
+// The connection's own outbox table (`.outbox({ sql })`), deprecated since 2026-12-07 and kept
+// until the next major; the outbox of @leyyo/outbox is tested in outbox-area.test.ts.
 describe('jobs added in the transaction of a record', () => {
   test('[queue-t281] a job added in a committed transaction waits in the outbox, and the relay adds it to the queue with the correlation of the call and deletes it', async () => {
     config.load({ sources: [testTool.source()] });
@@ -156,17 +159,9 @@ describe('jobs added in the transaction of a record', () => {
     assert.equal(plain.native.has(other), true);
   });
 
-  test('[queue-t285] a transaction on a connection without an outbox, a wrong table and a job the queue refuses fail the caller at once', async () => {
+  test('[queue-t285] a wrong table and a job the queue refuses fail the caller at once', async () => {
     config.load({ sources: [testTool.source()] });
     const db = await records();
-    const plain = QueueMemory.create('plain').configure({}).attach();
-    await plain.connect();
-    await db.transaction(async (tx) => {
-      assert.equal(
-        await testTool.rejectionCodeOf(plain.add('emails.send-welcome', { data: 1 }, { tx })),
-        'leyyo.queue.no-outbox',
-      );
-    });
     assert.equal(
       testTool.codeOf(() =>
         QueueMemory.create('wrong')

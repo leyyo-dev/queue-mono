@@ -26,6 +26,7 @@ export interface QueueTransaction {
 /**
  * Where the jobs added in a transaction wait (`.outbox({ ... })` of the setup), and how the relay
  * moves them to the queue; the relay's values win over `QueueOutboxSettings`.
+ * Part of the connection's own outbox table, deprecated since 2026-12-07 (queue-300).
  */
 export interface QueueOutboxOptions {
   /** The SQL connection of `@leyyo/sql` whose transactions carry the jobs (`sqls.get(sql)`). */
@@ -44,8 +45,14 @@ export interface QueueOutboxOptions {
   readonly leaseMs?: number;
 }
 
-/** The table of the outbox when the options name none. */
+/**
+ * The table of the outbox when the options name none.
+ * Part of the connection's own outbox table, deprecated since 2026-12-07 (queue-300).
+ */
 export const QUEUE_OUTBOX_TABLE = 'leyyo_queue_outbox';
+
+/** The day the connection's own outbox table may go, in the next major of `@leyyo/queue`. */
+export const QUEUE_OUTBOX_SUNSET = '2027-06-07';
 
 /** What the outbox needs of a SQL connection of `@leyyo/sql`. */
 interface OutboxSql {
@@ -143,6 +150,7 @@ const log = logger.named('leyyo.queue.QueueOutbox');
  * `leyyo run`) and stops it at shutdown; `runOnce` and `tick` run it by hand. The relay creates the
  * table and its index on its first round (PostgreSQL, MySQL, SQLite), outside any transaction; on
  * PostgreSQL and SQLite a job written before that round creates them in the caller's transaction.
+ * Part of the connection's own outbox table, deprecated since 2026-12-07 (queue-300).
  */
 export class QueueOutbox {
   /** The queue connection this outbox belongs to; its rows carry it in `connection`. */
