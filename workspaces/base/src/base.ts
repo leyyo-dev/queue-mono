@@ -547,8 +547,8 @@ export interface WireProcessOptions {
 
 /** A worker of the driver. */
 export interface WireProcessor {
-  /** Takes no more jobs, then waits for the ones running. */
-  stop(): Promise<void>;
+  /** Takes no more jobs and waits for active jobs. Abort requests immediate transport cleanup. */
+  stop(signal?: AbortSignal): Promise<void>;
   /**
    * Whether the worker still takes jobs: `false` once it ended by itself (its loop failed and does
    * not start again). Read at every health check, so it reads state only. Left out by a driver
@@ -781,6 +781,7 @@ export abstract class QueueBase<
   private _queueEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _queueOpening: Promise<void> | undefined;
+  private _queueOpenAbort: AbortController | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -1072,9 +1073,17 @@ export abstract class QueueBase<
     const epoch = this._queueEpoch;
     // A late open (past `callTimeoutMs`) still ends as an open connection, told to the hooks.
     await this.bounded('connect', () => {
-      this._queueOpening ??= this._queueOpen(epoch).finally(() => {
-        this._queueOpening = undefined;
-      });
+      if (epoch !== this._queueEpoch || this._queueOpenAbort?.signal.aborted) {
+        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+      }
+      if (this._queueOpening === undefined) {
+        const controller = new AbortController();
+        this._queueOpenAbort = controller;
+        this._queueOpening = this._queueOpen(epoch, controller.signal).finally(() => {
+          this._queueOpening = undefined;
+          this._queueOpenAbort = undefined;
+        });
+      }
       return this._queueOpening;
     });
   }
@@ -1083,9 +1092,9 @@ export abstract class QueueBase<
    * Opens the driver, then tells the hooks once. A connection closed meanwhile (`epoch`) is closed
    * again: a late open must not leave a connection behind.
    */
-  private async _queueOpen(epoch: number): Promise<void> {
+  private async _queueOpen(epoch: number, signal: AbortSignal): Promise<void> {
     try {
-      await this.open();
+      await this.open(signal);
     } catch (e) {
       // An error of another area's connection the driver opens (the database of pg-boss) names
       // this queue connection, with the other one as its cause; the library's own stay as they are.
@@ -1118,18 +1127,45 @@ export abstract class QueueBase<
    * waits for them, each at most its `jobGraceMs`, then closes the connection. The same hooks as
    * at `connect` are told (`closed`), without waiting for them. Called from a job's handler, it
    * does not wait for that handler's own worker (that would wait for itself). The driver's close
-   * of the connection is given up after `callTimeoutMs`, with a warning.
+   * of the connection is given up after `callTimeoutMs` (`0`: no limit), with a warning.
+   *
+   * With `timeoutMs` (the budget of a shutdown) the workers and the driver's close each get half
+   * of it (the driver's close never more than `callTimeoutMs`): a worker still stopping past its
+   * half has the signal of its stop aborted and is left behind with a warning.
+   * @param timeoutMs the budget of the whole close; none for a close that waits for the jobs.
    */
-  async close(): Promise<void> {
+  async close(timeoutMs?: number): Promise<void> {
+    const phaseMs = timeoutMs === undefined ? undefined : Math.max(1, Math.floor(timeoutMs / 2));
+    const callMs =
+      this._queueResolved === undefined
+        ? 0
+        : (this._queueResolved.callTimeoutMs ?? CALL_TIMEOUT_MS);
+    // The driver's close: `callTimeoutMs` (`0` and a connection never opened: no limit) and the phase.
+    const disconnectMs =
+      callMs > 0 && (phaseMs === undefined || callMs <= phaseMs) ? callMs : phaseMs;
     this._queueEpoch++;
+    this._queueOpenAbort?.abort(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     this._queueReaders.forEach((r) => r.resuming?.abort());
     this._queueReaders.clear();
     const isFromHandler = running.some((p) => this._queueIsOwnTurn(p));
     // From a handler, its own worker's stop waits for that handler: it is not waited for.
-    await Promise.allSettled(running.map((p) => this._queueStopWire(p)));
-    const closing = this._disconnectWithin().finally(() => {
+    const workerDeadline = new AbortController();
+    await this._waitForClosePhase(
+      Promise.allSettled(running.map((p) => this._queueStopWire(p, workerDeadline.signal))),
+      phaseMs,
+      'workers',
+      workerDeadline,
+    );
+    const disconnectDeadline = new AbortController();
+    const closing = this._waitForClosePhase(
+      Promise.resolve().then(() => this.disconnect(disconnectDeadline.signal)),
+      disconnectMs,
+      'disconnect',
+      disconnectDeadline,
+      disconnectMs !== undefined && disconnectMs === callMs,
+    ).finally(() => {
       // The connection counts as closed even when the driver failed to close it.
       const openedAt = this._queueOpenedAt;
       this._queueOpenedAt = undefined;
@@ -1160,27 +1196,36 @@ export abstract class QueueBase<
   }
 
   /**
-   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
-   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
-   * warning; the driver forgot its client already, so a later `connect` opens a new one. A
-   * connection whose options were never read (never opened) closes without a limit.
+   * Waits for one phase of a close (`dsr.10.3`): the workers or the driver's close. Without a
+   * limit it waits until the phase ends. Past the limit it stops waiting with one warning and
+   * aborts `controller`; the driver forgot its client already, so a later `connect` opens a new
+   * one, and a half-open socket never holds the shutdown until SIGKILL.
+   * @param work the phase.
+   * @param timeoutMs how long to wait for it; none: until it ends.
+   * @param phase the name of the phase, for the warning.
+   * @param controller aborted when the phase is given up.
+   * @param isCallLimit whether the limit is `callTimeoutMs` (the warning says so), not the budget.
    */
-  private async _disconnectWithin(): Promise<void> {
-    if (this._queueResolved === undefined) {
-      await this.disconnect();
+  private async _waitForClosePhase(
+    work: Promise<unknown>,
+    timeoutMs: number | undefined,
+    phase: string,
+    controller?: AbortController,
+    isCallLimit = false,
+  ): Promise<void> {
+    if (timeoutMs === undefined) {
+      await work;
       return;
     }
-    try {
-      await this.bounded('close', () => this.disconnect());
-    } catch (e) {
-      if (!(e instanceof QueueTimeoutError)) {
-        throw e;
-      }
-      log.warn('a queue connection did not close within callTimeoutMs; the close is given up', e, {
-        queue: this.name,
-        driver: this.tech,
-      });
+    if (await timeLimits.outlasts(work, timeoutMs)) {
+      controller?.abort();
+      const message = isCallLimit
+        ? 'a queue connection did not close within callTimeoutMs; the close is given up'
+        : 'queue cleanup outlasted the close budget';
+      log.warn(message, { queue: this.name, driver: this.tech, phase, timeoutMs });
+      return;
     }
+    await work;
   }
 
   /**
@@ -1188,7 +1233,7 @@ export abstract class QueueBase<
    * open. A driver loads its library here (`await import(...)`, types with `import type`), so an
    * application whose connection never opens never loads it.
    */
-  protected abstract open(): Promise<void>;
+  protected abstract open(signal?: AbortSignal): Promise<void>;
 
   /** `QUEUE_EAGER` and `QUEUE_LISTENERS`, once the config is loaded. */
   private _queueAreaSettings(): QueueConfig | undefined {
@@ -1911,9 +1956,9 @@ export abstract class QueueBase<
           },
         ));
       const wrapped: WireProcessor = {
-        stop: () => {
+        stop: (signal) => {
           stopping.abort();
-          return processor.stop();
+          return processor.stop(signal);
         },
         ...(processor.isRunning === undefined
           ? {}
@@ -2130,11 +2175,11 @@ export abstract class QueueBase<
    * that handler to end, so it is begun and not waited for: it ends after the handler, and a
    * failure of it is logged.
    */
-  private async _queueStopWire(processor: WireProcessor): Promise<void> {
+  private async _queueStopWire(processor: WireProcessor, signal?: AbortSignal): Promise<void> {
     const isOwnTurn = this._queueIsOwnTurn(processor);
     // Takes no more jobs first, then tells the running handlers, so the stop waits for them only
     // until they end or their grace passed, never until their timeout.
-    const stopped = processor.stop();
+    const stopped = processor.stop(signal);
     const turns = this._queueTurnsOf.get(processor);
     if (turns !== undefined) {
       this._queueHalt(turns);
@@ -2380,7 +2425,7 @@ export abstract class QueueBase<
   /** Starts a worker. */
   protected abstract work(options: WireProcessOptions): Promise<WireProcessor>;
   /** Closes the connection; workers are stopped already. */
-  protected abstract disconnect(): Promise<void>;
+  protected abstract disconnect(signal?: AbortSignal): Promise<void>;
 
   /**
    * The client of the driver's library while the connection is open.

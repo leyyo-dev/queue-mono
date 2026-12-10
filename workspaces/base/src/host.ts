@@ -91,18 +91,19 @@ export class QueueHost {
     this._unserve = undefined;
     connections.stop('queue');
     // Reserve time for connection cleanup even when a worker is stuck.
-    const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
-    const stopping = workers.stop();
+    const phaseMs = Math.max(1, Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3));
+    const stopping = closing.quietly(() => workers.stop(), { area: 'queue', phase: 'workers' });
     if (await timeLimits.outlasts(stopping, phaseMs)) {
       log.warn('queue workers did not stop in time', { timeoutMs: phaseMs });
-    } else {
-      await stopping;
     }
-    // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
-      queues
-        .list()
-        .map((c) => closing.quietly(() => c.close(), { area: 'queue', connection: c.name })),
+      queues.list().map(async (connection) => {
+        const fields = { area: 'queue', connection: connection.name };
+        const disconnecting = closing.quietly(() => connection.close(phaseMs), fields);
+        if (await timeLimits.outlasts(disconnecting, phaseMs)) {
+          log.warn('a queue connection did not close in time', { ...fields, timeoutMs: phaseMs });
+        }
+      }),
     );
   }
 

@@ -1,5 +1,6 @@
 import {
   backgroundWork,
+  closing,
   DeveloperError,
   logger,
   setupChecks,
@@ -13,6 +14,7 @@ import {
   QueueSetup,
   QueueQuotaError,
   QueueTimeoutError,
+  QueueUnavailableError,
   type FailedJob,
   type JobInfo,
   type JobState,
@@ -195,6 +197,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private readonly _created: QueueCache<true> = this.queueCache('created queues');
   private readonly _workers = new Map<string, Set<string>>();
   private _listener: Listener | undefined;
+  private readonly _openingListeners = new Set<Listener>();
   /** The next try to listen again, while one waits. */
   /** Cancels the planned try to listen again (`backgroundWork.retryLater`). */
   private _relisten: StopWork | undefined;
@@ -252,13 +255,15 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong;
    * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._boss !== undefined) {
       return;
     }
     const { schema } = this.resolved();
     // Loaded on the first open: an application whose connection never opens never loads pg-boss.
     const { PgBoss: Boss } = await import('pg-boss');
+    signal?.throwIfAborted();
     const own = SqlPostgres.create(this.name).configure(this._serverOf()).$leyyo.build();
     const attached = sqls.list().filter((d): d is SqlPostgres => d instanceof SqlPostgres);
     const shared = this.shareOf(own, attached);
@@ -269,14 +274,23 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     // A shared connection may not be open yet when this host starts first; opening it again is
     // nothing, and its own host closes it.
     await database.connect();
-    this._isOwned = shared === undefined;
+    if (signal?.aborted) {
+      if (shared === undefined) {
+        void closing.quietly(() => database.close(), { area: 'queue', connection: this.name });
+      }
+      signal.throwIfAborted();
+    }
+    let isStarting = true;
     const db: Db = {
       executeSql: async (text, values) => {
         // A query of several statements answers one result per statement (pg's array); pg-boss
         // reads the rows of all of them (its claims check the lock's row that comes first), as
         // its own adapter gives them. Only the last one's rows made it fail with "Cannot read
         // properties of undefined (reading 'some')" and "rowsCacheStats is not iterable".
-        const result: unknown = await database.native.query(text, values);
+        const result: unknown =
+          isStarting && signal !== undefined
+            ? await this._startupSql(database, text, values, signal)
+            : await database.native.query(text, values);
         const results = (Array.isArray(result) ? result : [result]) as { rows?: unknown[] }[];
         return { rows: results.flatMap((r) => r.rows ?? []) };
       },
@@ -285,21 +299,35 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     boss.on('error', (e) => {
       log.warn('pg-boss failed', e, { queue: this.name });
     });
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await boss.start();
+      await Promise.race([boss.start(), canceled.promise]);
+      signal?.throwIfAborted();
     } catch (e) {
-      // Every probe of an optional connection opens again: a pool of its own left open here would
-      // stay open for each of them. A shared one belongs to its own host.
-      await boss.stop({ graceful: false, close: false }).catch(() => undefined);
+      // A shared pool belongs to its own host. On abort do not wait for SDK stop to finish: it
+      // waits for the very startup being canceled.
+      const fields = { area: 'queue', tech: 'pgboss', connection: this.name };
+      const stop = closing.quietly(() => boss.stop({ graceful: false, close: false }), fields);
+      if (signal?.aborted) {
+        if (shared === undefined) {
+          void closing.quietly(() => database.close(), fields);
+        }
+        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+      }
+      await stop;
       if (shared === undefined) {
-        await database.close().catch((again: unknown) => {
-          log.warn('the database of a pg-boss that could not start did not close', again, {
-            queue: this.name,
-          });
-        });
+        await closing.quietly(() => database.close(), fields);
       }
       throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
+    isStarting = false;
+    this._isOwned = shared === undefined;
     this._database = database;
     this._boss = boss;
     if (this.resolved().isListening !== false) {
@@ -313,7 +341,38 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
   }
 
-  protected async disconnect(): Promise<void> {
+  /** Uses a private checkout for startup SQL so cancellation need not close a shared pool. */
+  private async _startupSql(
+    database: SqlPostgres,
+    text: string,
+    values: unknown[] | undefined,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    signal.throwIfAborted();
+    const client = await database.native.connect();
+    const discard = (): void => {
+      this._release(client);
+    };
+    let failed = false;
+    signal.addEventListener('abort', discard, { once: true });
+    try {
+      if (signal.aborted) {
+        discard();
+        signal.throwIfAborted();
+      }
+      return await client.query(text, values);
+    } catch (e) {
+      failed = true;
+      throw e;
+    } finally {
+      signal.removeEventListener('abort', discard);
+      if (!signal.aborted) {
+        client.release(failed);
+      }
+    }
+  }
+
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
     const boss = this._boss;
     const database = this._database;
     const isOwned = this._isOwned;
@@ -330,10 +389,27 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     if (listener !== undefined) {
       this._release(listener);
     }
+    for (const candidate of this._openingListeners) {
+      this._release(candidate);
+    }
+    this._openingListeners.clear();
     // pg-boss stops without closing the pool; a shared connection belongs to its own host.
-    await boss?.stop({ graceful: true, close: false });
-    if (isOwned) {
-      await database?.close();
+    const stopping = Promise.resolve().then(() => boss?.stop({ graceful: true, close: false }));
+    const expired = Promise.withResolvers<undefined>();
+    const onAbort = (): void => {
+      expired.resolve(undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+    }
+    try {
+      await Promise.race([stopping, expired.promise]);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      if (isOwned) {
+        await database?.close();
+      }
     }
   }
 
@@ -636,8 +712,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     if (database === undefined || this._listener !== undefined) {
       return;
     }
+    const boss = this._boss;
     const schema = this._schema();
     const listener: Listener = await database.native.connect();
+    if (!this._canInstallListener(database, boss)) {
+      this._release(listener);
+      return;
+    }
+    this._openingListeners.add(listener);
     const lost = (e: unknown): void => {
       if (this._listener === listener) {
         this._listener = undefined;
@@ -649,7 +731,12 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
       'notification',
       (message: { readonly channel: string; readonly payload?: string }) => {
         const [from, queue] = (message.payload ?? '').split(/:(.*)/s);
-        if (message.channel === CHANNEL && from === schema && queue !== undefined) {
+        if (
+          this._listener === listener &&
+          message.channel === CHANNEL &&
+          from === schema &&
+          queue !== undefined
+        ) {
           for (const worker of this._workers.get(queue) ?? []) {
             this._boss?.notifyWorker(worker);
           }
@@ -665,16 +752,26 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     try {
       await listener.query(`LISTEN ${CHANNEL}`);
     } catch (e) {
-      this._release(listener);
-      throw e;
+      if (this._openingListeners.delete(listener)) {
+        this._release(listener);
+        throw e;
+      }
+      return;
     }
-    if (this._database !== database) {
+    if (!this._openingListeners.delete(listener)) {
+      return;
+    }
+    if (!this._canInstallListener(database, boss)) {
       // Closed while it started to listen.
       this._release(listener);
       return;
     }
     this._listener = listener;
     this._listenFailures = 0;
+  }
+
+  private _canInstallListener(database: SqlPostgres, boss: PgBoss | undefined): boolean {
+    return this._database === database && this._boss === boss && this._listener === undefined;
   }
 
   /**

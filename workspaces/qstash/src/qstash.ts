@@ -6,6 +6,7 @@ import {
   QueueQuotaError,
   QueueSetup,
   QueueTimeoutError,
+  QueueUnavailableError,
   type JobInfo,
   type JobOutcome,
   type QueueErrorClass,
@@ -70,7 +71,7 @@ class QueueQstashRoute {}
  * priorities, no progress, no unique keys of this meaning and no way to read a job.
  */
 export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
-  private _client: HttpClient | undefined;
+  private _connected: { client: HttpClient; abort: AbortController } | undefined;
   /** The workers of this connection by queue. */
   private readonly _routes = new Map<string, QueueRoute>();
   private _isRouted = false;
@@ -141,12 +142,12 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
    * @throws {DeveloperError} `leyyo.queue.not-open` before `connect`.
    */
   get native(): HttpClient {
-    return this.assertOpen(this._client, 'QStash');
+    return this.assertOpen(this._connected, 'QStash').client;
   }
 
   /** Whether the client is made and answered. */
   get isConnected(): boolean {
-    return this._client !== undefined;
+    return this._connected !== undefined;
   }
 
   /**
@@ -154,8 +155,9 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
    * @throws {DeveloperError} `leyyo.queue.qstash.missing-options` without a token, a signing key or
    * the delivery address.
    */
-  protected async open(): Promise<void> {
-    if (this._client !== undefined) {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this._connected !== undefined) {
       return;
     }
     const { token, currentSigningKey, deliveryUrl, baseUrl, callTimeoutMs } = this.resolved();
@@ -180,25 +182,40 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
       signer: () => ({ Authorization: `Bearer ${token}` }),
       ...(callTimeoutMs === undefined || callTimeoutMs === 0 ? {} : { timeoutMs: callTimeoutMs }),
     });
-    await client.get('/v2/queues');
-    this._client = client;
+    try {
+      await client.get('/v2/queues', signal === undefined ? undefined : { signal });
+      signal?.throwIfAborted();
+    } catch (e) {
+      if (signal?.aborted) {
+        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+      }
+      throw e;
+    }
+    this._connected = { client, abort: new AbortController() };
   }
 
   protected async sendPing(): Promise<void> {
-    await this.native.get('/v2/queues');
+    const { client, abort } = this.assertOpen(this._connected, 'QStash');
+    await client.get('/v2/queues', { signal: abort.signal });
   }
 
   protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
-    const client = this.native;
+    const { client, abort } = this.assertOpen(this._connected, 'QStash');
+    const signal = abort.signal;
     const destination = this._destinationOf(queue);
     const ids: string[] = [];
     for (const job of jobs) {
       try {
+        signal.throwIfAborted();
         const { body } = await client.post<PublishAnswer>(`/v2/publish/${destination}`, job.value, {
           headers: this._headersOf(job),
+          signal,
         });
         ids.push(typeof body.messageId === 'string' ? body.messageId : '');
       } catch (e) {
+        if (signal.aborted) {
+          throw new QueueUnavailableError({ queue: this.name, op: 'add', name: queue, ids });
+        }
         throw this.mapError(e, 'add', { name: queue, ids });
       }
     }
@@ -234,7 +251,8 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
   }
 
   protected disconnect(): Promise<void> {
-    this._client = undefined;
+    this._connected?.abort.abort();
+    this._connected = undefined;
     this._routes.clear();
     return Promise.resolve();
   }

@@ -183,7 +183,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
    * @throws {ConfigLoadError} when the config of the connection is wrong.
    * @throws {DeveloperError} `leyyo.cloud.aws.*` when the credential options don't fit together.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._client !== undefined) {
       return;
     }
@@ -204,17 +205,36 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     }
     // Loaded on the first open: an application whose connection never opens never loads the SDK.
     this._sdk ??= await import('@aws-sdk/client-sqs');
+    signal?.throwIfAborted();
     const client = new this._sdk.SQSClient({
       ...this._library,
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
       ...(credentials === undefined ? {} : { credentials }),
     });
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await client.send(new this._sqs.ListQueuesCommand({ MaxResults: 1 }));
+      const probe = Promise.resolve().then(() => {
+        signal?.throwIfAborted();
+        return client.send(
+          new this._sqs.ListQueuesCommand({ MaxResults: 1 }),
+          signal === undefined ? undefined : { abortSignal: signal },
+        );
+      });
+      await Promise.race([probe, canceled.promise]);
+      signal?.throwIfAborted();
     } catch (e) {
       client.destroy();
+      if (signal?.aborted) {
+        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+      }
       throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
     this._client = client;
   }
@@ -362,6 +382,9 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             // The long poll and callTimeoutMs: a receive on a half-open socket never holds the loop.
             { abortSignal: this._limitOf(WAIT_SECONDS * 1000, abort.signal) },
           );
+          if (isStopped()) {
+            return;
+          }
           messages = result.Messages ?? [];
           if (failures > 0) {
             failures = 0;

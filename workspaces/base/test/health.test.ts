@@ -48,6 +48,7 @@ class RefusingQueue extends QueueMemory {
   pingGate: Promise<void> | undefined;
   /** When set, closing the connection waits for it (the connection counts as closed meanwhile). */
   closeGate: Promise<void> | undefined;
+  stopGate: Promise<void> | undefined;
   /** Workers started and not stopped. */
   running = 0;
 
@@ -91,6 +92,7 @@ class RefusingQueue extends QueueMemory {
     return {
       stop: async () => {
         this.running--;
+        await this.stopGate;
         await processor.stop();
       },
     };
@@ -356,6 +358,47 @@ describe('the time limit of a call', () => {
       );
     } finally {
       logger.$testReset();
+    }
+  });
+
+  test('[queue-t301] host close finishes while one driver is stuck and closes the other connection', async () => {
+    const stuck = RefusingQueue.refusing('host-stuck').configure({ callTimeoutMs: 0 }).attach();
+    const healthy = QueueMemory.create('host-healthy').configure({}).attach();
+    await Promise.all([stuck.connect(), healthy.connect()]);
+    const release = Promise.withResolvers<undefined>();
+    stuck.closeGate = release.promise;
+    try {
+      await new QueueHost().close({
+        stage: 'shutdown',
+        signal: new AbortController().signal,
+        timeoutMs: 90,
+      });
+      assert.equal(stuck.isConnected, false);
+      assert.equal(healthy.isConnected, false);
+    } finally {
+      release.resolve(undefined);
+    }
+  });
+
+  test('[queue-t302] a close with a budget disconnects the queue after its wire worker stop stalls', async () => {
+    const queue = RefusingQueue.refusing('stuck-wire-stop')
+      .configure({ callTimeoutMs: 25 })
+      .attach();
+    await queue.connect();
+    const processing = await queue.process({
+      queue: 'mails.send-mail',
+      handler: () => Promise.resolve(),
+    });
+    const release = Promise.withResolvers<undefined>();
+    queue.stopGate = release.promise;
+    try {
+      // A plain close would wait for the stop; the budget of a shutdown bounds it.
+      await queue.close(50);
+      assert.equal(queue.running, 0);
+      assert.equal(queue.isConnected, false);
+    } finally {
+      release.resolve(undefined);
+      await processing.stop();
     }
   });
 });

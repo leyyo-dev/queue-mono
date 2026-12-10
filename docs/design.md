@@ -77,7 +77,12 @@ READMEs keep the reference of each package; this file gathers the reasons.
   check said `UP` (review 2: 10a-01, 10b-02, 10c-01, 10d-03). The check is `DOWN` while one waits
   (`waiting`, `connection: 'restoring'`); a developer error is dropped and logged.
 - Drivers implement `open` and `disconnect`, never `connect` or `close`. The close of the driver is
-  bounded by `callTimeoutMs`, so a half-open socket never holds the shutdown.
+  bounded by `callTimeoutMs` (`0`: no limit), so a half-open socket never holds the shutdown. A
+  plain `close()` waits for the running jobs, each at most its `jobGraceMs` after its signal is
+  aborted. Under the lifecycle's shutdown the host reserves separate budgets for stopping the
+  mounted workers and closing the connections, and each connection divides its budget between
+  stopping its wire workers and disconnecting. A timeout ends the caller's wait; the driver owns
+  any transport still open.
 - The fields that name, reach or authenticate the server, or say where it keeps the jobs or whom it
   trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, the root's connection fields)
   are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job timeouts, locks,

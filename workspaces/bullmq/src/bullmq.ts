@@ -1,4 +1,11 @@
-import { backgroundWork, BaseError, DeveloperError, logger, type StopWork } from '@leyyo/core';
+import {
+  backgroundWork,
+  BaseError,
+  closing,
+  DeveloperError,
+  logger,
+  type StopWork,
+} from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type * as IoredisSdk from '@leyyo/cache-ioredis/sdk';
@@ -534,14 +541,31 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         const counts = await this._queue(options.queue).getJobCounts('waiting', 'prioritized');
         return (counts['waiting'] ?? 0) + (counts['prioritized'] ?? 0);
       },
-      stop: async () => {
+      stop: async (signal) => {
         stopWatch();
-        if (this._running.delete(running)) {
-          try {
-            await worker.close();
-          } finally {
-            client.disconnect();
+        if (!this._running.delete(running)) {
+          return;
+        }
+        const force = (): void => {
+          for (const lease of leases.values()) {
+            lease.abort(new QueueUnavailableError({ queue: this.name, op: 'stop' }));
           }
+          client.disconnect();
+          const fields = { area: 'queue', tech: 'bullmq', connection: this.name };
+          // Worker.close() reuses its first promise, even if a later call asks to force it.
+          void closing.quietly(() => worker.backend.close(true), fields);
+          void closing.quietly(() => worker.backend.disconnectBlocking(false), fields);
+        };
+        signal?.addEventListener('abort', force, { once: true });
+        try {
+          const forceImmediately = signal?.aborted === true;
+          if (forceImmediately) {
+            force();
+          }
+          await worker.close(forceImmediately);
+        } finally {
+          signal?.removeEventListener('abort', force);
+          client.disconnect();
         }
       },
     });

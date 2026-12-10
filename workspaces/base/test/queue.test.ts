@@ -1,4 +1,4 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { getEventListeners } from 'node:events';
 import {
@@ -653,6 +653,73 @@ describe('timed-out jobs', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  /** A memory queue whose one running job ignores its signal; `finish` ends it. */
+  async function slowJob(): Promise<{
+    readonly queue: QueueMemory;
+    readonly signals: AbortSignal[];
+    readonly finish: () => void;
+  }> {
+    const queue = QueueMemory.create('slow')
+      .configure({ jobTimeoutMs: 600_000, jobGraceMs: 5_000, callTimeoutMs: 100 })
+      .attach();
+    await queue.connect();
+    await queue.add('emails.send-slow', { data: {} });
+    const signals: AbortSignal[] = [];
+    const ended = Promise.withResolvers<undefined>();
+    await queue.process({
+      queue: 'emails.send-slow',
+      handler: (job) => {
+        signals.push(job.signal);
+        return ended.promise.then(() => undefined);
+      },
+    });
+    await testTool.until(() => signals.length === 1);
+    return {
+      queue,
+      signals,
+      finish: () => {
+        ended.resolve(undefined);
+      },
+    };
+  }
+
+  test('[queue-t311] a plain close waits for a job that ignores its signal past callTimeoutMs, within its jobGraceMs', async () => {
+    const { queue, signals, finish } = await slowJob();
+    onTestFinished(finish);
+    // Fake timers from here on: a cap of the close (callTimeoutMs, 100 ms) would fire on the advance.
+    vi.useFakeTimers();
+    let isClosed = false;
+    const closing = queue.close().then(() => {
+      isClosed = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(signals[0]?.aborted, true);
+    assert.ok(signals[0].reason instanceof QueueWorkerStoppedError);
+    assert.equal(isClosed, false);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    await closing;
+    assert.equal(isClosed, true);
+    assert.equal(queue.isConnected, false);
+  });
+
+  test('[queue-t312] a close with a budget leaves a job that ignores its signal behind and closes', async () => {
+    const { queue, signals, finish } = await slowJob();
+    onTestFinished(finish);
+    const lines = logger.$testCapture();
+    await queue.close(200);
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(queue.isConnected, false);
+    assert.equal(
+      lines.filter(
+        (l) =>
+          l.message === 'queue cleanup outlasted the close budget' &&
+          l.fields?.['phase'] === 'workers',
+      ).length,
+      1,
+    );
   });
 
   test('[queue-t124] a job whose lease the driver lost has its handler aborted and fails at once, not at its timeout', async () => {

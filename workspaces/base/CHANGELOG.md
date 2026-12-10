@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.71 (2026-12-10)
+
+Queue: cancel driver probes and stalled stops; a plain close gives jobs their grace
+
 ## 2.0.70 (2026-12-07)
 
 Remove the connection's own outbox table; jobs added in a transaction go into @leyyo/outbox

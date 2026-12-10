@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-qstash",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "description": "Upstash QStash for @leyyo/queue: jobs published over its HTTP API and delivered to a route of @leyyo/server, their signatures checked",
   "keywords": [
     "leyyo",
