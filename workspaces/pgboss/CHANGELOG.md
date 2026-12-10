@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.45 (2026-12-10)
+
+queue-pgboss: a job failed at its first try keeps its reason in listFailed
+
 ## 2.0.44 (2026-12-10)
 
 Queue: cancel driver probes and stalled stops; a plain close gives jobs their grace

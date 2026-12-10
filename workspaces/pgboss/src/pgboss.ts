@@ -675,6 +675,18 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         if (outcome.isFinal) {
           // A cancelled job is not tried again; its attempt is the one this worker holds.
           await boss.cancel(options.queue, { id: job.id, retryCount: job.retryCount });
+          // pg-boss's cancel keeps no output: the reason is written beside it, fenced to the
+          // same attempt, so `listFailed` gives it as for a job that ran out of tries.
+          await this._database?.native.query(
+            `UPDATE ${this._table()} SET output = $4::jsonb
+              WHERE name = $1 AND id = $2::uuid AND retry_count = $3 AND state = 'cancelled'`,
+            [
+              options.queue,
+              job.id,
+              job.retryCount,
+              JSON.stringify({ name: this.failedReasonOf(outcome.error) }),
+            ],
+          );
         } else {
           // pg-boss keeps what a handler throws (its message and stack) as the output of the job;
           // it is failed here with the FQN of the error's class only (`failedReasonOf`), never the

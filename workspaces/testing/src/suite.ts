@@ -273,6 +273,11 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       assert.equal(runs.rejected, 1);
       assert.equal(runs.throttled, 2);
       assert.equal(info?.attempts ?? 1, 1);
+      // A job failed at its first try keeps its reason, as one that ran out of tries does.
+      if (queue.hasFailedJobs) {
+        const failed = (await queue.listFailed(queueName)).items.find((i) => i.id === rejected);
+        assert.equal(failed?.reason, 'leyyo.core.UnprocessableContentError');
+      }
       await processor.stop();
     });
   });

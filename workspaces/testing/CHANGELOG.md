@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.9 (2026-12-10)
+
+queue-pgboss: a job failed at its first try keeps its reason in listFailed
+
 ## 2.0.8 (2026-12-10)
 
 queue: an error of a client status ends the tries of a job (queue-276)
