@@ -217,7 +217,12 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
 - A driver says what its system cannot do: `hasPriority`, `hasProgress`, `hasJobState`,
   `hasUniqueKey`, `hasCancel`; a priority above 0, `job.progress`, `findJob`, a `key` and
   `cancel` are refused there.
-- A rejection is a failed try. A `ValidationError` fails the job at once; after its last try a job
+- A rejection is a failed try. An error that trying again does not change fails the job at once
+  (queue-t50, queue-t313): a `ValidationError` and an error of a client status (4xx) other than 408,
+  409, 423, 425 and 429, such as `EmailRejectedError` (422) of `@leyyo/email` or
+  `RecordNotFoundError` (404). A handler ends the tries of its own case by throwing a 4xx error class
+  (`class InvoiceVoidError extends UnprocessableContentError {}`); 408, 409 (a conflict a fresh read
+  resolves), 423, 425 and 429 are tried again. After its last try a job
   stays `failed` (`JobState`: `waiting`, `delayed`, `active`, `completed`, `failed`).
 - `throttleMs` with a `key` is a throttle: once a job with the key is added, adds of the key within
   the window add nothing and answer its id, also after it finished (`hasKeyWindows`: BullMQ counts
@@ -676,7 +681,7 @@ opens. Workers held back on a connection are listed under `held`, never `DOWN`:
 
 Every try of a job is counted once. `result` is `completed`, `retried` (the try failed and the job
 is tried again) or `failed` (the last try failed, or a failure no try fixes, such as a
-`ValidationError`). The duration is that of one try. Without a metrics package plugged into the core (the
+`ValidationError` or a client error, queue-t313). The duration is that of one try. Without a metrics package plugged into the core (the
 application imports no `@leyyo/app-infra`) nothing is measured.
 
 ## Tracing

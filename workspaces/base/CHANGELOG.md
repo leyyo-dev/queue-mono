@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.72 (2026-12-10)
+
+queue: an error of a client status ends the tries of a job (queue-276)
+
 ## 2.0.71 (2026-12-10)
 
 Queue: cancel driver probes and stalled stops; a plain close gives jobs their grace

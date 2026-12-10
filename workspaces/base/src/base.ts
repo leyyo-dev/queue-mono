@@ -400,7 +400,9 @@ export interface ProcessOptions<D = unknown> {
   /**
    * Runs for each job in an `event` context of its own, with the correlation id of the call that
    * added it. A rejection is a failed try: the job is tried again until its `retries` are used up,
-   * except for a `ValidationError`, which fails it at once.
+   * except for an error that trying again does not change, which fails it at once: a
+   * `ValidationError` and an error of a client status (4xx) other than 408, 409, 423, 425 and
+   * 429 (`EmailRejectedError`, `RecordNotFoundError`, `ForbiddenError`).
    */
   readonly handler: (job: Job<D>) => Promise<void>;
   /** How many jobs this process runs at once; 1 by default. */
@@ -624,6 +626,9 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
+
+/** The client statuses whose errors may pass on a later try (queue-276). */
+const RETRYABLE_CLIENT_STATUSES: readonly number[] = [408, 409, 423, 425, 429];
 
 const log = logger.named('leyyo.queue.QueueBase');
 
@@ -2834,8 +2839,7 @@ export abstract class QueueBase<
       );
       return { isOk: true };
     } catch (e) {
-      // Data that breaks its type does not get better by trying again.
-      const isFinal = e instanceof ValidationError;
+      const isFinal = this._isFinal(e);
       if (e instanceof QueueWorkerStoppedError) {
         // Not a fault of the job: it is tried again while tries are left.
         log.warn('a job was stopped with its worker', {
@@ -2867,6 +2871,25 @@ export abstract class QueueBase<
       });
       return { isOk: false, error: e, isFinal };
     }
+  }
+
+  /**
+   * Whether trying a job again cannot change how it fails (queue-276): data that breaks its type
+   * (`ValidationError`) and an error of a client status (4xx: a rejected address, a missing
+   * record, a refused caller), except those that may pass later: 408 (timeout), 409 (a conflict
+   * that a fresh read resolves), 423 (locked), 425 (too early) and 429 (too many requests).
+   */
+  private _isFinal(e: unknown): boolean {
+    if (e instanceof ValidationError) {
+      return true;
+    }
+    const status = e instanceof BaseError ? e.params['$status'] : undefined;
+    return (
+      typeof status === 'number' &&
+      status >= 400 &&
+      status < 500 &&
+      !RETRYABLE_CLIENT_STATUSES.includes(status)
+    );
   }
 
   private async _queueProgress(wire: WireReceived, percent: number): Promise<void> {

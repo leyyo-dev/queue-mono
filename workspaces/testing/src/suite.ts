@@ -2,7 +2,15 @@ import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { randomUUID } from 'node:crypto';
-import { asl, callHandler, DeveloperError, messaging, ValidationError } from '@leyyo/core';
+import {
+  asl,
+  callHandler,
+  DeveloperError,
+  messaging,
+  TooManyRequestsError,
+  UnprocessableContentError,
+  ValidationError,
+} from '@leyyo/core';
 import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
 
 /** A connected queue for the suite, with how to clean up afterwards. */
@@ -230,6 +238,40 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       const info = await settled(queueName, id, 'failed');
       await pause(1500);
       assert.equal(runs, 1);
+      assert.equal(info?.attempts ?? 1, 1);
+      await processor.stop();
+    });
+  });
+
+  describe(`final errors`, () => {
+    test(`[queue-t313] an error of a client status fails the job at once; 429 is tried again`, async () => {
+      const queueName = name('send-mail');
+      const runs = { rejected: 0, throttled: 0 };
+      const processor = await queue.process<{ kind: 'rejected' | 'throttled' }>({
+        queue: queueName,
+        handler: (job) => {
+          runs[job.data.kind]++;
+          return Promise.reject(
+            job.data.kind === 'rejected'
+              ? new UnprocessableContentError({ reason: 'no such user' })
+              : new TooManyRequestsError(),
+          );
+        },
+      });
+      const rejected = await queue.add(queueName, {
+        data: { kind: 'rejected' },
+        retries: 3,
+        retryDelayMs: 10,
+      });
+      await queue.add(queueName, { data: { kind: 'throttled' }, retries: 1, retryDelayMs: 10 });
+      await testTool.until(() => runs.rejected === 1 && runs.throttled === 2, {
+        timeoutMs: waitMs,
+        intervalMs: 25,
+      });
+      const info = await settled(queueName, rejected, 'failed');
+      await pause(1500);
+      assert.equal(runs.rejected, 1);
+      assert.equal(runs.throttled, 2);
       assert.equal(info?.attempts ?? 1, 1);
       await processor.stop();
     });
