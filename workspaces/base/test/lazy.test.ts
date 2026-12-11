@@ -127,14 +127,22 @@ class AddOnlyMemory extends QueueMemory {
 }
 
 describe('queue connections opened on their first use', () => {
-  test('[queue-t219] a connection without workers stays closed at start, healthy, and opens on its first add, once for concurrent ones', async () => {
+  test('[queue-t219] a connection without workers stays closed at start, healthy while optional (a required one is opened by its check), and opens on its first add, once for concurrent ones', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     QueueMemory.create('jobs').configure({}).attach();
-    const lazy = GatedMemory.createGated('lazy').configure({ eager: false }).attach();
+    const lazy = GatedMemory.createGated('lazy').configure({ eager: false }).optional().attach();
+    const needed = GatedMemory.createGated('needed').configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
     try {
+      // A required idle connection is opened by its health check (the leyyo rule dsr.3.8).
+      assert.equal(needed.isConnected, false);
+      const neededCheck = infra.checks.get('queue-needed');
+      assert.ok(neededCheck !== undefined);
+      // A ping resolves with nothing: the check holds.
+      assert.equal(await neededCheck.check(new AbortController().signal), undefined);
+      assert.equal(needed.isConnected, true);
       assert.equal(lazy.isConnected, false);
       assert.equal(connections.find('queue', 'lazy')?.isIdle, true);
       const check = infra.checks.get('queue-lazy');
@@ -216,7 +224,10 @@ describe('queue connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const lines = logger.$testCapture();
-    const jobs = QueueMemory.create('jobs').configure({ listeners: false, eager: false }).attach();
+    const jobs = QueueMemory.create('jobs')
+      .configure({ listeners: false, eager: false })
+      .optional()
+      .attach();
     const host = new QueueHost();
     await host.connect();
     try {

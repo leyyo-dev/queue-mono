@@ -104,6 +104,9 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
   producer markers, the BullMQ queues, the SQS URLs, the pg-boss queues it created. Past it the
   least recently used is dropped (a BullMQ queue is closed), with a warning the first time, and
   made again on its next use.
+- `eventWindowMs` (86400000, 24 hours; `QUEUE_{DRIVER}_EVENT_WINDOW_MS`, 0 to 2592000000, `0`
+  turns it off) is how long a worker remembers the `event-id` of a job it finished and drops a
+  second job of that event (see "Second copies of a relayed job").
 - `add` refuses a `dataVersion` that is not a positive integer (`leyyo.queue.invalid-data-version`).
   A received job without `data-version` is version 1; one whose `data-version` is not a positive
   integer fails for good with `QueueJobInvalidError`, logged, and never reaches the handler (queue-t126, queue-t249).
@@ -308,7 +311,7 @@ await sqls.get('main').transaction(async (tx) => {
   as any add, so a wrong job fails the caller's call and its transaction, not the relay later
   (queue-t285).
 - `add` answers the job's id in the outbox, not in the queue; it travels as the job's `event-id`
-  header, so a handler drops a second copy (delivery is at least once). `addMany` and the methods of
+  header, and the worker drops a second copy (see "Second copies of a relayed job" below). `addMany` and the methods of
   a dispatcher (`DispatchOptions`: `mails.sendWelcome(data, { tx })`) take `{ tx }` too; `addFlow`
   does not.
 - Jobs with the same `key` reach the queue in the order they were written; the job keeps the
@@ -316,6 +319,39 @@ await sqls.get('main').transaction(async (tx) => {
 - The relay, its retries, parking, metrics and health check are the outbox's: `OutboxHost` of
   `@leyyo/outbox` runs them, and `OutboxSettings` tunes them.
 - An isolated worker adds no job in a transaction (`leyyo.queue.outbox-isolated`).
+
+#### Second copies of a relayed job
+
+The relay may add a job twice: the delete of its outbox row failed, and another pod sent it again
+after the lease. The worker drops such a copy (outbox-65): before a job with an `event-id` header
+runs, the connection claims its event, and once the handler succeeded it marks the event finished
+for `eventWindowMs` (24 hours by default, `QUEUE_{DRIVER}_EVENT_WINDOW_MS`, `0` turns it off).
+
+- A job whose event a job of its queue finished within the window is answered as done without
+  running its handler, logged at `info` (`a job whose event was finished or runs in another job is
+dropped`, with `jobId` and `eventId`) and counted in `queue_jobs_duplicate_total`, never as a try
+  (queue-t314).
+- Only a success finishes an event: a failed try leaves it to its own retry, which claims it again
+  (queue-t315).
+- A copy taken while another job of the event runs is dropped too: the claim holds the event for
+  the longest a try runs (`jobTimeoutMs` and `jobGraceMs`) and lets only the same job (its retries)
+  take it again (queue-t317). The first job carries the event to the end, with its own retries; if
+  its worker dies, the queue gives that job again, and its claim either holds or has run out.
+- A job without the header, and any job with `eventWindowMs: 0`, is never dropped; past the
+  window a copy runs again (queue-t316).
+- A claim that fails (the server does not answer) fails the try, which is tried again: running it
+  could run it twice. A finish that fails is logged as a warning; the job stays done.
+
+Where the events are kept:
+
+| Driver      | Store                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| BullMQ      | a Redis key per event, `<keyPrefix>:{<queue>}:leyyo-event:<event id>`, with a time to live |
+| pg-boss     | the table `leyyo_event` in its schema, made on first use; old rows deleted once a minute   |
+| SQS, QStash | the memory of the process: a copy is dropped only when the same pod takes it               |
+| memory      | the memory of the process                                                                  |
+
+A driver keeps them elsewhere by overriding `eventLedger()` (`EventLedger`: `claim`, `finish`).
 
 ## Workers and dispatchers
 
@@ -667,8 +703,9 @@ itself, or a resume failed and is tried again in the background. A `down` worker
 that could not be read is left out, never a failure; the count read at a check is also the gauge
 `queue_jobs_waiting` (queue-t272, queue-t199). A pod without workers reports the ping alone.
 
-A connection left for its first add is `UP` with the details `{ connection: 'idle' }` until it
-opens. Workers held back on a connection are listed under `held`, never `DOWN`:
+An optional connection left for its first add is `UP` with the details `{ connection: 'idle' }`
+until it opens; a required one is opened by its check, so a server that is down reads `DOWN`
+before the first add (queue-t219). Workers held back on a connection are listed under `held`, never `DOWN`:
 `{ connection: 'idle', held: ['MailWorker'] }` before it opens, `{ held: [...] }` (next to
 `workers` when the pod runs some) once it is open (queue-t222).
 
@@ -678,6 +715,7 @@ opens. Workers held back on a connection are listed under `held`, never `DOWN`:
 | `queue_jobs_processed_total` | `connection`, `queue`, `result` |
 | `queue_job_duration_seconds` | `connection`, `queue`           |
 | `queue_jobs_waiting`         | `connection`, `queue`           |
+| `queue_jobs_duplicate_total` | `connection`, `queue`           |
 
 Every try of a job is counted once. `result` is `completed`, `retried` (the try failed and the job
 is tried again) or `failed` (the last try failed, or a failure no try fixes, such as a

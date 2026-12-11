@@ -21,6 +21,11 @@ export interface QueueMetrics {
   added(connection: string, queue: string, count: number): void;
   /** Counts a try of a job by how it ended, and how long its handler ran. */
   processed(connection: string, queue: string, result: JobResult, seconds: number): void;
+  /**
+   * Counts a job dropped as a second copy of an event a job of its queue finished or runs
+   * (`eventWindowMs`, outbox-65); its handler did not run, so it is no try.
+   */
+  duplicate(connection: string, queue: string): void;
   /** Sets the jobs waiting in a queue, as read at the health check (`QueueBase.workers`). */
   waiting(connection: string, queue: string, jobs: number): void;
   /** Only for tests: forgets the metrics, so they are created again at their next use. */
@@ -32,6 +37,7 @@ class QueueMetricsImpl implements QueueMetrics {
   private _processed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
   private _waiting: MetricGauge | undefined;
+  private _duplicate: MetricCounter | undefined;
   /** The value each gauge of waiting jobs holds: a gauge of the core only goes up and down. */
   private readonly _waitingValues = new Map<string, number>();
 
@@ -59,6 +65,15 @@ class QueueMetricsImpl implements QueueMetrics {
     this._duration.observe({ connection, queue }, seconds);
   }
 
+  duplicate(connection: string, queue: string): void {
+    this._duplicate ??= metricFactory.createCounter({
+      name: 'queue_jobs_duplicate_total',
+      help: 'Jobs dropped as a second copy of an event already finished or running',
+      labelNames: ['connection', 'queue'],
+    });
+    this._duplicate.inc({ connection, queue });
+  }
+
   waiting(connection: string, queue: string, jobs: number): void {
     this._waiting ??= metricFactory.createGauge({
       name: 'queue_jobs_waiting',
@@ -83,6 +98,7 @@ class QueueMetricsImpl implements QueueMetrics {
     this._waiting = undefined;
     this._waitingValues.clear();
     this._added = undefined;
+    this._duplicate = undefined;
     this._processed = undefined;
     this._duration = undefined;
   }

@@ -19,7 +19,14 @@ export interface QueueSuiteTarget {
   readonly dispose?: () => Promise<void>;
 }
 
-/** Opens a queue connection; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get queues of their own. */
+/** The suites set up in this process, so two set up in one millisecond still differ. */
+let suiteCount = 0;
+
+/**
+ * Opens a queue connection; `prefix` is `t<pid>x<ms>n<count>` (the count of suites in this
+ * process), so suites of other processes, of other test runs or set up in the same millisecond get
+ * queues of their own.
+ */
 export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
@@ -35,7 +42,7 @@ export type QueueSuiteFactory = (prefix: string) => Promise<QueueSuiteTarget>;
  * (pg-boss) sets that queue up for them.
  */
 export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10_000): void {
-  const prefix = `t${String(process.pid)}x${String(Date.now())}`;
+  const prefix = `t${String(process.pid)}x${String(Date.now())}n${String(++suiteCount)}`;
   const name = (job: string): string => `${prefix}.${job}`;
   let target: QueueSuiteTarget | undefined;
   let queue: QueueBase;

@@ -77,6 +77,12 @@ export class QueueBullmqConfig extends CacheIoredisConfig implements QueueBullmq
   /** `QUEUE_BULLMQ_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
   @Field('leyyo.core.Integer | undefined')
   jobGraceMs: number | undefined;
+  /**
+   * `QUEUE_BULLMQ_EVENT_WINDOW_MS`: how long a worker remembers the event of a job it finished, and
+   * drops a second job with that `event-id`; 86400000 (24 hours) when missing, 0 turns it off.
+   */
+  @Field('leyyo.core.Integer | undefined')
+  eventWindowMs: number | undefined;
   /** `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS`: how long a completed job stays in Redis; 86400 when missing. */
   @Field('leyyo.core.Integer | undefined')
   completedKeepSeconds: number | undefined;

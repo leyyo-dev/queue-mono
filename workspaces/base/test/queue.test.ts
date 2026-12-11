@@ -349,7 +349,7 @@ describe('debounce', () => {
 
 describe('what a worker takes from a job', () => {
   const tenant = defineAslRules<{ tenantId: string }>('test.queue.Tenant', {
-    tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+    tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
   });
 
   /** The tenant a worker sees for a job added in a context with `t-7`. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.43 (2026-12-11)
+
+queue: unique suite prefixes, event ledger
+
 ## 2.0.42 (2026-12-10)
 
 Queue: cancel driver probes and stalled stops; a plain close gives jobs their grace

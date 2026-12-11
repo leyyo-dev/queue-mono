@@ -153,6 +153,7 @@ spread over the shards. Errors, logs, metrics, hooks and jobs keep the plain nam
 | `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`     | boolean \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_JOB_TIMEOUT_MS`         | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_JOB_GRACE_MS`           | integer \| undefined | (optional)                              |        |         |
+| `QUEUE_BULLMQ_EVENT_WINDOW_MS`        | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS` | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`   | integer \| undefined | (optional)                              |        |         |
 | `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`    | integer \| undefined | (optional)                              |        |         |

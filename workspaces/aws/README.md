@@ -124,6 +124,7 @@ false` (`QUEUE_AWS_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back 
 | `QUEUE_AWS_IS_BACKOFF`              | boolean \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_JOB_TIMEOUT_MS`          | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_JOB_GRACE_MS`            | integer \| undefined | (optional) |        |                                            |
+| `QUEUE_AWS_EVENT_WINDOW_MS`         | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_CALL_TIMEOUT_MS`         | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_MAX_QUEUES`              | integer \| undefined | (optional) |        |                                            |
 | `QUEUE_AWS_IS_BAGGAGE_TRUSTED`      | boolean \| undefined | (optional) |        |                                            |

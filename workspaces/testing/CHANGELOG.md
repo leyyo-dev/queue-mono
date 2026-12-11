@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.10 (2026-12-11)
+
+queue: unique suite prefixes, event ledger
+
 ## 2.0.9 (2026-12-10)
 
 queue-pgboss: a job failed at its first try keeps its reason in listFailed

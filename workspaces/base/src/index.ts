@@ -25,6 +25,7 @@ export type { SecretDigest, SourceClosed, SourceOpened } from '@leyyo/core';
 export type { QueueHook } from './hooks.ts';
 export { QueueHost } from './host.ts';
 export { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
+export type { EventLedger } from './event-ledger.ts';
 export { JobStateItems } from './job-state.ts';
 export type { JobState } from './job-state.ts';
 export { WorkerStatusItems, type WorkerStatus } from './worker-status.ts';

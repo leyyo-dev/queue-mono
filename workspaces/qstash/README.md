@@ -62,7 +62,7 @@ QueueQstash.create().configure(QUEUE_QSTASH_CONFIG).attach(); // QUEUE_QSTASH_*
 | `QUEUE_QSTASH_INSECURE_REASON`     | `insecure.reason`; the exception from the transport policy       |
 
 The tuning variables are those of every queue driver (`_RETRIES`, `_RETRY_DELAY_MS`, `_IS_BACKOFF`,
-`_JOB_TIMEOUT_MS`, `_JOB_GRACE_MS`, `_CALL_TIMEOUT_MS`, `_MAX_QUEUES`, `_IS_BAGGAGE_TRUSTED`,
+`_JOB_TIMEOUT_MS`, `_JOB_GRACE_MS`, `_EVENT_WINDOW_MS`, `_CALL_TIMEOUT_MS`, `_MAX_QUEUES`, `_IS_BAGGAGE_TRUSTED`,
 `_EAGER`, `_LISTENERS`). The connection fields are sealed.
 
 The connection opens at bootstrap when a worker uses it or it is eager (`QUEUE_QSTASH_EAGER`, or

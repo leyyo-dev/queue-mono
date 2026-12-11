@@ -5,6 +5,7 @@
   "leyyo.queue.aws.QueueAwsConfig.endpoint": "2.0.0",
   "leyyo.queue.aws.QueueAwsConfig.endpoint#AWS_ENDPOINT_URL": "2.0.0",
   "leyyo.queue.aws.QueueAwsConfig.endpoint#AWS_ENDPOINT_URL_SQS": "2.0.0",
+  "leyyo.queue.aws.QueueAwsConfig.eventWindowMs": "2.0.0",
   "leyyo.queue.aws.QueueAwsConfig.isBackoff": "2.0.0",
   "leyyo.queue.aws.QueueAwsConfig.isBaggageTrusted": "2.0.0",
   "leyyo.queue.aws.QueueAwsConfig.jobGraceMs": "2.0.0",

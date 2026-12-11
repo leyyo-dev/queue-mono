@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.73 (2026-12-11)
+
+queue: unique suite prefixes, event ledger
+
 ## 2.0.72 (2026-12-10)
 
 queue: an error of a client status ends the tries of a job (queue-276)

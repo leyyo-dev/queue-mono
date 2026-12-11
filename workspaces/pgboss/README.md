@@ -155,6 +155,7 @@ QueuePgboss.create('jobs')
 | `QUEUE_PGBOSS_IS_BAGGAGE_TRUSTED`       | boolean \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_JOB_TIMEOUT_MS`           | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_JOB_GRACE_MS`             | integer \| undefined | (optional)                                           |        |              |
+| `QUEUE_PGBOSS_EVENT_WINDOW_MS`          | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_HEARTBEAT_SECONDS`        | integer \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_EAGER`                    | boolean \| undefined | (optional)                                           |        |              |
 | `QUEUE_PGBOSS_LISTENERS`                | boolean \| undefined | (optional)                                           |        |              |

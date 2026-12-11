@@ -5,6 +5,7 @@
   "leyyo.queue.qstash.QueueQstashConfig.currentSigningKey": "2.0.0",
   "leyyo.queue.qstash.QueueQstashConfig.deliveryUrl": "2.0.0",
   "leyyo.queue.qstash.QueueQstashConfig.eager": "2.0.0",
+  "leyyo.queue.qstash.QueueQstashConfig.eventWindowMs": "2.0.0",
   "leyyo.queue.qstash.QueueQstashConfig.insecure": "2.0.0",
   "leyyo.queue.qstash.QueueQstashConfig.isBackoff": "2.0.0",
   "leyyo.queue.qstash.QueueQstashConfig.isBaggageTrusted": "2.0.0",

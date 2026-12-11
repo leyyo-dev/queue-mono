@@ -85,6 +85,12 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
   /** `QUEUE_PGBOSS_JOB_GRACE_MS`: how long a timed-out job is kept for its handler to end; 5 % of the timeout (at least 1000) when missing. */
   @Field('leyyo.core.Integer | undefined')
   jobGraceMs: number | undefined;
+  /**
+   * `QUEUE_PGBOSS_EVENT_WINDOW_MS`: how long a worker remembers the event of a job it finished, and
+   * drops a second job with that `event-id`; 86400000 (24 hours) when missing, 0 turns it off.
+   */
+  @Field('leyyo.core.Integer | undefined')
+  eventWindowMs: number | undefined;
   /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */
   @Field('leyyo.core.Integer | undefined')
   heartbeatSeconds: number | undefined;

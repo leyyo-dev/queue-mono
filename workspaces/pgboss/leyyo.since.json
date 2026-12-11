@@ -2,6 +2,7 @@
   "leyyo.queue.pgboss.QueuePgbossConfig": "2.0.0",
   "leyyo.queue.pgboss.QueuePgbossConfig.callTimeoutMs": "2.0.0",
   "leyyo.queue.pgboss.QueuePgbossConfig.eager": "2.0.0",
+  "leyyo.queue.pgboss.QueuePgbossConfig.eventWindowMs": "2.0.0",
   "leyyo.queue.pgboss.QueuePgbossConfig.heartbeatSeconds": "2.0.0",
   "leyyo.queue.pgboss.QueuePgbossConfig.isBackoff": "2.0.0",
   "leyyo.queue.pgboss.QueuePgbossConfig.isBaggageTrusted": "2.0.0",

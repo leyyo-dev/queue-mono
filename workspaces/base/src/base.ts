@@ -51,7 +51,13 @@ import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
 import { queueRelay } from './relay.ts';
-import { OUTBOX_DEFAULT_NAME, outboxes, type OutboxTransaction } from '@leyyo/outbox';
+import {
+  OUTBOX_DEFAULT_NAME,
+  OUTBOX_EVENT_ID_HEADER,
+  outboxes,
+  type OutboxTransaction,
+} from '@leyyo/outbox';
+import { createMemoryEventLedger, type EventLedger } from './event-ledger.ts';
 
 /**
  * The transaction a job is added in (`add(queue, input, { tx })`): a transaction of the store of
@@ -113,6 +119,16 @@ export interface QueueOptions {
    * client closed) with a warning, and made again on its next use (`prd.6.1`).
    */
   readonly maxQueues?: number | undefined;
+  /**
+   * How long a worker remembers the event of a job it finished, in milliseconds (0 to
+   * 2592000000, 30 days); 86400000 (24 hours) by default, `0` turns it off (outbox-65). A job whose
+   * `event-id` header (written by the outbox's relay) names an event a job of its queue finished
+   * within it, or one another job of the queue runs now, is dropped: answered as done without
+   * running its handler. A job without the header is never dropped. The events are kept on the
+   * server where the driver can (BullMQ a Redis key, pg-boss a table), else in the memory of the
+   * process (`QueueBase.eventLedger`).
+   */
+  readonly eventWindowMs?: number | undefined;
   /**
    * Whether a worker takes the context fields of a job's W3C `baggage` header (the fields marked
    * `propagate`, `propagation` of `@leyyo/core`). The connection's own setting wins; without one
@@ -592,6 +608,10 @@ const MAX_CALL_TIMEOUT_MS = 3_600_000;
 const MAX_QUEUES = 1000;
 /** The highest `maxQueues`. */
 const MAX_MAX_QUEUES = 1_000_000;
+/** How long a finished event is remembered without `eventWindowMs`: 24 hours. */
+const DEFAULT_EVENT_WINDOW_MS = 86_400_000;
+/** The highest `eventWindowMs`: 30 days. */
+const MAX_EVENT_WINDOW_MS = 2_592_000_000;
 
 /** The scopes of a driver that opens one client for the process. */
 const PROCESS_SCOPE: readonly QueueConnectionScope[] = Object.freeze(['process']);
@@ -780,6 +800,8 @@ export abstract class QueueBase<
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
   /** The outbox of `@leyyo/outbox` that jobs added with `tx` go into (`.outbox('name')`). */
   private _queueOutboxName: string = OUTBOX_DEFAULT_NAME;
+  /** The events of the connection in memory, made at the first job with an `event-id` (`eventLedger`). */
+  private _queueMemoryLedger: EventLedger | undefined;
   /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
   private readonly _queueWriters: QueueCache<() => void>;
   /** Grows with every close: an open that ends after a close closes the connection again. */
@@ -2724,7 +2746,11 @@ export abstract class QueueBase<
     }
   }
 
-  /** Runs a try of a job and measures it. */
+  /**
+   * Runs a try of a job and measures it. A job with an `event-id` claims its event first
+   * (`eventLedger`): one whose event was finished or is held by another job is dropped and
+   * answered as done; the event is marked finished once the handler succeeded (outbox-65).
+   */
   private async _queueHandle<D>(
     queue: string,
     wire: WireReceived,
@@ -2732,7 +2758,19 @@ export abstract class QueueBase<
     signals: QueueTurnSignals,
   ): Promise<JobOutcome> {
     const startedAt = performance.now();
-    const outcome = await this._queueRunJob(queue, wire, handler, signals);
+    const eventId = this._queueEventIdOf(wire);
+    let outcome: JobOutcome | undefined;
+    if (eventId !== undefined) {
+      outcome = await this._queueClaimEvent(queue, wire, eventId);
+      if (outcome?.isOk === true) {
+        // A second copy: no handler ran, so no try is counted.
+        return outcome;
+      }
+    }
+    outcome ??= await this._queueRunJob(queue, wire, handler, signals);
+    if (eventId !== undefined && outcome.isOk) {
+      await this._queueFinishEvent(queue, wire, eventId);
+    }
     queueMetrics.processed(
       this.name,
       queue,
@@ -2740,6 +2778,100 @@ export abstract class QueueBase<
       (performance.now() - startedAt) / 1000,
     );
     return outcome;
+  }
+
+  /**
+   * Where the connection remembers the events its workers ran (`EventLedger`): in the memory of
+   * the process unless the driver keeps them on its server (BullMQ, pg-boss override it). Called
+   * once per job that carries an `event-id`; the memory ledger is one per connection.
+   */
+  protected eventLedger(): EventLedger {
+    this._queueMemoryLedger ??= createMemoryEventLedger();
+    return this._queueMemoryLedger;
+  }
+
+  /** How long a finished event is remembered (`eventWindowMs`); 0 when it is off. */
+  protected eventWindowMs(): number {
+    return this.resolved().eventWindowMs ?? DEFAULT_EVENT_WINDOW_MS;
+  }
+
+  /** The `event-id` of a job when the ledger is on, else `undefined`. */
+  private _queueEventIdOf(wire: WireReceived): string | undefined {
+    const eventId = wire.headers[OUTBOX_EVENT_ID_HEADER];
+    return eventId === undefined || eventId === '' || this.eventWindowMs() === 0
+      ? undefined
+      : eventId;
+  }
+
+  /**
+   * Claims the event of a job for the longest a try runs (`jobTimeoutMs` and `jobGraceMs`).
+   * Answers `undefined` when the job runs, a done outcome when it is dropped, and a failed one
+   * (tried again) when the ledger could not be asked: running it then could run it twice.
+   */
+  private async _queueClaimEvent(
+    queue: string,
+    wire: WireReceived,
+    eventId: string,
+  ): Promise<JobOutcome | undefined> {
+    const holdMs = this.jobTimeoutMs() + this.jobGraceMs();
+    let isClaimed: boolean;
+    try {
+      isClaimed = await this._queueLedgerCall('claimEvent', (ledger) =>
+        ledger.claim(queue, eventId, wire.id, holdMs),
+      );
+    } catch (e) {
+      log.error('the event of a job could not be claimed; the try fails', e, {
+        driver: this.tech,
+        queue,
+        jobId: wire.id,
+        eventId,
+        attempt: wire.attempt,
+      });
+      return { isOk: false, error: e, isFinal: false };
+    }
+    if (isClaimed) {
+      return undefined;
+    }
+    log.info('a job whose event was finished or runs in another job is dropped', {
+      driver: this.tech,
+      queue,
+      jobId: wire.id,
+      eventId,
+    });
+    queueMetrics.duplicate(this.name, queue);
+    return { isOk: true };
+  }
+
+  /**
+   * Marks the event of a job finished after its handler succeeded. A failure is logged and the
+   * job stays done: it ran, and a later copy may run again (delivery is at least once).
+   */
+  private async _queueFinishEvent(
+    queue: string,
+    wire: WireReceived,
+    eventId: string,
+  ): Promise<void> {
+    const windowMs = this.eventWindowMs();
+    try {
+      await this._queueLedgerCall('finishEvent', (ledger) =>
+        ledger.finish(queue, eventId, windowMs),
+      );
+    } catch (e) {
+      log.warn('the event of a finished job could not be kept; a second copy may run', e, {
+        driver: this.tech,
+        queue,
+        jobId: wire.id,
+        eventId,
+      });
+    }
+  }
+
+  /** A call of the ledger: the memory one at once, one on the server as a call of the connection. */
+  private _queueLedgerCall<T>(op: string, call: (ledger: EventLedger) => Promise<T>): Promise<T> {
+    const ledger = this.eventLedger();
+    return ledger === this._queueMemoryLedger
+      ? call(ledger)
+      : this._queueRun(op, () => call(ledger));
   }
 
   /** How a try ended for the metrics: a failure with a try left is `retried`. */
@@ -2935,6 +3067,7 @@ export abstract class QueueBase<
       );
     }
     this._queueCheckCount('callTimeoutMs', options.callTimeoutMs, MAX_CALL_TIMEOUT_MS);
+    this._queueCheckCount('eventWindowMs', options.eventWindowMs, MAX_EVENT_WINDOW_MS);
     const maxQueues = options.maxQueues;
     if (
       maxQueues !== undefined &&

@@ -4,6 +4,7 @@
   "leyyo.queue.bullmq.QueueBullmqConfig.completedKeepCount": "2.0.0",
   "leyyo.queue.bullmq.QueueBullmqConfig.completedKeepSeconds": "2.0.0",
   "leyyo.queue.bullmq.QueueBullmqConfig.eager": "2.0.0",
+  "leyyo.queue.bullmq.QueueBullmqConfig.eventWindowMs": "2.0.0",
   "leyyo.queue.bullmq.QueueBullmqConfig.failedKeepCount": "2.0.0",
   "leyyo.queue.bullmq.QueueBullmqConfig.failedKeepSeconds": "2.0.0",
   "leyyo.queue.bullmq.QueueBullmqConfig.isBackoff": "2.0.0",

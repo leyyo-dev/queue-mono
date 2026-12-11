@@ -18,6 +18,7 @@ import {
   QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
+  type EventLedger,
   type FailedJob,
   type JobInfo,
   type JobOutcome,
@@ -40,6 +41,49 @@ import type {
   Worker as BullWorker,
 } from 'bullmq';
 import { QueueBullmqConfig, type QueueBullmqOptions } from './config/bullmq.config.ts';
+
+/**
+ * Claims an event (`EventLedger.claim`): free, expired, or held by the same job (its retry); then
+ * held by that job for `ARGV[2]` ms. A finished event holds `done`, never a job's value.
+ */
+const CLAIM_EVENT_SCRIPT = `local held = redis.call('GET', KEYS[1])
+if held == false or held == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+  return 1
+end
+return 0`;
+
+/**
+ * The events of a BullMQ connection in Redis (outbox-65): a key per event next to BullMQ's keys of
+ * its queue (`<prefix>:{<queue>}:leyyo-event:<event id>`, the same slot in a cluster), with a time
+ * to live, so Redis forgets it by itself. A claim is a script (SET NX would not let the retry of the
+ * same job claim again); a finish overwrites it with `done` for the window.
+ */
+class BullmqEventLedger implements EventLedger {
+  constructor(
+    private readonly _native: () => RedisClient,
+    private readonly _keyPrefix: () => string,
+  ) {}
+
+  async claim(queue: string, eventId: string, jobId: string, holdMs: number): Promise<boolean> {
+    const claimed = await this._native().eval(
+      CLAIM_EVENT_SCRIPT,
+      1,
+      this._keyOf(queue, eventId),
+      `run:${jobId}`,
+      String(holdMs),
+    );
+    return claimed === 1;
+  }
+
+  async finish(queue: string, eventId: string, windowMs: number): Promise<void> {
+    await this._native().set(this._keyOf(queue, eventId), 'done', 'PX', windowMs);
+  }
+
+  private _keyOf(queue: string, eventId: string): string {
+    return `${this._keyPrefix()}:{${queue}}:leyyo-event:${eventId}`;
+  }
+}
 
 /** The library's own options of `.native(...)`: those of the ioredis connection. */
 export type QueueBullmqNative = RedisOptions;
@@ -120,6 +164,11 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
   );
   private readonly _running = new Set<Running>();
   private _flows: FlowProducer | undefined;
+  /** The events its workers ran, in Redis (`eventLedger`). */
+  private readonly _events: EventLedger = new BullmqEventLedger(
+    () => this._ready().native,
+    () => this.resolved().keyPrefix ?? 'bull',
+  );
   /** The module of BullMQ, loaded on the first open (`_bullmq`). */
   private _module: typeof Bullmq | undefined;
   /** The module of ioredis, loaded on the first open (`_ioredis`): the worker connections need its `Redis`. */
@@ -733,6 +782,11 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       removeOnComplete: { age: values.completedKeepSeconds, count: values.completedKeepCount },
       removeOnFail: { age: values.failedKeepSeconds, count: values.failedKeepCount },
     };
+  }
+
+  /** The events its workers ran are kept in Redis, next to the jobs (`BullmqEventLedger`). */
+  protected override eventLedger(): EventLedger {
+    return this._events;
   }
 
   private _bullName(queue: string): string {

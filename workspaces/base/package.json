@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue",
-  "version": "2.0.72",
+  "version": "2.0.73",
   "description": "The job queue base of the Leyyo platform for Node.js: named connections, jobs taken by one worker with retries, delays and priorities, workers and dispatchers, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -61,9 +61,9 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.168",
-    "@leyyo/outbox": "^2.0.0",
-    "@leyyo/sql": "^2.0.35",
+    "@leyyo/core": "^2.0.185",
+    "@leyyo/outbox": "^2.0.7",
+    "@leyyo/sql": "^2.0.41",
     "@leyyo/util-retry": "^2.0.0"
   },
   "peerDependenciesMeta": {
@@ -72,13 +72,13 @@
     }
   },
   "devDependencies": {
-    "@leyyo/common-http": "^2.0.0",
-    "@leyyo/core": "^2.0.168",
-    "@leyyo/http": "^2.0.0",
-    "@leyyo/outbox": "^2.0.0",
+    "@leyyo/common-http": "^2.0.71",
+    "@leyyo/core": "^2.0.185",
+    "@leyyo/http": "^2.0.52",
+    "@leyyo/outbox": "^2.0.7",
     "@leyyo/queue-testing": "*",
-    "@leyyo/server": "^2.0.78",
-    "@leyyo/sql": "^2.0.38",
+    "@leyyo/server": "^2.0.93",
+    "@leyyo/sql": "^2.0.41",
     "@leyyo/sql-sqlite": "^2.0.26",
     "@leyyo/test": "^2.0.27",
     "@leyyo/util-retry": "^2.0.0"

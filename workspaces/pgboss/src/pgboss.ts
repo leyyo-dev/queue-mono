@@ -15,6 +15,7 @@ import {
   QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
+  type EventLedger,
   type FailedJob,
   type JobInfo,
   type JobState,
@@ -176,6 +177,126 @@ const UNDEFINED_TABLE = '42P01';
 /** pg-boss's message for a missing queue, when it leaves the error without its code. */
 const QUEUE_MISSING = /^Queue .+ does not exist$/;
 
+/** How often the events past their time are deleted, at most: once a minute per connection. */
+const EVENT_PRUNE_INTERVAL_MS = 60_000;
+/** The most events past their time one prune deletes. */
+const EVENT_PRUNE_BATCH = 1000;
+
+/** Runs a statement on the pool of the connection. */
+type EventQuery = (text: string, values?: unknown[]) => Promise<{ rowCount: number | null }>;
+
+/**
+ * The events of a pg-boss connection in PostgreSQL (outbox-65): the table `leyyo_event` in the
+ * schema of pg-boss, made on its first use, a row per event of a queue with the job that holds it
+ * (`holder`, `NULL` once it finished) and the end of its time (`expires_at`). A claim is one upsert
+ * that takes a free, expired or own row; rows past their time are deleted at most once a minute,
+ * a batch at a time, after a finish.
+ */
+class PgbossEventLedger implements EventLedger {
+  private _isReady = false;
+  private _prunedAt = 0;
+
+  constructor(
+    private readonly _query: () => EventQuery,
+    private readonly _schema: () => string,
+  ) {}
+
+  async claim(queue: string, eventId: string, jobId: string, holdMs: number): Promise<boolean> {
+    await this._ensure();
+    const result = await this._query()(
+      `INSERT INTO ${this._table()} AS e (queue, event_id, holder, expires_at)
+       VALUES ($1, $2, $3, now() + $4::float8 * interval '1 millisecond')
+       ON CONFLICT (queue, event_id) DO UPDATE
+         SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+         WHERE e.expires_at <= now() OR e.holder = EXCLUDED.holder
+       RETURNING 1`,
+      [queue, eventId, jobId, holdMs],
+    );
+    return result.rowCount === 1;
+  }
+
+  async finish(queue: string, eventId: string, windowMs: number): Promise<void> {
+    await this._ensure();
+    await this._query()(
+      `INSERT INTO ${this._table()} AS e (queue, event_id, holder, expires_at)
+       VALUES ($1, $2, NULL, now() + $3::float8 * interval '1 millisecond')
+       ON CONFLICT (queue, event_id) DO UPDATE SET holder = NULL, expires_at = EXCLUDED.expires_at`,
+      [queue, eventId, windowMs],
+    );
+    await this._prune();
+  }
+
+  /** Forgets that the table exists: the next open may point at another database or schema. */
+  forget(): void {
+    this._isReady = false;
+    this._prunedAt = 0;
+  }
+
+  /** Makes the table once; another process may make it at the same time. */
+  private async _ensure(): Promise<void> {
+    if (this._isReady) {
+      return;
+    }
+    const table = this._table();
+    try {
+      await this._query()(
+        `CREATE TABLE IF NOT EXISTS ${table} (
+           queue text NOT NULL,
+           event_id text NOT NULL,
+           holder text,
+           expires_at timestamptz NOT NULL,
+           PRIMARY KEY (queue, event_id)
+         )`,
+      );
+      await this._query()(
+        `CREATE INDEX IF NOT EXISTS ix_leyyo_event_expires_at ON ${table} (expires_at)`,
+      );
+    } catch (e) {
+      // Two processes making it at once: one of them fails on the catalog's unique index.
+      const found = await this._query()('SELECT 1 WHERE to_regclass($1::text) IS NOT NULL', [
+        table,
+      ]);
+      if (found.rowCount !== 1) {
+        throw e;
+      }
+      const again = await this._query()(
+        `SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = 'ix_leyyo_event_expires_at'`,
+        [this._schema()],
+      );
+      if (again.rowCount !== 1) {
+        throw e;
+      }
+    }
+    this._isReady = true;
+  }
+
+  /** Deletes a batch of events past their time, at most once per `EVENT_PRUNE_INTERVAL_MS`. */
+  private async _prune(): Promise<void> {
+    const now = Date.now();
+    if (now - this._prunedAt < EVENT_PRUNE_INTERVAL_MS) {
+      return;
+    }
+    this._prunedAt = now;
+    const table = this._table();
+    try {
+      await this._query()(
+        `DELETE FROM ${table} WHERE ctid = ANY (ARRAY(
+           SELECT ctid FROM ${table} WHERE expires_at < now() LIMIT ${String(EVENT_PRUNE_BATCH)}
+         ))`,
+      );
+    } catch (e) {
+      // Only a cleanup: the next one deletes them.
+      log.debug('the events past their time could not be deleted', {
+        error: e instanceof Error ? e.name : typeof e,
+      });
+    }
+  }
+
+  private _table(): string {
+    return `"${this._schema().replaceAll('"', '""')}".leyyo_event`;
+  }
+}
+
 /**
  * A job queue on pg-boss, in PostgreSQL, over a connection of `@leyyo/sql-postgres`:
  * `QueuePgboss.create().configure(QUEUE_PGBOSS_CONFIG).attach()` reads `QUEUE_PGBOSS_*`,
@@ -193,6 +314,14 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
   private _database: SqlPostgres | undefined;
   private _isOwned = false;
   private _boss: PgBoss | undefined;
+  /** The events its workers ran, in a table of its schema (`eventLedger`). */
+  private readonly _events = new PgbossEventLedger(
+    () => {
+      const database = this.assertOpen(this._database, 'pg-boss');
+      return (text, values) => database.native.query(text, values);
+    },
+    () => this._schema(),
+  );
   /** The queues known to exist, so they are created once (`maxQueues` of them). */
   private readonly _created: QueueCache<true> = this.queueCache('created queues');
   private readonly _workers = new Map<string, Set<string>>();
@@ -380,6 +509,7 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     this._database = undefined;
     this._isOwned = false;
     this._created.clear();
+    this._events.forget();
     this._workers.clear();
     this._relisten?.();
     this._relisten = undefined;
@@ -834,6 +964,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         `${schema}:${queue}`,
       ]);
     }
+  }
+
+  /** The events its workers ran are kept in a table of its schema (`PgbossEventLedger`). */
+  protected override eventLedger(): EventLedger {
+    return this._events;
   }
 
   /** The schema of pg-boss. */
