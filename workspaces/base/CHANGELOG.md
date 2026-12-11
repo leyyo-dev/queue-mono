@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.74 (2026-12-11)
+
+queue: jobs run in the queue call kind, apart from a broker's event (common-1760)
+
 ## 2.0.73 (2026-12-11)
 
 queue: unique suite prefixes, event ledger

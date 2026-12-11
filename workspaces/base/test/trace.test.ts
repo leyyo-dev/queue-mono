@@ -113,7 +113,7 @@ describe('trace of a job', () => {
     });
     await testTool.flush();
     const job = tracer.spans.find((s) => s.name === 'process emails.send-receipt');
-    testMatch.like(job, { kind: 'event', traceId: TRACE_ID, parentId: PARENT_ID });
+    testMatch.like(job, { kind: 'queue', traceId: TRACE_ID, parentId: PARENT_ID });
     testMatch.like(
       tracer.spans.find((s) => s.name.includes('ReceiptMailWorker')),
       { traceId: TRACE_ID, parentId: job?.spanId },
@@ -121,6 +121,6 @@ describe('trace of a job', () => {
     // The handler's failure is written after its span ended.
     const line = printed.find((p) => p.includes('handler failed'));
     assert.ok(line !== undefined);
-    testMatch.like(JSON.parse(line), { context: { kind: 'event', traceId: TRACE_ID } });
+    testMatch.like(JSON.parse(line), { context: { kind: 'queue', traceId: TRACE_ID } });
   });
 });

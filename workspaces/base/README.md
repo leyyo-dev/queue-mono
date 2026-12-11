@@ -116,8 +116,8 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
   when its lock ran out (`lockDurationMs`, `maxStalledCount`), SQS when the message shows again.
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the connection
   always writes when it adds a job (queue-t113). A worker takes them only when the connection trusts it:
-  `isBaggageTrusted: true` (`QUEUE_{DRIVER}_IS_BAGGAGE_TRUSTED`). The connection's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); workers run in the `event` kind
-  (`PROPAGATION_TRUSTED_KINDS=event`). Whoever can add a job could set them otherwise, so only a
+  `isBaggageTrusted: true` (`QUEUE_{DRIVER}_IS_BAGGAGE_TRUSTED`). The connection's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); workers run in the `queue` kind, apart from a broker's `event`
+  (`PROPAGATION_TRUSTED_KINDS=queue`). Whoever can add a job could set them otherwise, so only a
   queue inside the platform, where every producer is a service of it, turns it on.
 - A job that is not JSON fails at once and is logged with its queue, id, the error's name and its
   size; never with the parse error's own text, which quotes the payload (queue-t114).
@@ -215,7 +215,7 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
 ```
 
 - Queue names are `<domain>.<command>` in kebab-case.
-- Every job runs in an `event` context with the correlation id of the call that added it;
+- Every job runs in a `queue` context with the correlation id of the call that added it;
   `messaging` holds the driver, the queue, the job id and the try.
 - A driver says what its system cannot do: `hasPriority`, `hasProgress`, `hasJobState`,
   `hasUniqueKey`, `hasCancel`; a priority above 0, `job.progress`, `findJob`, a `key` and
@@ -731,9 +731,9 @@ its own. The trace context is read whether or not the connection trusts the bagg
 
 - The span of the worker method (the handler's span of `@leyyo/core`) is a child of the `process`
   span, and the lines written after the handler (its failure) carry the trace ids.
-- The span ends with the call attributes of the job's `event` context, among them
+- The span ends with the call attributes of the job's `queue` context, among them
   `messaging.system` (the driver), `messaging.destination.name` (the queue),
-  `messaging.message.id` (the job id), `ctx.kind` (`event`) and `ctx.correlationId`; a try that
+  `messaging.message.id` (the job id), `ctx.kind` (`queue`) and `ctx.correlationId`; a try that
   failed ends it with its error.
 - Without a tracer nothing is started and nothing changes.
 

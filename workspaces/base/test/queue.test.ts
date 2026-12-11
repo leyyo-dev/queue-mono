@@ -426,11 +426,15 @@ describe('what a worker takes from a job', () => {
       config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: kinds }, 'env')] });
     };
     try {
-      load('grpc;event');
+      load('grpc;queue');
       testMatch.same(await seenTenant(), ['t-7']);
       queues.$testReset();
       // The connection's own setting wins over the list.
       testMatch.same(await seenTenant(false), [undefined]);
+      queues.$testReset();
+      // A job is not a broker's event: trusting events trusts no job.
+      load('event');
+      testMatch.same(await seenTenant(), [undefined]);
       queues.$testReset();
       load('grpc');
       testMatch.same(await seenTenant(), [undefined]);

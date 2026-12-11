@@ -142,7 +142,7 @@ if (!stereotypes.has('worker')) {
 const workerDef = builtin('leyyo.queue.Worker', () =>
   defineHost<WorkerOptions | undefined>({
     fqn: 'leyyo.queue.Worker',
-    context: 'event',
+    context: 'queue',
     stereotype: 'worker',
   }),
 );
@@ -150,7 +150,7 @@ const workerDef = builtin('leyyo.queue.Worker', () =>
 const onJobDef = builtin('leyyo.queue.OnJob', () =>
   defineEndpoint<OnJobSpec>({
     fqn: 'leyyo.queue.OnJob',
-    context: 'event',
+    context: 'queue',
     validate: ({ queue, concurrency }) => {
       if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
         throw new DeveloperError(

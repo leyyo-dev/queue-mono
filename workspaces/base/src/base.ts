@@ -2940,7 +2940,7 @@ export abstract class QueueBase<
     let overrun: Promise<void> | undefined;
     try {
       await asl.run(
-        'event',
+        'queue',
         () => {
           messaging.setAll({
             system: this.tech,
