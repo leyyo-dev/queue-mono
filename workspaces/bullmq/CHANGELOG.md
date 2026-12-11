@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.44 (2026-12-11)
+
+queue-mono: raise the floors the publish asked for
+
 ## 2.0.43 (2026-12-11)
 
 queue: unique suite prefixes, event ledger
