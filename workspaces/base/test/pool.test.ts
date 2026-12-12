@@ -5,6 +5,12 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues, QueueHost } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: QueueHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(() => {
   queues.$testReset();
 });
@@ -50,6 +56,6 @@ describe('configure', () => {
     const owned = QueueMemory.create('owned').configure({ retries: 0 }).$leyyo.build();
     assert.equal(queues.find('owned'), undefined);
     testMatch.same(owned.$leyyo.options(), { retries: 0 });
-    await new QueueHost().connect();
+    await startHost(new QueueHost());
   });
 });

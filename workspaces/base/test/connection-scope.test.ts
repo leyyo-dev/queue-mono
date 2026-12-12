@@ -16,6 +16,12 @@ import {
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: QueueHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -105,6 +111,7 @@ describe('connection scope', () => {
     // The scope does not change when a connection opens (dsr.3.8): read at start, opened on use.
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     assert.equal(main.isConnected, true);
     assert.equal(given.isConnected, false);
     await given.add('mails.send-mail', { data: 1 });
@@ -121,7 +128,7 @@ describe('connection scope', () => {
     ScopedMemory.scoped().configure(ScopedMemoryConfig).attach();
     config.load({ sources: [testTool.source({ QUEUE_SCOPED_MEMORY_EAGER: 'false' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.unsupported-scope',
     );
   });
@@ -134,6 +141,7 @@ describe('connection scope', () => {
     assert.equal(edge.connectionScope, 'request');
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     assert.equal(edge.isConnected, false);
     await edge.add('mails.send-mail', { data: 1 });
     assert.equal(edge.isConnected, true);
@@ -156,14 +164,14 @@ describe('connection scope', () => {
     ScopedEdgeMemory.scopedEdge().configure(ScopedMemoryConfig).attach();
     config.load({ sources: [testTool.source({ QUEUE_SCOPED_MEMORY_EAGER: 'true' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.eager-request',
     );
     await reset();
     EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
     config.load({ sources: [testTool.source({ QUEUE_EAGER: 'true' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.eager-request',
     );
 
@@ -174,6 +182,7 @@ describe('connection scope', () => {
     const lazy = EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
     const lazyHost = new QueueHost();
     await lazyHost.connect();
+    await lazyHost.serve();
     assert.equal(lazy.isConnected, false);
     // Processing on it directly in pull mode is refused like the worker pool; push mode never
     // pulls, so it stays.
@@ -199,7 +208,7 @@ describe('connection scope', () => {
       }
     }
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.request-inbound',
     );
     assert.equal(EdgeWorker.name, 'EdgeWorker');

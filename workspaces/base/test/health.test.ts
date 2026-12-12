@@ -166,6 +166,7 @@ describe('health checks', () => {
     const infra = testTool.infra();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     assert.equal(workers.list().length, 0);
     const check = infra.checks.get('queue-jobs');
     assert.equal(check?.critical, false);
@@ -208,6 +209,7 @@ describe('tasks of leyyo run', () => {
     try {
       const host = new QueueHost();
       await host.connect();
+      await host.serve();
       // No worker is started in a task, so nothing opens the connection at start.
       assert.equal(jobs.isConnected, false);
       testMatch.same(declare.mock.calls, testMatch.someOf([['reports.build-report']]));
@@ -230,6 +232,7 @@ describe('what a failed call tells of the connection', () => {
     const jobs = RefusingQueue.refusing('jobs').configure({}).optional().attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     jobs.failAdd = Object.assign(new Error('permission denied'), { code: 'auth' });
     const denied = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
     assert.ok(denied instanceof QueueAuthenticationError);
@@ -255,6 +258,7 @@ describe('the time limit of a call', () => {
       .attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       jobs.addGate = new Promise(() => undefined);
       const late = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
@@ -410,6 +414,7 @@ describe('the workers in the health check', () => {
     const jobs = QueueMemory.create('jobs').configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const processor = await jobs.process({
         queue: 'stocks.count-stock',
@@ -453,6 +458,7 @@ describe('the workers in the health check', () => {
     const jobs = BlindQueue.blind('jobs').configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const processor = await jobs.process({
         queue: 'stocks.audit-stock',

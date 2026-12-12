@@ -62,6 +62,7 @@ describe('a worker of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const id = await main.add(QUEUE, { data: 'r-1' });
       await testTool.until(() => lines.some((l) => l.message === 'job built'), {
@@ -90,6 +91,7 @@ describe('a worker of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const id = await main.add(QUEUE, { data: 'missing', retries: 0 });
       await testTool.until(async () => (await main.findJob(QUEUE, id))?.state === 'failed', {
@@ -114,6 +116,7 @@ describe('a worker of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       await main.add(QUEUE, { data: 'wait', retries: 0 });
       await testTool.until(() => isolated.running === 1, { timeoutMs: 20_000 });

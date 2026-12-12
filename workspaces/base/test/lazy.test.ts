@@ -27,6 +27,12 @@ import {
 import { QueueMemory, type QueueMemoryOptions } from '@leyyo/queue/testing';
 import { FlakyQueue } from './fixtures/flaky.ts';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: QueueHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -135,6 +141,7 @@ describe('queue connections opened on their first use', () => {
     const needed = GatedMemory.createGated('needed').configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       // A required idle connection is opened by its health check (the leyyo rule dsr.3.8).
       assert.equal(needed.isConnected, false);
@@ -173,7 +180,7 @@ describe('queue connections opened on their first use', () => {
   test('[queue-t220] a wrong config still stops the start of a connection that would open later', async () => {
     config.load({ sources: [testTool.source({ QUEUE_LAZY_MEMORY_RETRIES: 'many' })] });
     const lazy = LazyMemory.createLazy('lazy').configure(LazyMemoryConfig).attach();
-    await assert.rejects(new QueueHost().connect(), ConfigLoadError);
+    await assert.rejects(startHost(new QueueHost()), ConfigLoadError);
     assert.equal(lazy.isConnected, false);
   });
 
@@ -185,6 +192,7 @@ describe('queue connections opened on their first use', () => {
     const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     testMatch.same([jobs.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
     assert.equal(workers.list().length, 1);
     await jobs.add('mails.send-mail', { data: 1 });
@@ -214,7 +222,7 @@ describe('queue connections opened on their first use', () => {
     assert.equal(addOnly.direction, 'outbound');
     assert.equal(QueueMemory.create('other').configure({}).attach().direction, 'mixed');
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.core.connections.inbound-on-outbound',
     );
     assert.equal(addOnly.isConnected, false);
@@ -230,6 +238,7 @@ describe('queue connections opened on their first use', () => {
       .attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(jobs.isConnected, false);
       assert.equal(workers.list().length, 0);
@@ -267,6 +276,7 @@ describe('queue connections opened on their first use', () => {
       .attach();
     const offHost = new QueueHost();
     await offHost.connect();
+    await offHost.serve();
     try {
       assert.equal(listening.isConnected, false);
       testMatch.same(workers.held('jobs'), ['MailWorker']);
@@ -293,6 +303,7 @@ describe('queue connections opened on their first use', () => {
     workers.useMode('push');
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       // Listeners off on the connection and in the process: a pulled worker would be held back.
       testMatch.same(workers.held(), []);
@@ -329,6 +340,7 @@ describe('queue connections opened on their first use', () => {
     const open = vi.spyOn(main, 'connect');
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(main.isConnected, false);
       main.failOpen = new Error('connection refused');
@@ -356,6 +368,7 @@ describe('queue connections opened on their first use', () => {
       const opens = vi.spyOn(audit, 'connect');
       const optionalHost = new QueueHost();
       await optionalHost.connect();
+      await optionalHost.serve();
       try {
         assert.equal(audit.isConnected, false);
         assert.equal(connections.find('queue', 'audit')?.isIdle, true);
@@ -390,6 +403,7 @@ describe('queue connections opened on their first use', () => {
     assert.equal(lazy.$leyyo.isEager(), false);
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(memory.isConnected, true);
       assert.equal(connections.find('queue', 'memory')?.isIdle, false);
@@ -412,6 +426,7 @@ describe('queue connections opened on their first use', () => {
     QueueMemory.create('jobs').configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(lazy.isConnected, false);
       assert.equal(

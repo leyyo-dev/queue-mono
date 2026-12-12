@@ -36,6 +36,7 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await queue.connect();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     const received: Job[] = [];
     const processor = await queue.process({
       queue: 'emails.send-receipt',

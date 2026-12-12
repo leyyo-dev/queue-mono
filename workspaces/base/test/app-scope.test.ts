@@ -1,7 +1,7 @@
 import { afterEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import type { AnyClass } from '@leyyo/core';
+import { Injectable, OnVerify, type AnyClass } from '@leyyo/core';
 import {
   Dispatcher,
   Enqueue,
@@ -93,5 +93,21 @@ describe('handlers of the application', () => {
     await testTool.until(() => ran.length === 2);
     await testTool.settle(20);
     testMatch.same(ran, ['first', 'second']);
+  });
+
+  test('[queue-t318] a start that fails its checks never takes a job: the workers start in @OnServe', async () => {
+    const queue = QueueMemory.create().configure({}).attach();
+    @Injectable()
+    class FailingVerification {
+      @OnVerify()
+      async verify(): Promise<void> {
+        await queue.add('scopes.run-first', { data: {} });
+        throw new Error('injected verification failure');
+      }
+    }
+    await assert.rejects(testTool.lifecycle([QueueHost, FirstWorker, FailingVerification]).start());
+    await testTool.settle(20);
+    testMatch.same(workers.list(), []);
+    testMatch.same(ran, []);
   });
 });

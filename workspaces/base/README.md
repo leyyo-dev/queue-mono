@@ -127,7 +127,8 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
   `connectionScope: 'process'` (the default) on one side only is no other parameter, so that
   connection is still shared.
 - `QueueHost` reads the config of every connection at bootstrap, opens the connections a worker
-  takes jobs from and the eager ones there (see "When a connection opens"), starts the workers,
+  takes jobs from and the eager ones there (see "When a connection opens"), starts the workers
+  once every check of the start passed (`@OnServe`, so a start that fails never takes a job),
   and stops them before it closes the connections at shutdown. Any other connection opens on its
   first add. A setup left without `.attach()` is attached at the start. In a task of `leyyo run`
   (`tasks.isTask` of `@leyyo/core`) the dispatchers are declared but no worker starts, so a
@@ -154,7 +155,7 @@ QueuePgboss.create('mails')
 | Option      | Driver key                 | Area key (wins)   | Default                                                          |
 | ----------- | -------------------------- | ----------------- | ---------------------------------------------------------------- |
 | `eager`     | `QUEUE_{DRIVER}_EAGER`     | `QUEUE_EAGER`     | off: opens at bootstrap only with a worker; on for `QueueMemory` |
-| `listeners` | `QUEUE_{DRIVER}_LISTENERS` | `QUEUE_LISTENERS` | on: workers start at bootstrap                                   |
+| `listeners` | `QUEUE_{DRIVER}_LISTENERS` | `QUEUE_LISTENERS` | on: workers start once the start's checks passed                 |
 
 The area keys are `QueueConfig` (FQN `QUEUE_CONFIG`), read for every connection of the process;
 set, they win over the driver's key and `.configure(...)`. `QUEUE_EAGER=true` opens every

@@ -115,6 +115,7 @@ describe('calls of an isolated worker on jobs', { timeout: 60_000 }, () => {
     const queue = QueueMemoryFailed.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const ids = await failJobs(queue, 3);
       const { result, callerId } = await asl.run('cron', async () => ({
@@ -147,6 +148,7 @@ describe('calls of an isolated worker on jobs', { timeout: 60_000 }, () => {
     const queue = QueueMemoryFailed.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const [first, second] = await failJobs(queue, 2);
       assert.ok(first !== undefined && second !== undefined);
@@ -173,6 +175,7 @@ describe('calls of an isolated worker on jobs', { timeout: 60_000 }, () => {
     const queue = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const id = await queue.add(QUEUE, { data: { orderId: 'o-1' }, delayMs: 60_000 });
       assert.deepEqual(await desk.run('findJob', [undefined, QUEUE, id]), {
@@ -197,6 +200,7 @@ describe('calls of an isolated worker on jobs', { timeout: 60_000 }, () => {
     const jobs = QueueMemory.create('jobs').configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     const received: Job[] = [];
     const processor = await jobs.process({
       queue: 'emails.send-receipt',

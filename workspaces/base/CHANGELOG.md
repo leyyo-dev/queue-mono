@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.75 (2026-12-12)
+
+queue: workers start in @OnServe, after the start checks (common-1774)
+
 ## 2.0.74 (2026-12-11)
 
 queue: jobs run in the queue call kind, apart from a broker's event (common-1760)

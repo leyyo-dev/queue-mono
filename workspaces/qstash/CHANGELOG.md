@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 (2026-12-12)
+
+queue: workers start in @OnServe, after the start checks (common-1774)
+
 ## 0.1.20 (2026-12-11)
 
 queue: unique suite prefixes, event ledger

@@ -45,6 +45,7 @@ describe('workers of an optional connection that comes back', () => {
     const host = new QueueHost();
     try {
       await host.connect();
+      await host.serve();
       testMatch.same(workers.waiting('jobs'), [ReportWorker.name]);
       const check = infra.checks.get('queue-jobs');
       assert.ok(check !== undefined);

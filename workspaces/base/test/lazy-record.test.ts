@@ -19,6 +19,12 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { OnJob, QueueHost, queues, Worker, workers } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: QueueHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await workers.stop();
   connections.$testReset();
@@ -129,6 +135,7 @@ describe('a worker of @Lazy()', () => {
     const main = QueueMemory.create().configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(main.isConnected, true);
       assert.equal(connections.find('queue', 'main')?.hasInbound, true);
@@ -162,6 +169,7 @@ describe('a worker of @Lazy()', () => {
     const main = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const id = await main.add(stale.queue, { data: 'x', retries: 0 });
       await testTool.settle(20);
@@ -188,6 +196,7 @@ describe('a worker of @Lazy()', () => {
     const second = QueueMemory.create().configure({}).attach();
     const again = new QueueHost();
     await again.connect();
+    await again.serve();
     try {
       const mounted = workers.list().map((p) => p.queue);
       assert.equal(mounted.includes(`${loaded.queue}-declared`), true, mounted.join());
@@ -210,7 +219,7 @@ describe('a worker of @Lazy()', () => {
     workers.lazy(twice.fqn, { queues: [twice.queue] });
     QueueMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.duplicate-worker',
     );
     assert.equal(twice.loads, 0);
@@ -231,7 +240,7 @@ describe('a worker of @Lazy()', () => {
     });
     QueueMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.no-queues',
     );
   });

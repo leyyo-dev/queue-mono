@@ -273,7 +273,7 @@ export interface WorkerPool {
   /**
    * Starts each prepared worker method with its queue (`prepare` runs first, with these options,
    * when nothing was prepared). A worker of an optional connection that is down waits for it
-   * (`mountWaiting`). `QueueHost` calls it at bootstrap.
+   * (`mountWaiting`). `QueueHost` calls it once the start's checks passed (`@OnServe`).
    * @throws {DeveloperError} the checks of `prepare` and of `process`.
    */
   mount(options?: WorkerMountOptions): Promise<void>;
@@ -302,7 +302,7 @@ export interface WorkerPool {
   /**
    * Sets how the next `mount` starts the workers when its options say nothing: `push` where a
    * platform hands the jobs over (an edge queue consumer, a function triggered by a queue), so
-   * `QueueHost` mounts them that way at bootstrap. Call it before the start; workers mounted
+   * `QueueHost` mounts them that way at the start (`@OnServe`). Call it before the start; workers mounted
    * already keep their mode.
    * @throws {DeveloperError} `leyyo.queue.invalid-options` for another mode.
    */

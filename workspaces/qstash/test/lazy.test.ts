@@ -65,6 +65,7 @@ describe('a QStash connection opened on its first use', () => {
     assert.equal(lazy.$leyyo.isEager(), false);
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(lazy.isConnected, false);
       assert.equal(connections.find('queue', 'main')?.isIdle, true);
@@ -90,6 +91,7 @@ describe('a QStash connection opened on its first use', () => {
     assert.equal(eager.$leyyo.isListening(), false);
     const eagerHost = new QueueHost();
     await eagerHost.connect();
+    await eagerHost.serve();
     try {
       // Opened at start, without an add: QStash was asked for its queues.
       assert.equal(eager.isConnected, true);

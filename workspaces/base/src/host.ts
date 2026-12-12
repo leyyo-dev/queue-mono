@@ -9,6 +9,7 @@ import {
   Injectable,
   logger,
   OnBootstrap,
+  OnServe,
   OnShutdown,
   tasks,
   timeLimits,
@@ -41,7 +42,7 @@ export class QueueHost {
    * Reads the config of every attached connection (a wrong config stops the start, opened or not),
    * prepares the workers, opens the connections a worker uses and the eager ones
    * (`.configure({ eager: true })`, `QUEUE_<DRIVER>_EAGER`, `QUEUE_EAGER`), registers their health
-   * checks, declares the dispatchers, then starts the workers. Any other connection opens on its
+   * checks and declares the dispatchers; the workers start in `serve`. Any other connection opens on its
    * first add (its driver loads its library then), and its health check is `UP` until then. A
    * required connection that fails stops the start; an optional one (`.optional()`) is tried again
    * in the background, and its workers start once it is back (the restore of its connection, run
@@ -52,8 +53,7 @@ export class QueueHost {
    * `@leyyo/core`); in an isolated worker it does nothing: the worker opens no connection, starts
    * no worker, and its adds go to the main thread.
    * @throws {DeveloperError} `leyyo.queue.eager-request` for `QUEUE_EAGER=true` on a connection of
-   * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`) and
-   * `workers.mount`.
+   * the request scope, and the checks of `workers.prepare` (`leyyo.queue.request-inbound`).
    */
   @OnBootstrap()
   async connect(): Promise<void> {
@@ -79,8 +79,17 @@ export class QueueHost {
     await Promise.all(specs.map((s) => connections.start(s)));
     this._registerChecks();
     dispatchers.declare(container);
-    if (!tasks.isTask) {
-      await workers.mount({ container });
+  }
+
+  /**
+   * Starts the workers once every check of the start passed (common-1774), so a start that fails
+   * never takes a job. A worker that cannot start still fails the start.
+   * @throws {DeveloperError} the checks of `workers.mount`.
+   */
+  @OnServe()
+  async serve(): Promise<void> {
+    if (!queueRelay.isActive && !tasks.isTask) {
+      await workers.mount({ container: containerOf(this) });
     }
   }
 

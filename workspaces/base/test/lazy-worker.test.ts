@@ -15,6 +15,12 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { OnJob, QueueHost, queues, Worker, workers, type WireReceived } from '@leyyo/queue';
 import { QueueMemory } from '@leyyo/queue/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: QueueHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await workers.stop();
   connections.$testReset();
@@ -104,6 +110,7 @@ describe('a lazy worker', () => {
     const main = QueueMemory.create().configure({ eager: false }).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       // An inbound user: the connection opened at start and both workers run.
       assert.equal(main.isConnected, true);
@@ -165,7 +172,7 @@ describe('a lazy worker', () => {
     config.load({ sources: [testTool.source()] });
     QueueMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.lazy-without-unit',
     );
     assert.equal(
@@ -192,6 +199,7 @@ describe('a lazy worker', () => {
     const main = QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       const lost = await main.add(flaky.queue, { data: 'lost', retries: 1, retryDelayMs: 0 });
       await testTool.settle(20);
@@ -248,6 +256,7 @@ describe('a lazy worker', () => {
     QueueMemory.create().configure({}).attach();
     const host = new QueueHost();
     await host.connect();
+    await host.serve();
     try {
       // The classes loaded by earlier tests stay in the registry and mount as decorated ones;
       // the early class is mounted once, as the lazy worker it is declared as.
@@ -284,7 +293,7 @@ describe('a lazy worker', () => {
     workers.lazy(declaring.fqn, { queues: [declaring.queue] });
     QueueMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new QueueHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new QueueHost())),
       'leyyo.queue.lazy-declared-twice',
     );
   });
