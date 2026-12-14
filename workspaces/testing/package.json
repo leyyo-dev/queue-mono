@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/queue-testing",
-  "version": "2.0.10",
+  "version": "2.0.11",
   "description": "The shared tests of the queue packages of the Leyyo platform, on Vitest (queueSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
     "queue",
     "testing",
     "stable",
+    "node-only",
     "typescript",
     "x-be-component",
     "x-mr-child"

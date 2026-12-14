@@ -27,6 +27,7 @@
 🟩 pg-boss
 🟩 postgres
 🟩 experimental
+🟩 node-only
 
 🟦 typescript
 
@@ -34,6 +35,8 @@
 🟥 x-mr-child
 
 Stability: experimental, no stability promise yet.
+
+Runtime: Node.js only (pg-boss).
 
 # @leyyo/queue-pgboss
 
