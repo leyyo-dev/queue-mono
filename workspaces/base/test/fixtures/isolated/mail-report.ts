@@ -1,4 +1,5 @@
-import { asl, Fqn, Isolated } from '@leyyo/core';
+import { asl, Fqn, Isolated, tracing } from '@leyyo/core';
+import { FakeTracer } from '../fake-tracer.ts';
 import { Dispatcher, Enqueue, enqueued, type DispatchOptions } from '@leyyo/queue';
 
 /** A dispatcher the isolated class adds jobs with. */
@@ -19,6 +20,24 @@ export class MailReport {
   async add(orderId: string): Promise<{ id: string; correlationId: string }> {
     const id = await new ReceiptDispatcher().send({ orderId });
     return { id, correlationId: asl.correlationId ?? '' };
+  }
+
+  /** Starts `count` adds at once, without awaiting one before the next. */
+  async addAtOnce(count: number): Promise<void> {
+    const dispatcher = new ReceiptDispatcher();
+    await Promise.all(
+      Array.from({ length: count }, (_, index) =>
+        dispatcher.send({ orderId: `o-${String(index)}` }),
+      ),
+    );
+  }
+
+  /** Adds in a span of a trace of its own, as `@leyyo/app-otel` would in the worker. */
+  async addTraced(traceId: string): Promise<void> {
+    const tracer = new FakeTracer(traceId);
+    tracing.use(tracer);
+    const span = tracer.start('report', 'internal', undefined);
+    await span.within(() => new ReceiptDispatcher().send({ orderId: 'o-t' }));
   }
 
   /** Adds a job with a header only the connection writes; the main thread refuses it. */

@@ -422,10 +422,12 @@ export class MailReport {
   the job. The checks are the main thread's: a page out of range is corrected there, a wrong id or
   queue name is refused there, a driver without failed jobs refuses there.
 - The jobs are added in the context of the worker's call: they carry the worker's correlation id,
-  trace and propagated fields. The headers, the metrics and the queue policy are the main
+  trace and propagated fields (queue-t245, queue-t323): with a tracer the relayed add runs in a
+  span `relay leyyo.queue.add` of the worker's trace, so its `traceparent` continues it
+  (`@leyyo/core` 2.0.248 or later). The headers, the metrics and the queue policy are the main
   thread's, as for its own adds.
 - The data crosses as the JSON the connection would send. The adds of one worker start in the
-  order it made them.
+  order it made them, also when it starts them at once without awaiting each (queue-t322).
 - An add that fails on the main thread fails in the worker with its error, revived as its class
   (a reserved header is `leyyo.queue.reserved-header`, as on the main thread). Its stack ends
   with `at <isolated main thread> (relay leyyo.queue.add)`.
