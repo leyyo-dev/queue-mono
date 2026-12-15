@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.77 (2026-12-15)
+
+The lines written after a handler carry the trace of the message (broker-347)
+
 ## 2.0.76 (2026-12-14)
 
 Prove end to end that a worker of the call scope gets one instance per job and a job carries the call's language (common-1392)

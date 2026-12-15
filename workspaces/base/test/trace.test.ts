@@ -123,4 +123,31 @@ describe('trace of a job', () => {
     assert.ok(line !== undefined);
     testMatch.like(JSON.parse(line), { context: { kind: 'queue', traceId: TRACE_ID } });
   });
+
+  test("[queue-t321] the base's line of a failed job carries the trace of the job too", async () => {
+    const tracer = new FakeTracer();
+    tracing.use(tracer);
+    const printed: string[] = [];
+    const spies = (['log', 'warn', 'error'] as const).map((k) =>
+      vi.spyOn(console, k).mockImplementation((text: unknown) => {
+        printed.push(String(text));
+      }),
+    );
+    onTestFinished(() => {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    });
+    const queue = QueueMemory.create().configure({ retries: 0 }).attach();
+    await queue.connect();
+    await workers.mount({ workers: [ReceiptMailWorker] });
+    await queue.add('emails.send-receipt', {
+      data: {},
+      headers: { traceparent: `00-${TRACE_ID}-${PARENT_ID}-01` },
+    });
+    const line = await testTool.until(() =>
+      printed.find((p) => p.includes('a job failed and is not tried again')),
+    );
+    testMatch.like(JSON.parse(line), { context: { kind: 'queue', traceId: TRACE_ID } });
+  });
 });

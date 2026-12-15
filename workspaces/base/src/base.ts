@@ -2938,8 +2938,11 @@ export abstract class QueueBase<
     const graceMs = this.jobGraceMs();
     // A timed-out try that did not end within its grace: it still runs.
     let overrun: Promise<void> | undefined;
-    try {
-      await asl.run(
+    // The job's context and a span under the trace it carries (`traceparent`): `process` for the
+    // handler, whose span is its child; `settle` for the lines written after it ended (a failure,
+    // a stop), so they carry the trace too (broker-329, broker-347).
+    const inJob = (operation: 'process' | 'settle', work: () => Promise<void>): Promise<void> =>
+      asl.run(
         'queue',
         () => {
           messaging.setAll({
@@ -2951,55 +2954,65 @@ export abstract class QueueBase<
           callHandler.set('source', queue);
           propagation.fromInbound(wire.headers, { trusted });
           wire.writeCallFields?.();
-          // The span of the job continues the trace it carries (`traceparent`): the handler's span
-          // is its child, and the lines written after the handler (its failure) carry the trace
-          // (broker-329).
-          return this._traced(`process ${queue}`, () =>
-            this._queueTimed(
-              (signal) => handler({ ...job, signal }),
-              timeoutMs,
-              graceMs,
-              (running) => {
-                // It holds its slot until it ends, or until the worker stops.
-                overrun = untilEndedOrAborted(running, signals.stopping);
-              },
-              { lease: wire.leaseLost, halt: signals.halt },
-            ),
-          );
+          return this._traced(`${operation} ${queue}`, work);
         },
         correlationId === undefined ? {} : { correlationId },
+      );
+    const write = (line: () => void): Promise<void> =>
+      inJob('settle', () => {
+        line();
+        return Promise.resolve();
+      });
+    try {
+      await inJob('process', () =>
+        this._queueTimed(
+          (signal) => handler({ ...job, signal }),
+          timeoutMs,
+          graceMs,
+          (running) => {
+            // It holds its slot until it ends, or until the worker stops.
+            overrun = untilEndedOrAborted(running, signals.stopping);
+          },
+          { lease: wire.leaseLost, halt: signals.halt },
+        ),
       );
       return { isOk: true };
     } catch (e) {
       const isFinal = this._isFinal(e);
       if (e instanceof QueueWorkerStoppedError) {
         // Not a fault of the job: it is tried again while tries are left.
-        log.warn('a job was stopped with its worker', {
-          driver: this.tech,
-          queue,
-          jobId: wire.id,
-          attempt: wire.attempt,
-          isRunning: overrun !== undefined,
+        await write(() => {
+          log.warn('a job was stopped with its worker', {
+            driver: this.tech,
+            queue,
+            jobId: wire.id,
+            attempt: wire.attempt,
+            isRunning: overrun !== undefined,
+          });
         });
         return { isOk: false, error: e, isFinal, ...(overrun === undefined ? {} : { overrun }) };
       }
       if (overrun !== undefined) {
-        log.error(
-          'a timed-out job did not end within its grace; it is given back while its handler still runs',
-          e,
-          { driver: this.tech, queue, jobId: wire.id, attempt: wire.attempt, timeoutMs, graceMs },
-        );
+        await write(() => {
+          log.error(
+            'a timed-out job did not end within its grace; it is given back while its handler still runs',
+            e,
+            { driver: this.tech, queue, jobId: wire.id, attempt: wire.attempt, timeoutMs, graceMs },
+          );
+        });
         return { isOk: false, error: e, isFinal, overrun };
       }
       // The last try says so, so the log shows when a job was given up (nvl-t609).
       const isGivenUp = isFinal || wire.attempt > wire.retries;
-      log.error(isGivenUp ? 'a job failed and is not tried again' : 'a job failed', e, {
-        driver: this.tech,
-        queue,
-        jobId: wire.id,
-        attempt: wire.attempt,
-        retries: wire.retries,
-        isFinal: isGivenUp,
+      await write(() => {
+        log.error(isGivenUp ? 'a job failed and is not tried again' : 'a job failed', e, {
+          driver: this.tech,
+          queue,
+          jobId: wire.id,
+          attempt: wire.attempt,
+          retries: wire.retries,
+          isFinal: isGivenUp,
+        });
       });
       return { isOk: false, error: e, isFinal };
     }
