@@ -759,7 +759,7 @@ a stub of the main thread's connection that opens nothing and relays these calls
 
 - A class moves into a worker without changing how it adds.
 - One connection per pod, whatever runs in its workers.
-- About 30 µs a call, against the tens of milliseconds a worker costs anyway.
+- About 20 to 45 µs a call (`bench/relay.bench.ts` of the base), against the tens of milliseconds a worker costs anyway.
 
 **queue-u246** queue-t245, queue-t261, queue-t262, queue-t263, queue-t264
 

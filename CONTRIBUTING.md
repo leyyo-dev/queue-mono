@@ -206,7 +206,8 @@ to one of them is made in all four:
   a resume failed) makes the check `DOWN` with the workers in its details, so the service turns
   `DEGRADED`; a paused one is not down. The jobs waiting are read only where the driver asks them
   in one cheap call, at the check, and set on a gauge; never a failure of the check. pubsub and
-  mqtt have no backlog to read; their readers are not checked yet.
+  mqtt check their readers too (2026-12-16; a subscription lost and not restored is down there),
+  without a lag: they have no backlog to read.
 - Pause and resume of readers: a worker is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the worker stays paused
   and is tried again in the background with the waits of `retryDelayOf` until it runs, a pause
@@ -244,9 +245,11 @@ to one of them is made in all four:
   main thread publishes on its connection of the same name and answers the result or the error,
   revived by FQN. JSON data crosses as the JSON that would be sent. The host registers the main
   thread's side at bootstrap and removes it at shutdown; in a worker the host does nothing (no
-  connection, no listener, worker, subscriber or embedded broker). Measured 2026-11-28 (memory
-  broker, Node 26, Apple silicon): a relayed publish takes about 30 µs awaited one by one and about
-  13 µs when many go at once, against about 4 µs on the main thread.
+  connection, no listener, worker, subscriber or embedded broker). The cost is measured by
+  `workspaces/base/bench/relay.bench.ts` of each area (`npm run bench`, tst.3; Apple M3 Max, Node.js 26.12.1, 2026-12-16; the
+  worker's start taken off): a relayed call takes about 27 to 43 µs awaited one by one and about
+  22 to 30 µs when many go at once, against about 1.3 to 3.6 µs on the main thread; each base
+  README gives its area's numbers.
 - Connection scope (sql-22, 2026-11-28): `connectionScope` of the options (`{Area}ConnectionScope`,
   `process` or `request`), given in code only; `connectionScopes` of the driver says which it runs,
   and the base refuses another at attach (options in code) or at the config read

@@ -445,6 +445,9 @@ export class MailReport {
   span `relay leyyo.queue.add` of the worker's trace, so its `traceparent` continues it
   (`@leyyo/core` 2.0.248 or later). The headers, the metrics and the queue policy are the main
   thread's, as for its own adds.
+- A relayed add takes about 43 µs awaited one by one and about 22 µs each when many go at
+  once, against about 3.6 µs on the main thread (memory queue, 1000 a round on a queue of its own; `bench/relay.bench.ts`, `npm run bench`; Apple M3 Max, Node.js 26.12.1, 2026-12-16;
+  the worker's start taken off).
 - The data crosses as the JSON the connection would send. The adds of one worker start in the
   order it made them, also when it starts them at once without awaiting each (queue-t322).
 - An add that fails on the main thread fails in the worker with its error, revived as its class

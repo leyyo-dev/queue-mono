@@ -298,7 +298,7 @@ READMEs keep the reference of each package; this file gathers the reasons.
     the ids, and `QueueHost` opens nothing there, so the worker adds as it would on the main thread.
     A connection of its own in the worker would cost its start on every run, add a client to the
     server per worker alive, and make a second copy of the headers, metrics and policies; the relay
-    costs about 30 µs an add against the tens of milliseconds a worker costs anyway. The data
+    costs about 20 to 45 µs an add (`bench/relay.bench.ts` of the base, 2026-12-16) against the tens of milliseconds a worker costs anyway. The data
     crosses as the JSON the connection would send, not as a structured clone, which would drop the
     methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
     worker, in the context of its call. An add the main thread began is not stopped by an abort of
