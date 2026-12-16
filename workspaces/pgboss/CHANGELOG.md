@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.50 (2026-12-16)
+
+Name the wait of a killed pg-boss worker's job and the heartbeat in the README (queue-277)
+
 ## 2.0.49 (2026-12-16)
 
 Waiting jobs on pg-boss and SQS (broker-298)

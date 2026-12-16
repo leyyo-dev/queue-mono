@@ -100,6 +100,12 @@ QueuePgboss.create('jobs')
   `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, off by default) finds a dead
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.
+- On the defaults the job of a killed pod waits long: about 16 minutes 45 seconds
+  (`QUEUE_PGBOSS_JOB_TIMEOUT_MS` 15 minutes, its grace of 45 seconds and pg-boss's minute) before
+  another worker takes it. Where pods are killed or replaced (Kubernetes, a deploy), set
+  `QUEUE_PGBOSS_HEARTBEAT_SECONDS` (`30`, say): the job is then lost once no beat came for
+  that long, at pg-boss's next maintenance round (nvl-t612 of leyyo/nest-vs-leyyo-mono passes
+  with `10`).
 - The connection goes through the transport policy of `@leyyo/core` (`transportPolicy`), as in
   `@leyyo/sql-postgres`: off loopback it needs TLS with the server's certificate verified, else it
   is refused with `leyyo.core.transport.refused`; on loopback (`localhost`, `127.0.0.1`, `::1`, a
