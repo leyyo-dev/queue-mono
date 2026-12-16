@@ -17,6 +17,8 @@ import type { Job, JobInfo, QueueBase } from '@leyyo/queue';
 export interface QueueSuiteTarget {
   readonly queue: QueueBase;
   readonly dispose?: () => Promise<void>;
+  /** The driver counts the waiting jobs of its workers (`WireProcessor.waiting`): the suite requires it. */
+  readonly readsWaiting?: boolean;
 }
 
 /** The suites set up in this process, so two set up in one millisecond still differ. */
@@ -180,7 +182,7 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
         testMatch.like(state, { status: 'running', handling: 1 });
         // The three behind the one in hand wait; a driver that cannot count them leaves it out.
         assert.ok(
-          state?.waiting === undefined || state.waiting === 3,
+          state?.waiting === undefined ? target?.readsWaiting !== true : state.waiting === 3,
           `waiting ${String(state?.waiting)}`,
         );
       } finally {

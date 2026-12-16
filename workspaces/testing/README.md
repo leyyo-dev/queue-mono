@@ -58,7 +58,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/queue/testing`.
 
 ## Exports
 
-- `queueSuite`: the behaviour every queue driver must have; a driver without job states, priorities, progress or cancel is checked on what its handlers see and on the errors it must give.
+- `queueSuite`: the behaviour every queue driver must have; a driver without job states, priorities, progress or cancel is checked on what its handlers see and on the errors it must give. A target with `readsWaiting: true` must count the waiting jobs of its workers (queue-t197).
 
 Types:
 

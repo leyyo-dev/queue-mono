@@ -698,8 +698,9 @@ while its client is connected, else with `connect`.
 
 Past the ping the check looks at the workers of the pod (`queue.workers()`) and lists them in its
 details: `queue`, `status`, `handling` (the jobs in hand) and, where the driver reads it cheaply,
-`waiting` (the jobs of the queue no worker took yet; BullMQ: its waiting and prioritized lists,
-one call). A worker is alive while it takes jobs, whether or not a handler runs. `status` is
+`waiting` (the jobs of the queue no worker took yet, one call: BullMQ its waiting and prioritized
+lists; pg-boss a live count of the due jobs not yet taken, as pg-boss's own counts are refreshed by
+its maintenance only; SQS `ApproximateNumberOfMessages`; QStash none). A worker is alive while it takes jobs, whether or not a handler runs. `status` is
 `running`, `starting`, `paused` (held by a pause of the hub, not a failure) or `down`: it ended by
 itself, or a resume failed and is tried again in the background. A `down` worker makes the check
 `DOWN`; the check is not critical, so the service turns `DEGRADED` and keeps its traffic. A count

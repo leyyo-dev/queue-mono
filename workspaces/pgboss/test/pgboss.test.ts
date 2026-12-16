@@ -23,6 +23,7 @@ describe.skipIf(server === undefined)('pgboss', () => {
       await queue.connect();
       return {
         queue,
+        readsWaiting: true,
         dispose: async () => {
           const database = SqlPostgres.create(`${prefix}-db`).configure(options).$leyyo.build();
           await database.connect();

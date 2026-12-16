@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.79 (2026-12-16)
+
+Waiting jobs on pg-boss and SQS (broker-298)
+
 ## 2.0.78 (2026-12-16)
 
 Test the relay's order and trace in a worker (broker-356)

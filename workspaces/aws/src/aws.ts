@@ -438,6 +438,17 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
       log.error('an sqs worker stopped', e, { queue: this.name, name: options.queue });
     });
     return {
+      // The approximate count of the messages no worker took yet (delayed ones not counted).
+      waiting: async (signal) => {
+        const out = await client.send(
+          new this._sqs.GetQueueAttributesCommand({
+            QueueUrl: url,
+            AttributeNames: ['ApproximateNumberOfMessages'],
+          }),
+          { abortSignal: signal },
+        );
+        return Number(out.Attributes?.ApproximateNumberOfMessages ?? 0);
+      },
       stop: async () => {
         state.isStopped = true;
         abort.abort();

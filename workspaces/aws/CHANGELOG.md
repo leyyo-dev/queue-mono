@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.38 (2026-12-16)
+
+Waiting jobs on pg-boss and SQS (broker-298)
+
 ## 2.0.37 (2026-12-11)
 
 queue: unique suite prefixes, event ledger

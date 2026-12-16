@@ -835,6 +835,16 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     ids.add(id);
     this._workers.set(options.queue, ids);
     return {
+      // Counted live (pg-boss's own counts are refreshed by its maintenance only): the jobs due
+      // that no worker took yet, on the index pg-boss fetches with.
+      waiting: async () => {
+        const counted = await this._database?.native.query<{ readonly total: string }>(
+          `SELECT count(*) AS total FROM ${this._table()}
+            WHERE name = $1 AND state < 'active' AND NOT blocked AND start_after <= now()`,
+          [options.queue],
+        );
+        return Number(counted?.rows[0]?.total ?? 0);
+      },
       stop: async () => {
         ids.delete(id);
         if (this._boss === boss) {

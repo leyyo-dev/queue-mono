@@ -21,6 +21,7 @@ describe.skipIf(endpoint === undefined)('sqs', () => {
       const client = queue.native;
       return {
         queue,
+        readsWaiting: true,
         dispose: async () => {
           const listed = await client.send(new sqs.ListQueuesCommand({ QueueNamePrefix: prefix }));
           for (const url of listed.QueueUrls ?? []) {

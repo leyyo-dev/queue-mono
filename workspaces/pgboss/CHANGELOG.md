@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.49 (2026-12-16)
+
+Waiting jobs on pg-boss and SQS (broker-298)
+
 ## 2.0.48 (2026-12-14)
 
 Mark the Node.js-only packages: the node-only keyword and the runtime line of the README (key.1.8)
