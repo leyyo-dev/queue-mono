@@ -375,8 +375,27 @@ export class MailDispatcher {
     return enqueued(data, options);
   }
 }
+
+// The caller injects the dispatcher and gives it an instance of the input class.
+@Injectable()
+export class SignupService {
+  @Inject(MailDispatcher)
+  private accessor _mails!: MailDispatcher;
+
+  async welcome(customer: Customer): Promise<void> {
+    const data = new SendWelcomeDto();
+    data.customerId = customer.id;
+    data.email = customer.email;
+    await this._mails.sendWelcome(data); // the id of the job
+  }
+}
 ```
 
+- The data of a dispatcher is an instance of its `@Input` class, built field by field as above. An
+  object literal in its place (`sendWelcome({ customerId, email })`) compiles, but fails the
+  typescript-eslint rule `no-unsafe-class-instance-assignment` where a project turns it on ("This
+  object literal is used where an instance of class `SendWelcomeDto` is expected"), and a literal
+  is no instance for code that reads its class.
 - Data that does not pass `@Input` is not added by a dispatcher, and fails a job at once in a
   worker. A queue has one worker method per process.
 - The headers of a job, names in lower case, are the request of its caller (`CALL_REQUEST` of

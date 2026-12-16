@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.82 (2026-12-16)
+
+Show the caller of a dispatcher in the queue README (queue-279)
+
 ## 2.0.81 (2026-12-16)
 
 BullMQ fails a try with QueueTryFailedError, not a bare BaseError (queue-8)
