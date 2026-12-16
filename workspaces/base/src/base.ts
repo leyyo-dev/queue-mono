@@ -914,8 +914,8 @@ export abstract class QueueBase<
       'leyyo.queue.unsupported-scope',
       `${driver} (${this.name}) does not run with the connection scope ${scope}`,
       {
-        queue: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         scope,
         scopes: [...this.connectionScopes],
         hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
@@ -934,8 +934,8 @@ export abstract class QueueBase<
       'leyyo.queue.eager-request',
       `${driver} (${this.name}) opens a client per request, so it cannot open at start`,
       {
-        queue: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         source,
         hint: 'A connection of the request scope opens a client for each request and closes it with the request; at start there is no request, so eager has nothing to open.',
         fix:
@@ -982,8 +982,8 @@ export abstract class QueueBase<
       'leyyo.queue.request-inbound',
       `${driver} (${this.name}) opens a client per request, so process cannot pull on it`,
       {
-        queue: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         call: 'process',
         hint: 'A worker that pulls holds its client open until it stops; a connection of the request scope closes its client with each request, so the worker would close with it.',
         fix: `Process on a connection of the process scope (leave connectionScope out of ${this.name}), or give the worker mode: 'push' and hand its jobs in with Processor.deliver(...).`,
@@ -1018,7 +1018,8 @@ export abstract class QueueBase<
         'leyyo.queue.ambiguous-share',
         'Several connections have the parameters of this queue connection',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           connections: matches.map((r) => r.name),
           hint: 'A queue connection shares the one attached connection with its parameters; with several it cannot tell which to take.',
           fix: 'Attach one connection with these parameters (give the others other parameters or .native(...)), or give this queue setup .native(...) so it opens its own.',
@@ -1101,7 +1102,11 @@ export abstract class QueueBase<
     // A late open (past `callTimeoutMs`) still ends as an open connection, told to the hooks.
     await this.bounded('connect', () => {
       if (epoch !== this._queueEpoch || this._queueOpenAbort?.signal.aborted) {
-        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+        throw new QueueUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       if (this._queueOpening === undefined) {
         const controller = new AbortController();
@@ -1129,7 +1134,7 @@ export abstract class QueueBase<
     }
     if (epoch !== this._queueEpoch) {
       await this.disconnect();
-      throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+      throw new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     if (this._queueOpenedAt !== undefined) {
       return;
@@ -1171,7 +1176,9 @@ export abstract class QueueBase<
     const disconnectMs =
       callMs > 0 && (phaseMs === undefined || callMs <= phaseMs) ? callMs : phaseMs;
     this._queueEpoch++;
-    this._queueOpenAbort?.abort(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
+    this._queueOpenAbort?.abort(
+      new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+    );
     const running = [...this._queueProcessors];
     this._queueProcessors.clear();
     this._queueReaders.forEach((r) => r.resuming?.abort());
@@ -1344,7 +1351,12 @@ export abstract class QueueBase<
     } finally {
       clearTimeout(timer);
     }
-    const error = new QueueTimeoutError({ queue: this.name, op, timeoutMs });
+    const error = new QueueTimeoutError({
+      connection: this.name,
+      driver: this.tech,
+      op,
+      timeoutMs,
+    });
     controller.abort(error);
     running
       .then(
@@ -1492,7 +1504,8 @@ export abstract class QueueBase<
         'leyyo.queue.outbox-isolated',
         'An isolated worker adds no job in a transaction',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The adds of an isolated worker go to the main thread, which cannot write into the transaction of the worker.',
           fix: 'Add the job in a transaction on the main thread, or add it without tx after the transaction committed.',
         },
@@ -1682,7 +1695,8 @@ export abstract class QueueBase<
   private _queueFlowOf(jobs: readonly FlowJobInput[]): WireFlowJob[] {
     const invalid = (reason: string): DeveloperError =>
       new DeveloperError('leyyo.queue.invalid-flow', `Invalid flow: ${reason}`, {
-        queue: this.name,
+        connection: this.name,
+        driver: this.tech,
         hint: 'A flow is a tree: each job has a ref of its own and is waited for by one job at most, so every driver can run it.',
         fix: "Give each job a unique ref and list in dependsOn only refs of the same flow, each in one dependsOn: addFlow([{ queue: 'reports.build', ref: 'report', data, dependsOn: ['a', 'b'] }, { queue: 'reports.fetch', ref: 'a', data }, { queue: 'reports.fetch', ref: 'b', data }]).",
       });
@@ -1758,7 +1772,8 @@ export abstract class QueueBase<
     switch (feature) {
       case 'flows':
         return new DeveloperError('leyyo.queue.no-flows', `The ${this.tech} driver has no flows`, {
-          queue,
+          connection: queue,
+          driver: this.tech,
           ...details,
           hint: `A flow adds jobs that wait for each other; the ${this.tech} system cannot make a job wait for another (hasFlows is false), so the flow is refused rather than added as loose jobs.`,
           fix: 'Check queue.hasFlows first and add the jobs one by one, adding the next from the handler of the one before; or use a driver with flows (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
@@ -1768,7 +1783,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-failed-jobs',
           `The ${this.tech} driver cannot list failed jobs`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system keeps no list of failed jobs that a driver can read, try again or remove (hasFailedJobs is false).`,
             fix: 'Check queue.hasFailedJobs first and read the failed jobs in the system itself, or use a driver that lists them (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
@@ -1779,7 +1795,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-groups',
           `The ${this.tech} driver has no job groups`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system cannot limit how many jobs of one group run at a time (hasGroups is false); a group or a groupConcurrency is refused rather than ignored.`,
             fix: 'Check queue.hasGroups first and leave group (of a job) and groupConcurrency (of a worker) out, or use a driver with groups (@leyyo/queue-pgboss).',
@@ -1790,7 +1807,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-rate-limit',
           `The ${this.tech} driver has no rate limit`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system cannot limit how many jobs start in a time window (hasRateLimit is false); a rateLimit is refused rather than ignored.`,
             fix: 'Check queue.hasRateLimit first and leave rateLimit out of the worker options, or use a driver with a rate limit (@leyyo/queue-bullmq).',
@@ -1801,7 +1819,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-key-windows',
           `The ${this.tech} driver has no throttle of a key`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system cannot hold a key for a time window (hasKeyWindows is false), so a throttleMs would not stop the next job of the key.`,
             fix: 'Check queue.hasKeyWindows first and leave throttleMs out, or use a driver with key windows (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
@@ -1812,7 +1831,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-cancel',
           `The ${this.tech} driver cannot take a job out of its queue`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system cannot remove a waiting or delayed job by its id (hasCancel is false), so a cancel would not stop the job.`,
             fix: 'Check queue.hasCancel first and let the handler skip a job that is no longer wanted (read the state it depends on), or use a driver that cancels (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
@@ -1823,7 +1843,8 @@ export abstract class QueueBase<
           'leyyo.queue.no-debounce',
           `The ${this.tech} driver has no debounce of a key`,
           {
-            queue,
+            connection: queue,
+            driver: this.tech,
             ...details,
             hint: `The ${this.tech} system cannot replace the data of a waiting job of the same key (hasDebounce is false), so a debounceMs would not collect the adds into one job.`,
             fix: 'Check queue.hasDebounce first and leave debounceMs out, or use a driver with debounce (@leyyo/queue-bullmq, @leyyo/queue-pgboss).',
@@ -1895,7 +1916,8 @@ export abstract class QueueBase<
         'leyyo.queue.no-job-state',
         `The ${this.tech} driver cannot tell where a job is`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: `The ${this.tech} system cannot read a job by its id (hasJobState is false).`,
           fix: 'Check hasJobState before findJob(...), keep the state of the job yourself (e.g. from its handler), or use a driver with job states (QueueBullmq, QueuePgboss).',
         },
@@ -2043,7 +2065,8 @@ export abstract class QueueBase<
             'leyyo.queue.not-push',
             'The worker takes its jobs from the queue itself',
             {
-              queue: this.name,
+              connection: this.name,
+              driver: this.tech,
               name: queue,
               hint: 'A worker of mode pull takes its jobs through the driver; a job pushed to it as well could run twice.',
               fix: `Start the worker with process({ queue: '${queue}', mode: 'push', handler }) (or workers.useMode('push') before the start) where the platform pushes the jobs.`,
@@ -2154,7 +2177,7 @@ export abstract class QueueBase<
   private _queueStoppedOutcome(queue: string): JobOutcome {
     return {
       isOk: false,
-      error: new QueueWorkerStoppedError({ queue: this.name, name: queue }),
+      error: new QueueWorkerStoppedError({ connection: this.name, driver: this.tech, name: queue }),
       isFinal: false,
     };
   }
@@ -2229,7 +2252,11 @@ export abstract class QueueBase<
    * the driver still hands it.
    */
   private _queueHalt(turns: QueueTurns): void {
-    const error = new QueueWorkerStoppedError({ queue: this.name, name: turns.queue });
+    const error = new QueueWorkerStoppedError({
+      connection: this.name,
+      driver: this.tech,
+      name: turns.queue,
+    });
     turns.halted = error;
     const own = this._queueTurns.getStore();
     for (const turn of turns.active) {
@@ -2353,7 +2380,9 @@ export abstract class QueueBase<
       processor = await reader.start();
     } catch (e) {
       reader.isPaused = true;
-      return e ?? new QueueUnavailableError({ queue: this.name, op: 'resume' });
+      return (
+        e ?? new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'resume' })
+      );
     } finally {
       reader.isStarting = false;
     }
@@ -2465,7 +2494,8 @@ export abstract class QueueBase<
         'leyyo.queue.not-open',
         `The ${tech} queue works once it is connected`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: `The ${tech} client exists only while the connection is open: QueueHost opens it at bootstrap for a connection with workers or an eager one, else its first add does; it closes at shutdown.`,
           fix: 'Await connect() before reading .native, read it after an add, or open the connection at start with .configure({ eager: true }) (QUEUE_EAGER=true).',
         },
@@ -2490,10 +2520,12 @@ export abstract class QueueBase<
   protected mapError(e: unknown, op: string, params: Record<string, unknown> = {}): BaseError {
     if (e instanceof BaseError) {
       const foreign = this._queueForeignClassOf(e);
-      return foreign === undefined ? e : foreign.from(e, { ...params, queue: this.name, op });
+      return foreign === undefined
+        ? e
+        : foreign.from(e, { ...params, connection: this.name, driver: this.tech, op });
     }
     const cls = this.errorClassOf?.(e) ?? QueueUnavailableError;
-    return cls.from(e, { ...params, queue: this.name, op });
+    return cls.from(e, { ...params, connection: this.name, driver: this.tech, op });
   }
 
   /**
@@ -2623,7 +2655,8 @@ export abstract class QueueBase<
         'leyyo.queue.no-unique-key',
         `The ${this.tech} driver keeps no unique keys`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: `The ${this.tech} system keeps no unique keys (hasUniqueKey is false), so a key would not stop a second job.`,
           fix: 'Leave key out on this driver and make the handler idempotent, or use a driver with unique keys (check hasUniqueKey).',
         },
@@ -2650,7 +2683,8 @@ export abstract class QueueBase<
         'leyyo.queue.no-priority',
         `The ${this.tech} driver takes jobs in the order they come`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           priority: input.priority,
           hint: `The ${this.tech} system takes jobs in the order they come (hasPriority is false); a priority would be ignored.`,
           fix: 'Leave priority out (or 0) on this driver, add urgent jobs to a queue of their own, or use a driver with priorities (check hasPriority).',
@@ -2691,7 +2725,8 @@ export abstract class QueueBase<
         'leyyo.queue.invalid-data-version',
         'A data version is a positive integer',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           dataVersion: version,
           hint: 'The data version tells workers which shape the payload has; it starts at 1 and grows with each breaking change. Workers fail a job with another one.',
           fix: 'Give a whole number of 1 or more: add(queue, { data, dataVersion: 2 }), or leave it out for 1.',
@@ -2904,7 +2939,12 @@ export abstract class QueueBase<
       });
       return {
         isOk: false,
-        error: new QueueJobInvalidError({ queue: this.name, name: queue, reason: 'data-version' }),
+        error: new QueueJobInvalidError({
+          connection: this.name,
+          driver: this.tech,
+          name: queue,
+          reason: 'data-version',
+        }),
         isFinal: true,
       };
     }
@@ -3043,7 +3083,8 @@ export abstract class QueueBase<
         'leyyo.queue.no-progress',
         `The ${this.tech} driver keeps no progress`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: `The ${this.tech} system keeps no progress of a job (hasProgress is false).`,
           fix: 'Call job.progress(...) only when the connection has hasProgress, or log the progress instead.',
         },
@@ -3234,7 +3275,7 @@ export abstract class QueueBase<
     const error: unknown = isLost
       ? reason instanceof Error
         ? reason
-        : new QueueUnavailableError({ queue: this.name, op: 'lease' })
+        : new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'lease' })
       : isHalted
         ? halt.reason
         : new HandlerTimeoutError({ timeoutMs });
@@ -3291,7 +3332,8 @@ export abstract class QueueBase<
       'leyyo.queue.delay-too-long',
       `The ${this.tech} driver keeps a job waiting at most ${String(max)} ms`,
       {
-        queue: this.name,
+        connection: this.name,
+        driver: this.tech,
         option,
         value,
         maxDelayMs: max,
@@ -3337,7 +3379,7 @@ export abstract class QueueBase<
         await connection.ensureOpen();
       }
       if (!this.isConnected) {
-        throw new QueueUnavailableError({ queue: this.name, op });
+        throw new QueueUnavailableError({ connection: this.name, driver: this.tech, op });
       }
       const result = await this.bounded(op, call, onLate);
       connection?.report();

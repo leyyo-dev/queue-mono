@@ -25,7 +25,7 @@ describe('opening a connection', () => {
     assert.ok(error instanceof QueueUnavailableError);
     testMatch.like(error, {
       message: 'Queue connection mails is unavailable (connect)',
-      params: { queue: 'mails', op: 'connect' },
+      params: { connection: 'mails', driver: 'memory', op: 'connect' },
     });
     assert.match(
       String(error.stack),

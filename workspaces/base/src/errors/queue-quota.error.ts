@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * the connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Queue connection {{queue}} refused the call: a limit was reached ({{op}})',
+  message: 'Queue connection {{connection}} refused the call: a limit was reached ({{op}})',
 })
 export class QueueQuotaError extends TooManyRequestsError {}

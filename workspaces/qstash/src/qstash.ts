@@ -166,7 +166,8 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
         'leyyo.queue.qstash.missing-options',
         'A QStash connection needs its token, its current signing key and the delivery address',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The token adds jobs, the signing key checks their deliveries, and the delivery address is where QStash sends them.',
           fix: 'Set QUEUE_QSTASH_TOKEN, QUEUE_QSTASH_CURRENT_SIGNING_KEY and QUEUE_QSTASH_DELIVERY_URL.',
         },
@@ -187,7 +188,11 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
       signal?.throwIfAborted();
     } catch (e) {
       if (signal?.aborted) {
-        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+        throw new QueueUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       throw e;
     }
@@ -214,7 +219,13 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
         ids.push(typeof body.messageId === 'string' ? body.messageId : '');
       } catch (e) {
         if (signal.aborted) {
-          throw new QueueUnavailableError({ queue: this.name, op: 'add', name: queue, ids });
+          throw new QueueUnavailableError({
+            connection: this.name,
+            driver: this.tech,
+            op: 'add',
+            name: queue,
+            ids,
+          });
         }
         throw this.mapError(e, 'add', { name: queue, ids });
       }

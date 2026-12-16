@@ -88,7 +88,8 @@ export class QueueRelayStub extends QueueBase<never> {
       `The queue connection ${this.name} is open only on the main thread, so ${call} cannot run in an isolated worker`,
       {
         ...details,
-        queue: this.name,
+        connection: this.name,
+        driver: this.tech,
         call,
         hint: 'An isolated worker opens no queue connection: queues.get(...) answers a stub there whose adds and calls on jobs go to the main thread; a client, an open and a worker of a queue exist only on the main thread.',
         fix: `Make ${call} on the main thread (outside the @Isolated() class), or use what the stub relays: add, addMany, addFlow, listFailed, retryFailed, removeFailed, findJob, cancel.`,

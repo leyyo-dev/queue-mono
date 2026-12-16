@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.48 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.47 (2026-12-16)
 
 Raise the queue peer of queue-bullmq for QueueTryFailedError

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 0.1.21 (2026-12-12)
 
 queue: workers start in @OnServe, after the start checks (common-1774)

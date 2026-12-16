@@ -740,7 +740,7 @@ describe('timed-out jobs', () => {
             reasons.push(job.signal.reason as unknown);
             reject(job.signal.reason as Error);
           });
-          queue.lease.abort(new QueueUnavailableError({ queue: 'leased', op: 'lock' }));
+          queue.lease.abort(new QueueUnavailableError({ connection: 'leased', op: 'lock' }));
         }),
     });
     await testTool.settle(50);
@@ -865,7 +865,7 @@ describe('failed jobs', () => {
   test('[queue-t186] a failed job keeps the FQN of its error class, the name of one without, never the message', () => {
     const queue = ReasonQueue.reasons().configure({}).attach();
     assert.equal(
-      queue.reasonOf(new QueueUnavailableError({ queue: 'main', op: 'send s3cr3t' })),
+      queue.reasonOf(new QueueUnavailableError({ connection: 'main', op: 'send s3cr3t' })),
       'leyyo.queue.QueueUnavailableError',
     );
     assert.equal(

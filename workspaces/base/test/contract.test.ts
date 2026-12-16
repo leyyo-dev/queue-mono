@@ -39,7 +39,7 @@ dataSourceContractSuite(11, {
   failOpen: (connection, isFailing) => {
     const queue = connection as FlakyQueue;
     queue.failOpen = isFailing
-      ? new QueueUnavailableError({ queue: queue.name, op: 'connect' })
+      ? new QueueUnavailableError({ connection: queue.name, driver: queue.tech, op: 'connect' })
       : undefined;
   },
   drop: (connection, isDropped) => {

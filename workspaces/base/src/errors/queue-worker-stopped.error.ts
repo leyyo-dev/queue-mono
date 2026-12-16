@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * The try fails and the job is tried again while tries are left (503).
  */
 @ErrorDef(FQN, {
-  message: 'The worker of queue {{name}} on connection {{queue}} stopped',
+  message: 'The worker of queue {{name}} on connection {{connection}} stopped',
 })
 export class QueueWorkerStoppedError extends ServiceUnavailableError {}

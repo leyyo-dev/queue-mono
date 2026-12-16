@@ -123,7 +123,8 @@ class BlindQueue extends QueueMemory {
     const processor = await super.work(options);
     return {
       ...processor,
-      waiting: () => Promise.reject(new QueueUnavailableError({ queue: this.name })),
+      waiting: () =>
+        Promise.reject(new QueueUnavailableError({ connection: this.name, driver: this.tech })),
     };
   }
 }
@@ -162,7 +163,7 @@ describe('health checks', () => {
       }
     }
     const jobs = FlakyQueue.flaky('jobs').configure({}).optional().attach();
-    jobs.failOpen = new QueueUnavailableError({ queue: 'jobs', op: 'connect' });
+    jobs.failOpen = new QueueUnavailableError({ connection: 'jobs', op: 'connect' });
     const infra = testTool.infra();
     const host = new QueueHost();
     await host.connect();
@@ -264,7 +265,12 @@ describe('the time limit of a call', () => {
       const late = await jobs.add('mails.send-mail', { data: 1 }).catch((e: unknown) => e);
       assert.ok(late instanceof QueueTimeoutError);
       assert.equal(late.params['$status'], 504);
-      testMatch.like(late.params, { queue: 'jobs', op: 'add', timeoutMs: 20 });
+      testMatch.like(late.params, {
+        connection: 'jobs',
+        driver: 'memory',
+        op: 'add',
+        timeoutMs: 20,
+      });
       assert.equal(connections.find('queue', 'jobs')?.isUp, true);
     } finally {
       jobs.addGate = undefined;

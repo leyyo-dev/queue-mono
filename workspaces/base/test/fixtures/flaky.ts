@@ -47,7 +47,9 @@ export class FlakyQueue extends QueueMemory {
   }
 
   private _dropped(op: string): Promise<never> {
-    return Promise.reject(new QueueUnavailableError({ queue: this.name, op }));
+    return Promise.reject(
+      new QueueUnavailableError({ connection: this.name, driver: this.tech, op }),
+    );
   }
 }
 

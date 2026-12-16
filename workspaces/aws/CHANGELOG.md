@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.39 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.38 (2026-12-16)
 
 Waiting jobs on pg-boss and SQS (broker-298)

@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * the connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Queue connection {{queue}} failed some jobs of a batch ({{op}})',
+  message: 'Queue connection {{connection}} failed some jobs of a batch ({{op}})',
 })
 export class QueueBatchError extends BaseError {}

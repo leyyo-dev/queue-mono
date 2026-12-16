@@ -124,7 +124,8 @@ export class QueueHost {
       open: () => queue.connect(),
       probe: () => connections.probe(queue),
       restore: () => this._restore(queue.name),
-      unavailable: () => new QueueUnavailableError({ queue: queue.name, op: 'down' }),
+      unavailable: () =>
+        new QueueUnavailableError({ connection: queue.name, driver: queue.tech, op: 'down' }),
       direction: queue.direction,
       isEager: queue.$leyyo.isEager(),
     };

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.51 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.50 (2026-12-16)
 
 Name the wait of a killed pg-boss worker's job and the heartbeat in the README (queue-277)

@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * again, and the connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Queue connection {{queue}} refused jobs as they were sent ({{op}})',
+  message: 'Queue connection {{connection}} refused jobs as they were sent ({{op}})',
 })
 export class QueueJobRejectedError extends BadRequestError {}

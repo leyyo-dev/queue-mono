@@ -21,14 +21,14 @@
     "down": "Down"
   },
   "leyyo.queue.error": {
-    "QueueAuthenticationError": "Queue connection {{queue}} refused the credentials or a grant ({{op}})",
-    "QueueBatchError": "Queue connection {{queue}} failed some jobs of a batch ({{op}})",
+    "QueueAuthenticationError": "Queue connection {{connection}} refused the credentials or a grant ({{op}})",
+    "QueueBatchError": "Queue connection {{connection}} failed some jobs of a batch ({{op}})",
     "QueueJobInvalidError": "A job of queue {{name}} cannot be read ({{reason}})",
-    "QueueJobRejectedError": "Queue connection {{queue}} refused jobs as they were sent ({{op}})",
-    "QueueQuotaError": "Queue connection {{queue}} refused the call: a limit was reached ({{op}})",
-    "QueueTimeoutError": "Queue connection {{queue}} did not finish the call in time ({{op}})",
-    "QueueUnavailableError": "Queue connection {{queue}} is unavailable ({{op}})",
-    "QueueWorkerStoppedError": "The worker of queue {{name}} on connection {{queue}} stopped",
+    "QueueJobRejectedError": "Queue connection {{connection}} refused jobs as they were sent ({{op}})",
+    "QueueQuotaError": "Queue connection {{connection}} refused the call: a limit was reached ({{op}})",
+    "QueueTimeoutError": "Queue connection {{connection}} did not finish the call in time ({{op}})",
+    "QueueUnavailableError": "Queue connection {{connection}} is unavailable ({{op}})",
+    "QueueWorkerStoppedError": "The worker of queue {{name}} on connection {{connection}} stopped",
     "QueueTryFailedError": "{{reason}}"
   }
 }

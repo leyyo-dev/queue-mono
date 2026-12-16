@@ -41,7 +41,7 @@ describe('workers of an optional connection that comes back', () => {
     }
     const infra = testTool.infra();
     const jobs = FlakyQueue.flaky('jobs').configure({}).optional().attach();
-    jobs.failOpen = new QueueUnavailableError({ queue: 'jobs', op: 'connect' });
+    jobs.failOpen = new QueueUnavailableError({ connection: 'jobs', op: 'connect' });
     const host = new QueueHost();
     try {
       await host.connect();
@@ -51,7 +51,7 @@ describe('workers of an optional connection that comes back', () => {
       assert.ok(check !== undefined);
       // Back, but the first start is refused with an error that is not a 503.
       jobs.failOpen = undefined;
-      jobs.failWork = new QueueAuthenticationError({ queue: 'jobs', op: 'process' });
+      jobs.failWork = new QueueAuthenticationError({ connection: 'jobs', op: 'process' });
       await vi.advanceTimersByTimeAsync(1000);
       const connection = connections.find('queue', 'jobs');
       assert.equal(connection?.isUp, true);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.84 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.83 (2026-12-16)
 
 Test a host started again after a shutdown whose stop timed out (queue-295)

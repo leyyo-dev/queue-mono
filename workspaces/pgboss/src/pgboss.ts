@@ -430,7 +430,9 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     });
     const canceled = Promise.withResolvers<never>();
     const onAbort = (): void => {
-      canceled.reject(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
+      canceled.reject(
+        new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
@@ -445,7 +447,11 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         if (shared === undefined) {
           void closing.quietly(() => database.close(), fields);
         }
-        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+        throw new QueueUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       await stop;
       if (shared === undefined) {
@@ -562,7 +568,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         'leyyo.queue.pgboss.key-needs-exclusive',
         'Jobs with a key go to a queue whose policy is exclusive (.policies({ ... }))',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           name: queue,
           hint: 'pg-boss keeps unique keys (its singletonKey) only on a queue whose policy is exclusive.',
           fix: `Give the queue the policy on the setup: .configure(QUEUE_PGBOSS_CONFIG).policies({ '${queue}': 'exclusive' }) (or policies in the options), or add its jobs without key.`,
@@ -574,7 +581,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         'leyyo.queue.pgboss.debounce-needs-standard',
         'Debounced jobs go to a queue whose policy is standard',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           name: queue,
           policy: this._policyOf(queue),
           hint: `A debounce edits the waiting job of its key and adds a new one while the job runs; a ${this._policyOf(queue)} queue holds keys (or jobs) of its own and would drop that add.`,
@@ -1088,7 +1096,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
         'leyyo.queue.pgboss.policy-mismatch',
         'The queue exists with another policy; pg-boss cannot change it',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           name: queue,
           policy,
           existing: found.policy,

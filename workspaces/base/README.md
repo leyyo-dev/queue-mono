@@ -849,16 +849,16 @@ the same key of a connection (`QUEUE_{DRIVER}_EAGER`, `QUEUE_{DRIVER}_LISTENERS`
 
 The error classes the package defines.
 
-| Error                      | Extends                     | Message                                                                   |
-| -------------------------- | --------------------------- | ------------------------------------------------------------------------- |
-| `QueueUnavailableError`    | `ServiceUnavailableError`   | Queue connection {{queue}} is unavailable ({{op}})                        |
-| `QueueAuthenticationError` | `BaseError`                 | Queue connection {{queue}} refused the credentials or a grant ({{op}})    |
-| `QueueQuotaError`          | `TooManyRequestsError`      | Queue connection {{queue}} refused the call: a limit was reached ({{op}}) |
-| `QueueTimeoutError`        | `GatewayTimeoutError`       | Queue connection {{queue}} did not finish the call in time ({{op}})       |
-| `QueueJobRejectedError`    | `BadRequestError`           | Queue connection {{queue}} refused jobs as they were sent ({{op}})        |
-| `QueueBatchError`          | `BaseError`                 | Queue connection {{queue}} failed some jobs of a batch ({{op}})           |
-| `QueueWorkerStoppedError`  | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{queue}} stopped              |
-| `QueueJobInvalidError`     | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                       |
+| Error                      | Extends                     | Message                                                                        |
+| -------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
+| `QueueUnavailableError`    | `ServiceUnavailableError`   | Queue connection {{connection}} is unavailable ({{op}})                        |
+| `QueueAuthenticationError` | `BaseError`                 | Queue connection {{connection}} refused the credentials or a grant ({{op}})    |
+| `QueueQuotaError`          | `TooManyRequestsError`      | Queue connection {{connection}} refused the call: a limit was reached ({{op}}) |
+| `QueueTimeoutError`        | `GatewayTimeoutError`       | Queue connection {{connection}} did not finish the call in time ({{op}})       |
+| `QueueJobRejectedError`    | `BadRequestError`           | Queue connection {{connection}} refused jobs as they were sent ({{op}})        |
+| `QueueBatchError`          | `BaseError`                 | Queue connection {{connection}} failed some jobs of a batch ({{op}})           |
+| `QueueWorkerStoppedError`  | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{connection}} stopped              |
+| `QueueJobInvalidError`     | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                            |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
 (`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). An error of another area's connection a driver runs on (the database of pg-boss: `SqlUnavailableError`, `SqlTimeoutError`, `SqlQuotaError`, `SqlAuthenticationError`) becomes the queue's class, which names the queue connection and keeps that error as its cause, so a closed port of the queue's database reads `Queue connection main is unavailable (connect)`, never `SQL database main ...` (queue-t288). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).

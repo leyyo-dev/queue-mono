@@ -237,8 +237,9 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         'leyyo.queue.bullmq.proxy',
         'BullMQ cannot run behind a Redis proxy',
         {
-          queue: this.name,
-          connection: connection.name,
+          connection: this.name,
+          driver: this.tech,
+          cache: connection.name,
           hint: 'BullMQ runs every change of a job in MULTI and Lua scripts over several keys; a proxy such as Twemproxy supports neither. The queue shares this cache connection, which was set up with .proxy().',
           fix: 'Point the queue at a single Redis, Sentinel or a Redis Cluster: give it a URL of its own (it then opens its own connection), or share a CacheIoredis set up without .proxy() (or with .cluster()).',
         },
@@ -289,7 +290,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         'leyyo.queue.bullmq.flow-slots',
         'A flow on a Redis Cluster keeps its jobs in one queue',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           queues: [...new Set(jobs.map((j) => j.queue))],
           hint: 'BullMQ adds a flow in one script over the keys of its queues; each queue is in a slot of its own on a Redis Cluster, and a script cannot reach keys of several slots.',
           fix: 'Put the jobs of the flow in one queue (the handler tells them apart by their data), or run the queue on a single Redis or Sentinel.',
@@ -563,7 +565,9 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
             name: options.queue,
             jobId: id,
           });
-          lease.abort(new QueueUnavailableError({ queue: this.name, op: 'lock' }));
+          lease.abort(
+            new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'lock' }),
+          );
         }
       }
     });
@@ -591,7 +595,9 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         }
         const force = (): void => {
           for (const lease of leases.values()) {
-            lease.abort(new QueueUnavailableError({ queue: this.name, op: 'stop' }));
+            lease.abort(
+              new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'stop' }),
+            );
           }
           client.disconnect();
           const fields = { area: 'queue', tech: 'bullmq', connection: this.name };
@@ -642,7 +648,9 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
           name,
           jobId: id,
         });
-        lease.abort(new QueueUnavailableError({ queue: this.name, op: 'lock' }));
+        lease.abort(
+          new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'lock' }),
+        );
       }
     });
   }

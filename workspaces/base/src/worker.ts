@@ -595,7 +595,8 @@ class WorkerPoolImpl implements WorkerPool {
     jobs: readonly WireReceived[],
     options: WorkerDeliverOptions = {},
   ): Promise<JobOutcome[]> {
-    const connection = queues.get(options.connection).name;
+    const found = queues.get(options.connection);
+    const connection = found.name;
     const name = messagingPolicyTool.nameOf(queue);
     const processor = this._byQueue.get(`${connection}/${name}`);
     if (processor !== undefined) {
@@ -605,13 +606,14 @@ class WorkerPoolImpl implements WorkerPool {
       // A shutdown: the platform delivers the jobs again, to this pod's successor.
       return jobs.map(() => ({
         isOk: false,
-        error: new QueueWorkerStoppedError({ queue: connection, name }),
+        error: new QueueWorkerStoppedError({ connection, driver: found.tech, name }),
         isFinal: false,
       }));
     }
     throw new DeveloperError('leyyo.queue.no-push-worker', `No worker runs the jobs of ${name}`, {
       queue: name,
       connection,
+      driver: found.tech,
       hint: 'workers.deliver(...) hands a job to the @OnJob method of its queue on its connection, mounted at the start; none is mounted for this queue here.',
       fix: `Add an @OnJob('${name}') method to a @Worker class of the application (on connection ${connection}), and mount the workers with mode push: workers.useMode('push') before the start.`,
     });

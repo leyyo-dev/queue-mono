@@ -6,6 +6,6 @@ import { FQN } from '../namespace.ts';
  * later may help (504, `dsr.10.2`); the connection stays up. Throttling is `QueueQuotaError`.
  */
 @ErrorDef(FQN, {
-  message: 'Queue connection {{queue}} did not finish the call in time ({{op}})',
+  message: 'Queue connection {{connection}} did not finish the call in time ({{op}})',
 })
 export class QueueTimeoutError extends GatewayTimeoutError {}

@@ -214,7 +214,9 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     });
     const canceled = Promise.withResolvers<never>();
     const onAbort = (): void => {
-      canceled.reject(new QueueUnavailableError({ queue: this.name, op: 'connect' }));
+      canceled.reject(
+        new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
@@ -230,7 +232,11 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     } catch (e) {
       client.destroy();
       if (signal?.aborted) {
-        throw new QueueUnavailableError({ queue: this.name, op: 'connect' });
+        throw new QueueUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       throw e;
     } finally {
@@ -289,7 +295,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           ? QueueJobRejectedError
           : QueueBatchError;
         throw new cls({
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           op: 'add',
           name: queue,
           reasons: failed.map((f) => f.Code ?? ''),
@@ -482,7 +489,13 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           queue: this.name,
           jobId: message.MessageId,
         });
-        lease.abort(new QueueUnavailableError({ queue: this.name, op: 'keep-hidden' }));
+        lease.abort(
+          new QueueUnavailableError({
+            connection: this.name,
+            driver: this.tech,
+            op: 'keep-hidden',
+          }),
+        );
       }
     };
     // A plain timer on purpose (CONTRIBUTING, backgroundWork): the lease lives inside this one message's
@@ -628,7 +641,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         'leyyo.queue.aws.fifo-delay',
         'An SQS FIFO queue delays no single job',
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           delayMs: job.delayMs,
           hint: 'SQS FIFO queues take a delay for the whole queue only, never per message, so a delayed job would break their order.',
           fix: 'Leave delayMs out for this queue, or take the queue out of fifoQueues.',
@@ -659,7 +673,8 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         'leyyo.queue.aws.name-too-long',
         `An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included`,
         {
-          queue: this.name,
+          connection: this.name,
+          driver: this.tech,
           name: queue,
           hint: `SQS names a queue with at most ${String(MAX_NAME)} characters, and its failed queue adds ${FAILED} to the name.`,
           fix: `Shorten the queue name to at most ${String(MAX_NAME - FAILED.length)} characters, e.g. fewer words in its <domain>.<command>.`,

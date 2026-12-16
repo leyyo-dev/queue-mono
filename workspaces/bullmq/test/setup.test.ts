@@ -141,7 +141,7 @@ describe('sharing (dsr.5.5)', () => {
     const error = await testTool.rejectionOf(bull.connect());
     testMatch.like(error, {
       code: 'leyyo.queue.bullmq.proxy',
-      params: { connection: 'twem' },
+      params: { connection: 'main', driver: 'bullmq', cache: 'twem' },
     });
     assert.ok('hint' in (error as DeveloperError).params);
     assert.ok('fix' in (error as DeveloperError).params);
