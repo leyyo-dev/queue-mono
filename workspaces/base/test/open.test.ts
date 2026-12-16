@@ -20,7 +20,7 @@ describe('opening a connection', () => {
   test('[queue-t288] an open that fails on the connection of another area names the queue connection, with that error as its cause', async () => {
     config.load({ sources: [testTool.source()] });
     const queue = FlakyQueue.flaky('mails').configure({}).attach();
-    queue.failOpen = new SqlUnavailableError({ database: 'main', op: 'connect' });
+    queue.failOpen = new SqlUnavailableError({ connection: 'main', op: 'connect' });
     const error = await testTool.rejectionOf(queue.connect());
     assert.ok(error instanceof QueueUnavailableError);
     testMatch.like(error, {

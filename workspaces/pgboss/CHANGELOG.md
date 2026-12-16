@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.52 (2026-12-16)
+
+Tests build SQL errors with connection (dsr.10.4); @leyyo/sql ^2.0.44
+
 ## 2.0.51 (2026-12-16)
 
 Errors about a connection carry connection, driver and op (dsr.10.4)

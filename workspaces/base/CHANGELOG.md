@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.86 (2026-12-16)
+
+Tests build SQL errors with connection (dsr.10.4); @leyyo/sql ^2.0.44
+
 ## 2.0.85 (2026-12-16)
 
 Add the relay bench
