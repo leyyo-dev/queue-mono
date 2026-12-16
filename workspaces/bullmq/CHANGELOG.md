@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.47 (2026-12-16)
+
+Raise the queue peer of queue-bullmq for QueueTryFailedError
+
 ## 2.0.46 (2026-12-16)
 
 BullMQ fails a try with QueueTryFailedError, not a bare BaseError (queue-8)
