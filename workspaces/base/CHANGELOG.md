@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.81 (2026-12-16)
+
+BullMQ fails a try with QueueTryFailedError, not a bare BaseError (queue-8)
+
 ## 2.0.80 (2026-12-16)
 
 Host starts its connections with connections.startAll (llm-12)

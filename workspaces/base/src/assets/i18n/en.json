@@ -28,6 +28,7 @@
     "QueueQuotaError": "Queue connection {{queue}} refused the call: a limit was reached ({{op}})",
     "QueueTimeoutError": "Queue connection {{queue}} did not finish the call in time ({{op}})",
     "QueueUnavailableError": "Queue connection {{queue}} is unavailable ({{op}})",
-    "QueueWorkerStoppedError": "The worker of queue {{name}} on connection {{queue}} stopped"
+    "QueueWorkerStoppedError": "The worker of queue {{name}} on connection {{queue}} stopped",
+    "QueueTryFailedError": "{{reason}}"
   }
 }

@@ -7,6 +7,7 @@ import {
   QueueJobInvalidError,
   QueueJobRejectedError,
   QueueQuotaError,
+  QueueTryFailedError,
   QueueTimeoutError,
   QueueUnavailableError,
   QueueWorkerStoppedError,
@@ -28,6 +29,7 @@ describe('en texts', () => {
       QueueJobInvalidError,
       QueueQuotaError,
       QueueWorkerStoppedError,
+      QueueTryFailedError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

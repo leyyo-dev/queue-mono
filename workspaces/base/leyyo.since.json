@@ -20,6 +20,7 @@
   "leyyo.queue.QueueJobRejectedError": "2.0.0",
   "leyyo.queue.QueueQuotaError": "2.0.0",
   "leyyo.queue.QueueTimeoutError": "2.0.0",
+  "leyyo.queue.QueueTryFailedError": "2.0.0",
   "leyyo.queue.QueueUnavailableError": "2.0.0",
   "leyyo.queue.QueueWorkerStoppedError": "2.0.0",
   "leyyo.queue.WorkerStatus": "2.0.0",

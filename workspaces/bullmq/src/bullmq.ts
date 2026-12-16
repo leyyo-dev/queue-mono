@@ -1,11 +1,4 @@
-import {
-  backgroundWork,
-  BaseError,
-  closing,
-  DeveloperError,
-  logger,
-  type StopWork,
-} from '@leyyo/core';
+import { backgroundWork, closing, DeveloperError, logger, type StopWork } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type * as IoredisSdk from '@leyyo/cache-ioredis/sdk';
@@ -17,6 +10,7 @@ import {
   QueueSetup,
   QueueQuotaError,
   QueueTimeoutError,
+  QueueTryFailedError,
   QueueUnavailableError,
   type EventLedger,
   type FailedJob,
@@ -543,7 +537,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         if (outcome.isFinal) {
           throw new this._bullmq.UnrecoverableError(this.failedReasonOf(outcome.error));
         }
-        throw new BaseError(this.failedReasonOf(outcome.error));
+        throw new QueueTryFailedError({ reason: this.failedReasonOf(outcome.error) });
       },
       {
         ...this._prefix(),
