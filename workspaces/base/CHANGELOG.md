@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.83 (2026-12-16)
+
+Test a host started again after a shutdown whose stop timed out (queue-295)
+
 ## 2.0.82 (2026-12-16)
 
 Show the caller of a dispatcher in the queue README (queue-279)
