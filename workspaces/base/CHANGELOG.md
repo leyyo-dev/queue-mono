@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.80 (2026-12-16)
+
+Host starts its connections with connections.startAll (llm-12)
+
 ## 2.0.79 (2026-12-16)
 
 Waiting jobs on pg-boss and SQS (broker-298)
