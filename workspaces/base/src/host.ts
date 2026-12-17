@@ -106,7 +106,8 @@ export class QueueHost {
       log.warn('queue workers did not stop in time', { timeoutMs: phaseMs });
     }
     await Promise.all(
-      queues.list().map(async (connection) => {
+      // A close builds nothing: a setup left without .attach() was never started.
+      queues.$leyyo.attached().map(async (connection) => {
         const fields = { area: 'queue', connection: connection.name };
         const disconnecting = closing.quietly(() => connection.close(phaseMs), fields);
         if (await timeLimits.outlasts(disconnecting, phaseMs)) {
