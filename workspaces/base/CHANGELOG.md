@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.88 (2026-12-17)
+
+Listen part of the contract suite (test-153)
+
 ## 2.0.87 (2026-12-17)
 
 Lazy part of the data-source contract suite (test-153)

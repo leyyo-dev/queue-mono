@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue",
-  "version": "2.0.87",
+  "version": "2.0.88",
   "description": "The job queue base of the Leyyo platform for Node.js: named connections, jobs taken by one worker with retries, delays and priorities, workers and dispatchers, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -81,7 +81,7 @@
     "@leyyo/server": "^2.0.93",
     "@leyyo/sql": "^2.0.44",
     "@leyyo/sql-sqlite": "^2.0.26",
-    "@leyyo/test": "^2.0.27",
+    "@leyyo/test": "^2.0.40",
     "@leyyo/util-retry": "^2.0.0"
   }
 }

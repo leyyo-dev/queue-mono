@@ -5,10 +5,8 @@ import {
   ConfigLoadError,
   config,
   connections,
-  type ConnectionDirection,
   Field,
   Input,
-  logger,
   Output,
   testResets,
 } from '@leyyo/core';
@@ -86,26 +84,6 @@ class LazyMemory extends QueueMemory {
   }
 }
 
-/** A memory queue of a driver that only adds jobs. */
-class AddOnlyMemory extends QueueMemory {
-  static override direction: ConnectionDirection = 'outbound';
-
-  static createAddOnly(name?: string): QueueSetup<AddOnlyMemory, QueueMemoryOptions> {
-    return new QueueSetup<AddOnlyMemory, QueueMemoryOptions>(
-      name,
-      (settings, n) => new AddOnlyMemory(n, settings),
-      undefined,
-    );
-  }
-
-  protected constructor(
-    name: string,
-    settings: QueueSettings<QueueMemoryOptions, QueueMemoryOptions>,
-  ) {
-    super(name, settings);
-  }
-}
-
 describe('queue connections opened on their first use', () => {
   test('[queue-t220] a wrong config still stops the start of a connection that would open later', async () => {
     config.load({ sources: [testTool.source({ QUEUE_LAZY_MEMORY_RETRIES: 'many' })] });
@@ -114,120 +92,37 @@ describe('queue connections opened on their first use', () => {
     assert.equal(lazy.isConnected, false);
   });
 
-  test('[queue-t221] a connection with a worker opens at start, so does an eager one; QUEUE_EAGER wins; a worker on a driver that only adds jobs is a developer error', async () => {
-    assert.equal(MailWorker.name, 'MailWorker');
+  test('[queue-t221] an eager connection opens at start; QUEUE_EAGER wins over the connection either way', async () => {
     config.load({ sources: [testTool.source()] });
-    const jobs = QueueMemory.create('jobs').configure({}).attach();
+    // The connection of the file's worker; it opens at start for it.
+    QueueMemory.create('jobs').configure({}).attach();
     const eager = QueueMemory.create('eager').configure({ eager: true }).attach();
     const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
     const host = new QueueHost();
-    await host.connect();
-    await host.serve();
-    testMatch.same([jobs.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
-    assert.equal(workers.list().length, 1);
-    await jobs.add('mails.send-mail', { data: 1 });
-    await jobs.drain();
-    testMatch.same(got, [1]);
+    await startHost(host);
+    testMatch.same([eager.isConnected, lazy.isConnected], [true, false]);
     await host.close();
     await reset();
     config.load({ sources: [testTool.source({ QUEUE_EAGER: 'false' })] });
+    QueueMemory.create('jobs').configure({}).attach();
     const forced = QueueMemory.create('eager').configure({ eager: true }).attach();
-    const area = QueueMemory.create('jobs').configure({}).attach();
     const off = new QueueHost();
-    await off.connect();
-    // `jobs` has a worker, so it opens; `eager` gave way to QUEUE_EAGER=false.
-    testMatch.same([area.isConnected, forced.isConnected], [true, false]);
+    await startHost(off);
+    assert.equal(forced.isConnected, false);
     await off.close();
     await reset();
     config.load({ sources: [testTool.source({ QUEUE_EAGER: 'on' })] });
     QueueMemory.create('jobs').configure({}).attach();
     const every = QueueMemory.create('lazy').configure({ eager: false }).attach();
     const on = new QueueHost();
-    await on.connect();
+    await startHost(on);
     assert.equal(every.isConnected, true);
     await on.close();
-    await reset();
-    config.load({ sources: [testTool.source()] });
-    const addOnly = AddOnlyMemory.createAddOnly('jobs').configure({}).attach();
-    assert.equal(addOnly.direction, 'outbound');
-    assert.equal(QueueMemory.create('other').configure({}).attach().direction, 'mixed');
-    assert.equal(
-      await testTool.rejectionCodeOf(startHost(new QueueHost())),
-      'leyyo.core.connections.inbound-on-outbound',
-    );
-    assert.equal(addOnly.isConnected, false);
-  });
-
-  test('[queue-t222] held-back workers do not start at start, are logged once and wait in the health check until workers.start; QUEUE_LISTENERS=off wins', async () => {
-    config.load({ sources: [testTool.source()] });
-    const infra = testTool.infra();
-    const lines = logger.$testCapture();
-    const jobs = QueueMemory.create('jobs')
-      .configure({ listeners: false, eager: false })
-      .optional()
-      .attach();
-    const host = new QueueHost();
-    await host.connect();
-    await host.serve();
-    try {
-      assert.equal(jobs.isConnected, false);
-      assert.equal(workers.list().length, 0);
-      testMatch.same(workers.held(), ['MailWorker']);
-      testMatch.same(workers.held('other'), []);
-      const held = lines.filter((l) => l.message.startsWith('workers held back'));
-      assert.equal(held.length, 1);
-      const [line] = held;
-      assert.ok(line !== undefined);
-      assert.equal(line.level, 'info');
-      testMatch.like(line.fields, { connection: 'jobs', workers: ['MailWorker'] });
-      const check = infra.checks.get('queue-jobs');
-      assert.ok(check !== undefined);
-      testMatch.same(await check.check(new AbortController().signal), {
-        status: 'UP',
-        details: { connection: 'idle', held: ['MailWorker'] },
-      });
-      await workers.start('jobs');
-      assert.equal(jobs.isConnected, true);
-      assert.equal(workers.list().length, 1);
-      testMatch.same(workers.held(), []);
-      assert.equal(connections.find('queue', 'jobs')?.hasInbound, true);
-      await jobs.add('mails.send-mail', { data: 2 });
-      await jobs.drain();
-      testMatch.same(got.at(-1), 2);
-    } finally {
-      await host.close();
-    }
-    await reset();
-    // QUEUE_LISTENERS=off holds the workers of every connection back, over the connection setting.
-    config.load({ sources: [testTool.source({ QUEUE_LISTENERS: 'off' })] });
-    const area = testTool.infra();
-    const listening = QueueMemory.create('jobs')
-      .configure({ listeners: true, eager: false })
-      .attach();
-    const offHost = new QueueHost();
-    await offHost.connect();
-    await offHost.serve();
-    try {
-      assert.equal(listening.isConnected, false);
-      testMatch.same(workers.held('jobs'), ['MailWorker']);
-      // Opened by an add, the connection is checked as usual; the held worker is in the details.
-      await listening.add('mails.send-mail', { data: 3 });
-      const check = area.checks.get('queue-jobs');
-      assert.ok(check !== undefined);
-      testMatch.same(await check.check(new AbortController().signal), {
-        status: 'UP',
-        details: { held: ['MailWorker'] },
-      });
-      await workers.start();
-      assert.equal(workers.list().length, 1);
-      await listening.drain();
-      testMatch.same(got.at(-1), 3);
-    } finally {
-      await offHost.close();
-    }
   });
 
   test('[queue-t270] a pushed worker opens nothing of its connection and is never held back', async () => {
+    // The worker pushed here is the file's worker.
+    assert.equal(MailWorker.name, 'MailWorker');
     config.load({ sources: [testTool.source({ QUEUE_LISTENERS: 'off' })] });
     const jobs = QueueMemory.create('jobs').configure({ listeners: false, eager: false }).attach();
     workers.useMode('push');
