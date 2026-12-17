@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.87 (2026-12-17)
+
+Lazy part of the data-source contract suite (test-153)
+
 ## 2.0.86 (2026-12-16)
 
 Tests build SQL errors with connection (dsr.10.4); @leyyo/sql ^2.0.44

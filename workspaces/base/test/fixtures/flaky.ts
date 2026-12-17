@@ -17,6 +17,8 @@ export class FlakyQueue extends QueueMemory {
   isDropped = false;
   /** The error its processors fail to start with while set (another than `isDropped`'s). */
   failWork: Error | undefined;
+  /** Holds the next open until it settles, so first operations surely meet while it opens. */
+  openGate: Promise<void> | undefined;
 
   /** The setup of a flaky queue. */
   static flaky(name?: string): QueueSetup<FlakyQueue, QueueMemoryOptions> {
@@ -27,8 +29,14 @@ export class FlakyQueue extends QueueMemory {
     );
   }
 
-  protected override open(): Promise<void> {
-    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  protected override async open(): Promise<void> {
+    if (this.failOpen !== undefined) {
+      throw this.failOpen;
+    }
+    const gate = this.openGate;
+    this.openGate = undefined;
+    await gate;
+    return super.open();
   }
 
   protected override sendPing(): Promise<void> {

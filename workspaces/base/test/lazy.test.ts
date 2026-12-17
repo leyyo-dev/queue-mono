@@ -86,32 +86,6 @@ class LazyMemory extends QueueMemory {
   }
 }
 
-/** A memory queue whose open waits for `openGate`. */
-class GatedMemory extends QueueMemory {
-  /** When set, an open waits for it. */
-  openGate: Promise<void> | undefined;
-
-  static createGated(name?: string): QueueSetup<GatedMemory, QueueMemoryOptions> {
-    return new QueueSetup<GatedMemory, QueueMemoryOptions>(
-      name,
-      (settings, n) => new GatedMemory(n, settings),
-      undefined,
-    );
-  }
-
-  protected constructor(
-    name: string,
-    settings: QueueSettings<QueueMemoryOptions, QueueMemoryOptions>,
-  ) {
-    super(name, settings);
-  }
-
-  protected override async open(): Promise<void> {
-    await this.openGate;
-    await super.open();
-  }
-}
-
 /** A memory queue of a driver that only adds jobs. */
 class AddOnlyMemory extends QueueMemory {
   static override direction: ConnectionDirection = 'outbound';
@@ -133,50 +107,6 @@ class AddOnlyMemory extends QueueMemory {
 }
 
 describe('queue connections opened on their first use', () => {
-  test('[queue-t219] a connection without workers stays closed at start, healthy while optional (a required one is opened by its check), and opens on its first add, once for concurrent ones', async () => {
-    config.load({ sources: [testTool.source()] });
-    const infra = testTool.infra();
-    QueueMemory.create('jobs').configure({}).attach();
-    const lazy = GatedMemory.createGated('lazy').configure({ eager: false }).optional().attach();
-    const needed = GatedMemory.createGated('needed').configure({ eager: false }).attach();
-    const host = new QueueHost();
-    await host.connect();
-    await host.serve();
-    try {
-      // A required idle connection is opened by its health check (the leyyo rule dsr.3.8).
-      assert.equal(needed.isConnected, false);
-      const neededCheck = infra.checks.get('queue-needed');
-      assert.ok(neededCheck !== undefined);
-      // A ping resolves with nothing: the check holds.
-      assert.equal(await neededCheck.check(new AbortController().signal), undefined);
-      assert.equal(needed.isConnected, true);
-      assert.equal(lazy.isConnected, false);
-      assert.equal(connections.find('queue', 'lazy')?.isIdle, true);
-      const check = infra.checks.get('queue-lazy');
-      assert.ok(check !== undefined);
-      testMatch.same(await check.check(new AbortController().signal), {
-        status: 'UP',
-        details: { connection: 'idle' },
-      });
-      let release = (): void => undefined;
-      lazy.openGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const open = vi.spyOn(lazy, 'connect');
-      const adds = [1, 2, 3].map((i) => lazy.add('mails.send-mail', { data: i }));
-      release();
-      await Promise.all(adds);
-      assert.equal(lazy.isConnected, true);
-      // One open of the connection: `connect` is called by its first use only.
-      assert.equal(open.mock.calls.length, 1);
-      assert.equal(lazy.native.size, 3);
-      assert.equal(connections.find('queue', 'lazy')?.isIdle, false);
-      await check.check(new AbortController().signal);
-    } finally {
-      await host.close();
-    }
-  });
-
   test('[queue-t220] a wrong config still stops the start of a connection that would open later', async () => {
     config.load({ sources: [testTool.source({ QUEUE_LAZY_MEMORY_RETRIES: 'many' })] });
     const lazy = LazyMemory.createLazy('lazy').configure(LazyMemoryConfig).attach();
@@ -333,33 +263,7 @@ describe('queue connections opened on their first use', () => {
     }
   });
 
-  test('[queue-t228] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
-    config.load({ sources: [testTool.source()] });
-    QueueMemory.create('jobs').configure({}).attach();
-    const main = FlakyQueue.flaky('main').configure({ eager: false }).attach();
-    const open = vi.spyOn(main, 'connect');
-    const host = new QueueHost();
-    await host.connect();
-    await host.serve();
-    try {
-      assert.equal(main.isConnected, false);
-      main.failOpen = new Error('connection refused');
-      await assert.rejects(main.add('mails.send-mail', { data: 1 }), QueueUnavailableError);
-      assert.equal(main.isConnected, false);
-      // A required connection is not failed at once: its next use reaches the server again.
-      await assert.rejects(main.add('mails.send-mail', { data: 2 }), QueueUnavailableError);
-      assert.equal(open.mock.calls.length, 2);
-      main.failOpen = undefined;
-      await main.add('mails.send-mail', { data: 3 });
-      assert.equal(main.isConnected, true);
-      assert.equal(open.mock.calls.length, 3);
-      assert.equal(connections.find('queue', 'main')?.isUp, true);
-      // Only the last add reached the server.
-      assert.equal(main.native.size, 1);
-    } finally {
-      await host.close();
-    }
-    await reset();
+  test('[queue-t228] an optional connection whose first open fails is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     vi.useFakeTimers();
     try {
@@ -420,7 +324,7 @@ describe('queue connections opened on their first use', () => {
     assert.equal(held.$leyyo.isEager(), false);
   });
 
-  test('[queue-t232] the native store of a memory connection is a developer error while it is not open, before the first open and after the close', async () => {
+  test('[queue-t232] the native store of a memory connection opened on its first use is a developer error again after the close', async () => {
     config.load({ sources: [testTool.source()] });
     const lazy = QueueMemory.create('lazy').configure({ eager: false }).attach();
     QueueMemory.create('jobs').configure({}).attach();
@@ -428,11 +332,6 @@ describe('queue connections opened on their first use', () => {
     await host.connect();
     await host.serve();
     try {
-      assert.equal(lazy.isConnected, false);
-      assert.equal(
-        testTool.codeOf(() => lazy.native),
-        'leyyo.queue.not-open',
-      );
       await lazy.add('mails.send-mail', { data: 1 });
       assert.equal(lazy.native.size, 1);
     } finally {

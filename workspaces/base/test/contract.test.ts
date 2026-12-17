@@ -11,6 +11,9 @@ dataSourceContractSuite(11, {
   area: 'queue',
   tech: 'memory',
   pool: queues,
+  // The contract opens every connection at bootstrap: the memory connection is eager by default;
+  // `lazy` tests the open on the first use (dsr.3.8), the tests of lazy.test.ts what is the area's
+  // own.
   setup: (name) => FlakyQueue.flaky(name).configure({}),
   bare: (name) => QueueMemory.create(name),
   host: () => new QueueHost(),
@@ -46,6 +49,19 @@ dataSourceContractSuite(11, {
     (connection as FlakyQueue).isDropped = isDropped;
   },
   infra: true,
+  lazy: {
+    setup: (name) => FlakyQueue.flaky(name).configure({ eager: false }),
+    native: (connection) => (connection as FlakyQueue).native,
+    hold: (connection) => {
+      let release = (): void => undefined;
+      (connection as FlakyQueue).openGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        release();
+      };
+    },
+  },
   reset: () => {
     connections.$testReset();
     queueMetrics.$testReset(); // forgets its metrics; they are created again at their first use
