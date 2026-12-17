@@ -531,7 +531,7 @@ connection when it adds. A pushed worker takes nothing from its connection, so i
 worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
 (`leyyo.core.connections.inbound-on-outbound`).
 
-**queue-u225** queue-t219, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
+**queue-u225** test-t150, test-t158, test-t151, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
 
 **queue-d250** queue-t247 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.
@@ -577,7 +577,7 @@ await workers.start('reports'); // later, from a command or a hub message
 - The health check shows `held: ['ReportWorker']`, so an operator sees what waits, and it never
   makes the check `DOWN`.
 
-**queue-u226** queue-t222
+**queue-u226** test-t163, test-t164
 
 ## The queue library loads only when a connection opens
 
