@@ -275,6 +275,26 @@ await queues.get().findJob('emails.send-welcome', id); // { state, attempts, pro
   and pg-boss have none): a longer one is refused when the job is added
   (`leyyo.queue.delay-too-long`), never shortened (queue-t202, queue-t205). A long wait, a time of day or a job tied to
   records belongs to `@leyyo/delayed` (leyyo/delayed-mono); the queue has no `runAt`.
+- `deadline` is the time after which a job is not run anymore, a `Date` or epoch milliseconds,
+  given per job. It travels in the job's `Deadline` header (ISO 8601 in UTC, written by
+  `callDeadline.toMessage` of `@leyyo/core` 2.0.266 or later; `headers` may not set it,
+  `leyyo.queue.reserved-header`; a value that is no time is
+  `leyyo.core.call-deadline.invalid-time`). It is never taken from the deadline of the call that
+  adds the job (`Request-Timeout`): a job added by a request is meant to outlive it. The base reads
+  it when a worker takes the job, for every try and on every driver, also for a job a platform
+  pushes: a job taken after it is not run, fails for good with `QueueJobExpiredError` (410, its
+  name the `reason` in `listFailed`) whatever tries are left, is logged (`a job past its deadline
+is not run and fails`) and counted in `queue_jobs_expired_total`, never as a try; its `event-id`
+  is not claimed. A job taken in time runs with the time left as the deadline of its call
+  (`callDeadline.remainingMs`, `callDeadline.signal`), so the calls it makes send it on; the job's
+  own `signal` still ends at `jobTimeoutMs` only. A deadline that cannot be read is no deadline. A
+  job added with `tx` keeps its deadline through the outbox (queue-t325 to queue-t330).
+
+  ```ts
+  // A one-time code nobody can use after five minutes: sending it later only confuses.
+  await queue.add('sms.send-code', { data: { phone, code }, deadline: Date.now() + 300_000 });
+  ```
+
 - `cancel(queue, id)` takes a job out before it runs: one that waits, is delayed or waits for its
   next try is removed (`true`) and frees its key; a job that runs finishes, and one that ended, an
   unknown id or a job of a flow answers `false` (`hasCancel`: BullMQ, pg-boss; SQS and QStash
@@ -742,6 +762,7 @@ before the first add (queue-t219). Workers held back on a connection are listed 
 | `queue_job_duration_seconds` | `connection`, `queue`           |
 | `queue_jobs_waiting`         | `connection`, `queue`           |
 | `queue_jobs_duplicate_total` | `connection`, `queue`           |
+| `queue_jobs_expired_total`   | `connection`, `queue`           |
 
 Every try of a job is counted once. `result` is `completed`, `retried` (the try failed and the job
 is tried again) or `failed` (the last try failed, or a failure no try fixes, such as a
@@ -862,6 +883,7 @@ The error classes the package defines.
 | `QueueBatchError`          | `BaseError`                 | Queue connection {{connection}} failed some jobs of a batch ({{op}})           |
 | `QueueWorkerStoppedError`  | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{connection}} stopped              |
 | `QueueJobInvalidError`     | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                            |
+| `QueueJobExpiredError`     | `GoneError`                 | A job of queue {{name}} is past its deadline ({{deadline}})                    |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
 (`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). An error of another area's connection a driver runs on (the database of pg-boss: `SqlUnavailableError`, `SqlTimeoutError`, `SqlQuotaError`, `SqlAuthenticationError`) becomes the queue's class, which names the queue connection and keeps that error as its cause, so a closed port of the queue's database reads `Queue connection main is unavailable (connect)`, never `SQL database main ...` (queue-t288). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).

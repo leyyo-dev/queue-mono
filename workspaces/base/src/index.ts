@@ -15,6 +15,7 @@ export { QUEUE_CONFIG, QueueConfig } from './config/queue.config.ts';
 export { QueueConnectionScopeItems, type QueueConnectionScope } from './queue-connection-scope.ts';
 export { QueueAuthenticationError } from './errors/queue-authentication.error.ts';
 export { QueueBatchError } from './errors/queue-batch.error.ts';
+export { QueueJobExpiredError } from './errors/queue-job-expired.error.ts';
 export { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 export { QueueJobRejectedError } from './errors/queue-job-rejected.error.ts';
 export { QueueTryFailedError } from './errors/queue-try-failed.error.ts';

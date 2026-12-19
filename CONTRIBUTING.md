@@ -120,6 +120,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   It says its longest delay too (`maxDelayMs`, SQS 900000, the user 2026-11-25): the base refuses a
   longer `delayMs` or `debounceMs` (`leyyo.queue.delay-too-long`) and never shortens it; long waits
   belong to leyyo/delayed-mono, so the queue has no `runAt`.
+- A deadline (`deadline` of `add`, server-441, 2026-12-19) is a time given per job, never the
+  deadline of the adding call. The base writes it (`callDeadline.toMessage`, the `Deadline` header)
+  in `_queueWire` and reads it (`callDeadline.fromMessage`) where a try starts, before the event of
+  the job is claimed: a job past it is not run and fails for good (`QueueJobExpiredError`, counted
+  in `queue_jobs_expired_total`, no try). A driver only carries the headers, as it does the others.
 - `cancel(queue, id)` (2026-11-27) removes a job that has not started and answers whether it did; a
   job that runs finishes, a job that ended, an unknown id and a job of a flow are left (its
   dependents would wait forever). A driver removes it in a way a worker that takes the job

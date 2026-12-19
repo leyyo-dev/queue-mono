@@ -23,6 +23,7 @@
   "leyyo.queue.error": {
     "QueueAuthenticationError": "Queue connection {{connection}} refused the credentials or a grant ({{op}})",
     "QueueBatchError": "Queue connection {{connection}} failed some jobs of a batch ({{op}})",
+    "QueueJobExpiredError": "A job of queue {{name}} is past its deadline ({{deadline}})",
     "QueueJobInvalidError": "A job of queue {{name}} cannot be read ({{reason}})",
     "QueueJobRejectedError": "Queue connection {{connection}} refused jobs as they were sent ({{op}})",
     "QueueQuotaError": "Queue connection {{connection}} refused the call: a limit was reached ({{op}})",

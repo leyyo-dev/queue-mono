@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-testing",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "description": "The shared tests of the queue packages of the Leyyo platform, on Vitest (queueSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
@@ -57,12 +57,12 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.185",
+    "@leyyo/core": "^2.0.266",
     "@leyyo/queue": "^2.0.55",
     "vitest": "^5.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.185",
+    "@leyyo/core": "^2.0.266",
     "@leyyo/queue": "*",
     "@leyyo/test": "^2.0.27"
   }

@@ -4,6 +4,7 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { randomUUID } from 'node:crypto';
 import {
   asl,
+  callDeadline,
   callHandler,
   DeveloperError,
   messaging,
@@ -250,6 +251,64 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
       assert.equal(info?.attempts ?? 1, 1);
       await processor.stop();
     });
+  });
+
+  describe(`deadlines`, () => {
+    test(`[queue-t325] a job with a deadline ahead runs with its Deadline header and the time left as the deadline of its call`, async () => {
+      const queueName = name('send-reminder');
+      const seen: (string | number | undefined)[] = [];
+      const processor = await queue.process({
+        queue: queueName,
+        handler: (job) => {
+          seen.push(callDeadline.fromMessage(job.headers), callDeadline.remainingMs);
+          return Promise.resolve();
+        },
+      });
+      const id = await queue.add(queueName, { data: {}, deadline: Date.now() + 600_000 });
+      await testTool.until(() => seen.length === 2, { timeoutMs: waitMs, intervalMs: 25 });
+      await settled(queueName, id, 'completed');
+      for (const leftMs of seen) {
+        assert.ok(typeof leftMs === 'number' && leftMs > 0 && leftMs <= 600_000, String(leftMs));
+      }
+      await processor.stop();
+    });
+
+    test(`[queue-t326] a job taken after its deadline is not run and fails for good, with the name of the error where failed jobs are read`, async () => {
+      const queueName = name('send-expired');
+      let runs = 0;
+      const processor = await queue.process({
+        queue: queueName,
+        handler: () => {
+          runs++;
+          return Promise.resolve();
+        },
+      });
+      const id = await queue.add(queueName, {
+        data: {},
+        retries: 2,
+        retryDelayMs: 10,
+        deadline: new Date(Date.now() - 1000),
+      });
+      // A job in time, added after it, shows that the worker went past the expired one.
+      const next = await queue.add(queueName, { data: {}, deadline: Date.now() + 600_000 });
+      await testTool.until(() => runs === 1, { timeoutMs: waitMs, intervalMs: 25 });
+      await settled(queueName, next, 'completed');
+      const info = await settled(queueName, id, 'failed');
+      await pause(1500);
+      assert.equal(runs, 1);
+      assert.equal(info?.state ?? 'failed', 'failed');
+      if (queue.hasFailedJobs) {
+        await testTool.until(
+          async () => (await queue.listFailed(queueName)).pagination.total === 1,
+          { timeoutMs: waitMs, intervalMs: 25 },
+        );
+        testMatch.same(
+          (await queue.listFailed(queueName)).items.map((i) => ({ id: i.id, reason: i.reason })),
+          [{ id, reason: 'leyyo.queue.QueueJobExpiredError' }],
+        );
+      }
+      await processor.stop();
+    }, 60_000);
   });
 
   describe(`final errors`, () => {

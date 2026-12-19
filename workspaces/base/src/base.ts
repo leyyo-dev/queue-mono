@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type AnyClass,
   asl,
+  callDeadline,
   callHandler,
   BaseError,
   config,
@@ -14,6 +15,7 @@ import {
   type ErrorParams,
   getFqn,
   HandlerTimeoutError,
+  headerAliases,
   type HookSet,
   logger,
   messaging,
@@ -47,6 +49,7 @@ import { queueHooks, type QueueHook } from './hooks.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import type { JobState } from './job-state.ts';
 import type { WorkerStatus } from './worker-status.ts';
+import { QueueJobExpiredError } from './errors/queue-job-expired.error.ts';
 import { QueueJobInvalidError } from './errors/queue-job-invalid.error.ts';
 import { queueMetrics, type JobResult } from './metrics.ts';
 import { QueueCacheImpl, type QueueCache } from './queue-cache.ts';
@@ -267,6 +270,17 @@ export interface AddInput<D = unknown> {
   readonly headers?: Readonly<Record<string, string>>;
   /** A worker takes the job no sooner than this many milliseconds from now. */
   readonly delayMs?: number;
+  /**
+   * The time after which the job is not run anymore, a `Date` or epoch milliseconds; none by
+   * default. It travels in the job's `Deadline` header (`callDeadline.toMessage` of `@leyyo/core`,
+   * ISO 8601 in UTC). A worker that takes the job later, for its first try or a later one, does
+   * not run it: the job fails for good with `QueueJobExpiredError`. A job taken in time runs with
+   * the time left as the deadline of its call (`callDeadline.remainingMs`, `callDeadline.signal`),
+   * so the calls it makes send it on. Given per job, never taken from the deadline of the call that
+   * adds it: a job added by a request is meant to outlive it.
+   * @see ISO 8601
+   */
+  readonly deadline?: Date | number;
   /**
    * From 0 (the default) to `MAX_PRIORITY`; waiting jobs of a higher priority are taken first,
    * jobs of the same priority in the order they were added.
@@ -641,6 +655,7 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
   'data-version',
   'content-type',
+  callDeadline.messageHeader.toLowerCase(),
 ]);
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -1525,13 +1540,23 @@ export abstract class QueueBase<
     const ids: string[] = [];
     for (const input of inputs) {
       ids.push(
-        await writer.enqueue(queue, input, {
+        await writer.enqueue(queue, this._queueOutboxInput(input), {
           connection: this.name,
           ...(input.key === undefined ? {} : { orderKey: input.key }),
         }),
       );
     }
     return ids;
+  }
+
+  /**
+   * A job as the outbox keeps it: the outbox writes it as JSON, which turns a `Date` into text, so
+   * a deadline goes in as epoch milliseconds and the relay's add reads it as it was given.
+   */
+  private _queueOutboxInput<D>(input: AddInput<D>): AddInput<D> {
+    return input.deadline instanceof Date
+      ? { ...input, deadline: input.deadline.getTime() }
+      : input;
   }
 
   /**
@@ -2608,7 +2633,7 @@ export abstract class QueueBase<
           {
             header: name,
             hint: `The connection writes ${RESERVED_HEADERS.join(', ')} itself, so every worker reads them the same way.`,
-            fix: 'Remove the header from headers; give the version with dataVersion, and the correlation id travels on its own from the calling context.',
+            fix: 'Remove the header from headers; give the version with dataVersion and the deadline with deadline, and the correlation id travels on its own from the calling context.',
           },
         );
       }
@@ -2698,6 +2723,10 @@ export abstract class QueueBase<
     };
     correlation.toEvent(headers);
     propagation.toHeaders(headers);
+    if (input.deadline !== undefined) {
+      // The time given for this job, never the deadline of the call that adds it (server-441).
+      callDeadline.toMessage(headers, input.deadline);
+    }
     return {
       value: JSON.stringify(input.data),
       headers,
@@ -2782,7 +2811,8 @@ export abstract class QueueBase<
   }
 
   /**
-   * Runs a try of a job and measures it. A job with an `event-id` claims its event first
+   * Runs a try of a job and measures it. A job past its deadline (`Deadline`) is not run: it fails
+   * for good (`_queueExpire`). A job with an `event-id` claims its event first
    * (`eventLedger`): one whose event was finished or is held by another job is dropped and
    * answered as done; the event is marked finished once the handler succeeded (outbox-65).
    */
@@ -2792,6 +2822,11 @@ export abstract class QueueBase<
     handler: (job: Job<D>) => Promise<void>,
     signals: QueueTurnSignals,
   ): Promise<JobOutcome> {
+    const expired = await this._queueExpire(queue, wire);
+    if (expired !== undefined) {
+      // No handler ran, so no try is counted, and the event of the job is not claimed.
+      return expired;
+    }
     const startedAt = performance.now();
     const eventId = this._queueEventIdOf(wire);
     let outcome: JobOutcome | undefined;
@@ -2813,6 +2848,78 @@ export abstract class QueueBase<
       (performance.now() - startedAt) / 1000,
     );
     return outcome;
+  }
+
+  /**
+   * Fails a job taken after its deadline (the `Deadline` header `add` wrote from `deadline`) for
+   * good, without running it: `undefined` for a job without one, with one that cannot be read, or
+   * in time. The header is read in a context of its own, so the context of whoever delivers the job
+   * (a request that pushes it) gets no deadline from it.
+   */
+  private async _queueExpire(queue: string, wire: WireReceived): Promise<JobOutcome | undefined> {
+    const deadline = headerAliases.find(wire.headers, callDeadline.messageHeader);
+    if (deadline === undefined) {
+      return undefined;
+    }
+    const leftMs = asl.run('queue', () => callDeadline.fromMessage(wire.headers));
+    if (leftMs !== 0) {
+      return undefined;
+    }
+    await this._queueInJob(queue, wire, 'settle', () => {
+      log.warn('a job past its deadline is not run and fails', {
+        driver: this.tech,
+        queue,
+        jobId: wire.id,
+        attempt: wire.attempt,
+        deadline: deadline.slice(0, 32),
+      });
+      return Promise.resolve();
+    });
+    queueMetrics.expired(this.name, queue);
+    return {
+      isOk: false,
+      error: new QueueJobExpiredError({
+        connection: this.name,
+        driver: this.tech,
+        name: queue,
+        deadline: deadline.slice(0, 32),
+      }),
+      isFinal: true,
+    };
+  }
+
+  /**
+   * The context of a job and a span under the trace it carries (`traceparent`): `process` for the
+   * handler, whose span is its child; `settle` for the lines written after it ended (a failure, a
+   * stop) or instead of it, so they carry the trace too (broker-329, broker-347). The deadline of
+   * the job, when it has one, is the deadline of the call.
+   */
+  private _queueInJob(
+    queue: string,
+    wire: WireReceived,
+    operation: 'process' | 'settle',
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const correlationId = correlation.fromEvent(wire.headers);
+    // The connection's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
+    const trusted = this.resolved().isBaggageTrusted;
+    return asl.run(
+      'queue',
+      () => {
+        messaging.setAll({
+          system: this.tech,
+          destination: queue,
+          messageId: wire.id,
+          attempt: wire.attempt,
+        });
+        callHandler.set('source', queue);
+        propagation.fromInbound(wire.headers, { trusted });
+        callDeadline.fromMessage(wire.headers);
+        wire.writeCallFields?.();
+        return this._traced(`${operation} ${queue}`, work);
+      },
+      correlationId === undefined ? {} : { correlationId },
+    );
   }
 
   /**
@@ -2971,33 +3078,12 @@ export abstract class QueueBase<
       attempt: wire.attempt,
       progress: (percent) => this._queueProgress(wire, percent),
     };
-    const correlationId = correlation.fromEvent(wire.headers);
-    // The connection's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
-    const trusted = this.resolved().isBaggageTrusted;
     const timeoutMs = this.jobTimeoutMs();
     const graceMs = this.jobGraceMs();
     // A timed-out try that did not end within its grace: it still runs.
     let overrun: Promise<void> | undefined;
-    // The job's context and a span under the trace it carries (`traceparent`): `process` for the
-    // handler, whose span is its child; `settle` for the lines written after it ended (a failure,
-    // a stop), so they carry the trace too (broker-329, broker-347).
     const inJob = (operation: 'process' | 'settle', work: () => Promise<void>): Promise<void> =>
-      asl.run(
-        'queue',
-        () => {
-          messaging.setAll({
-            system: this.tech,
-            destination: queue,
-            messageId: wire.id,
-            attempt: wire.attempt,
-          });
-          callHandler.set('source', queue);
-          propagation.fromInbound(wire.headers, { trusted });
-          wire.writeCallFields?.();
-          return this._traced(`${operation} ${queue}`, work);
-        },
-        correlationId === undefined ? {} : { correlationId },
-      );
+      this._queueInJob(queue, wire, operation, work);
     const write = (line: () => void): Promise<void> =>
       inJob('settle', () => {
         line();

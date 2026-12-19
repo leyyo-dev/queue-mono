@@ -118,6 +118,15 @@ READMEs keep the reference of each package; this file gathers the reasons.
 - A job that is not JSON is logged with its size and the error's name, never the parse error's
   text, which quotes the payload. A bad `data-version` fails the job for good
   (`QueueJobInvalidError`).
+- A deadline of a job (2026-12-19, server-441): `deadline` of `add`, a time given per job, is
+  written by the base into the `Deadline` header (`callDeadline.toMessage` of `@leyyo/core`, ISO
+  8601 in UTC) where it writes the other headers, so every driver carries it as it carries those,
+  and read by the base where it starts the job's context (`callDeadline.fromMessage`), before the
+  event of the job is claimed. A job taken after it is not run: it fails for good
+  (`QueueJobExpiredError`, 410) through the path of a failure no try fixes, so it ends `failed` in
+  the queue with its reason, as a bad `data-version` does, and a pushed job answers a final
+  outcome. It is never the deadline of the call that adds the job, and `Request-Timeout` is not
+  written to jobs: read at delivery, a time left would grow by the time the job waited.
 - The baggage fields are taken only when the connection trusts it (`isBaggageTrusted`, else
   `PROPAGATION_TRUSTED_KINDS`), since whoever can add a job could set them otherwise.
 - Push delivery (2026-11-27): where a platform hands the jobs over instead of being polled,
@@ -146,7 +155,7 @@ READMEs keep the reference of each package; this file gathers the reasons.
 
 - One class per kind: `QueueUnavailableError` (503, the only one that marks the connection down),
   `QueueQuotaError` (429), `QueueTimeoutError` (504), `QueueAuthenticationError` (500),
-  `QueueWorkerStoppedError` (503), `QueueJobInvalidError`, and SQS's `QueueJobRejectedError` (400)
+  `QueueWorkerStoppedError` (503), `QueueJobInvalidError`, `QueueJobExpiredError` (410), and SQS's `QueueJobRejectedError` (400)
   and `QueueBatchError` (500). Each driver maps its library's errors in `errorClassOf`.
 - `callTimeoutMs` (120000, `0` off) bounds every call (`dsr.10.3`); a call past it fails with
   `QueueTimeoutError` and leaves the connection up.
@@ -168,7 +177,8 @@ READMEs keep the reference of each package; this file gathers the reasons.
   `DOWN`, so the service turns `DEGRADED`; a paused one is not down. The jobs waiting are read only
   where the driver reads them in one cheap call (BullMQ), and are never a failure of the check.
 - Metrics: `queue_jobs_added_total`, `queue_jobs_processed_total{result}`,
-  `queue_job_duration_seconds` (one try), `queue_jobs_waiting`.
+  `queue_job_duration_seconds` (one try), `queue_jobs_waiting`, `queue_jobs_duplicate_total`,
+  `queue_jobs_expired_total` (a job past its deadline; no try).
 - Tracing (2026-11-27, broker-329): with a tracer plugged into the core (`@leyyo/app-otel`), each
   try of a job runs in a span `process <queue>`, a child of the job's `traceparent`, set in the base
   around the handler as in leyyo/broker-mono, so the handler's span is its child, the lines after
@@ -312,3 +322,12 @@ READMEs keep the reference of each package; this file gathers the reasons.
     thread's connection that opens nothing and relays these calls; a name the main thread has not
     attached fails with `leyyo.queue.not-found`, and what only an open connection does (`native`,
     `connect`, `ping`, `process`) is `leyyo.queue.relayed-connection`.
+23. **A job past its deadline fails for good** (2026-12-19, server-441): it is not dropped as done,
+    since a job that silently never ran cannot be told from one that did; `failed` keeps it where
+    it can be read (`listFailed`, its reason `leyyo.queue.QueueJobExpiredError`), tried again by
+    hand or removed, the queue's only place for a job it gives up on (there is no dead letter
+    queue here). The deadline is a time, not a time left, and is given per job only: taking over
+    the adding call's deadline would end every job with the request that added it. The job's
+    `signal` is not aborted at the deadline: `jobTimeoutMs` ends a try, and a handler that wants to
+    stop at the deadline passes `callDeadline.signal` on. To confirm by the user: `failed` as the
+    end of an expired job.

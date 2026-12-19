@@ -16,6 +16,7 @@
   "leyyo.queue.QueueConnectionScope": "2.0.0",
   "leyyo.queue.QueueConnectionScope#process": "2.0.0",
   "leyyo.queue.QueueConnectionScope#request": "2.0.0",
+  "leyyo.queue.QueueJobExpiredError": "2.0.0",
   "leyyo.queue.QueueJobInvalidError": "2.0.0",
   "leyyo.queue.QueueJobRejectedError": "2.0.0",
   "leyyo.queue.QueueQuotaError": "2.0.0",

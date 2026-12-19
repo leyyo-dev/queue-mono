@@ -26,6 +26,11 @@ export interface QueueMetrics {
    * (`eventWindowMs`, outbox-65); its handler did not run, so it is no try.
    */
   duplicate(connection: string, queue: string): void;
+  /**
+   * Counts a job taken after its deadline (`deadline` of `add`): it is not run and fails for good;
+   * its handler did not run, so it is no try.
+   */
+  expired(connection: string, queue: string): void;
   /** Sets the jobs waiting in a queue, as read at the health check (`QueueBase.workers`). */
   waiting(connection: string, queue: string, jobs: number): void;
   /** Only for tests: forgets the metrics, so they are created again at their next use. */
@@ -38,6 +43,7 @@ class QueueMetricsImpl implements QueueMetrics {
   private _duration: MetricHistogram | undefined;
   private _waiting: MetricGauge | undefined;
   private _duplicate: MetricCounter | undefined;
+  private _expired: MetricCounter | undefined;
   /** The value each gauge of waiting jobs holds: a gauge of the core only goes up and down. */
   private readonly _waitingValues = new Map<string, number>();
 
@@ -74,6 +80,15 @@ class QueueMetricsImpl implements QueueMetrics {
     this._duplicate.inc({ connection, queue });
   }
 
+  expired(connection: string, queue: string): void {
+    this._expired ??= metricFactory.createCounter({
+      name: 'queue_jobs_expired_total',
+      help: 'Jobs taken after their deadline, which are not run and fail for good',
+      labelNames: ['connection', 'queue'],
+    });
+    this._expired.inc({ connection, queue });
+  }
+
   waiting(connection: string, queue: string, jobs: number): void {
     this._waiting ??= metricFactory.createGauge({
       name: 'queue_jobs_waiting',
@@ -99,6 +114,7 @@ class QueueMetricsImpl implements QueueMetrics {
     this._waitingValues.clear();
     this._added = undefined;
     this._duplicate = undefined;
+    this._expired = undefined;
     this._processed = undefined;
     this._duration = undefined;
   }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.90 (2026-12-19)
+
+queue: a deadline per job, an expired job is not run and fails (server-441)
+
 ## 2.0.89 (2026-12-18)
 
 Move the pool onto core's dataSourcePools (common-1980)

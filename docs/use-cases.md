@@ -411,6 +411,45 @@ shortens a wait and has no `runAt`.
 **queue-d217** queue-t202, queue-t211 — a delay is never shortened to the driver's limit; a job that
 should wait a day and runs after 15 minutes is a bug no test sees
 
+## A job that is worth nothing after a time
+
+**Situation.** A service adds a job that sends a one-time code valid for five minutes. The workers
+are busy, or the queue was down for an hour; when the job is taken at last, the code has expired,
+and the SMS only confuses the user (and costs money).
+
+**In NestJS.** `@nestjs/bullmq` has no deadline of a job: the handler compares a time it put into
+the data itself, in every handler, and the job counts as completed. A request's timeout does not
+reach the job either.
+
+**What Leyyo offers.** `deadline` of `add` (a `Date` or epoch milliseconds), given per job. The
+base writes it into the job's `Deadline` header (`callDeadline.toMessage` of `@leyyo/core`) and
+reads it when a worker takes the job, on every driver and for a pushed job too: a job taken after
+it is not run and fails for good with `QueueJobExpiredError`, whatever tries are left, logged and
+counted in `queue_jobs_expired_total`. A job taken in time runs with the time left as the deadline
+of its call, so its outgoing calls send it on (`Request-Timeout`).
+
+```ts
+await queues.get().add('sms.send-code', { data: { phone, code }, deadline: Date.now() + 300_000 });
+```
+
+**What it brings.**
+
+- No handler compares times by hand, and a late try after a failed one is not run either.
+- An expired job is `failed`, with its reason in `listFailed`: it shows up where the team already
+  looks, instead of counting as done.
+- The deadline is the job's own: a job added by a request with a timeout of two seconds still runs
+  a minute later, unless the job itself was given a deadline.
+
+**queue-u331** queue-t325, queue-t326, queue-t327, queue-t328
+
+**queue-d332** queue-t326, queue-t328 — an expired job fails for good instead of being dropped as
+done: a job that never ran must not look like one that did
+
+**queue-e333** queue-t327, queue-t329, queue-t330 — the deadline is a time, never the time left of the call
+that adds the job (which would grow by the wait, and end the job with its request); a platform's
+delivery hands the header over in lower case and gets no deadline in its own context; through the
+outbox a `Date` would turn into text, so it is kept as epoch milliseconds
+
 ## Cancel a job before it runs
 
 **Situation.** A user cancels an order; the "remind to pay" job, delayed by an hour, must not run.

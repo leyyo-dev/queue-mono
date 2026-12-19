@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.13 (2026-12-19)
+
+queue: a deadline per job, an expired job is not run and fails (server-441)
+
 ## 2.0.12 (2026-12-16)
 
 Waiting jobs on pg-boss and SQS (broker-298)
