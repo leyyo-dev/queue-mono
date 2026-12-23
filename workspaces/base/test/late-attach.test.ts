@@ -353,4 +353,17 @@ describe('connections attached inside a bootstrap hook (record-39)', () => {
     }
     assert.equal(late.isConnected, false);
   });
+
+  test('[queue-t344] a setup left without attach() in a bootstrap hook, attached by the check of the named connections at verify, fails the start with its wrong config', async () => {
+    load({ QUEUE_LATE_MEMORY_RETRIES: 'many' });
+    steps.bootstrap = () => {
+      // No `.attach()`: the host's own check at `verify` attaches it, after it waited for the others.
+      LateMemory.createLate('late').configure(LateMemoryConfig);
+    };
+    const lifecycle = testTool.lifecycle([QueueHost, AppSetup, LateDispatcher]);
+    const error = (await testTool.rejectionOf(lifecycle.start())) as BaseError;
+    testMatch.like(error.params, { target: 'QueueHost', member: 'connectLate' });
+    assert.ok(error.$causes[0] instanceof ConfigLoadError, String(error.$causes[0]));
+    assert.equal(lifecycle.state, 'failed');
+  });
 });

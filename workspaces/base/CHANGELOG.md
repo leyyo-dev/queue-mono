@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.92 (2026-12-23)
+
+the host uses the core's attach watch; a leftover source attached at the end of the start is awaited and fails the start (record-39)
+
 ## 2.0.91 (2026-12-23)
 
 a connection attached after the host's bootstrap is opened, checked and closed by the host, with its decorated classes (record-39)
