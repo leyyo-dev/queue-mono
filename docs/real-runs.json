@@ -1,0 +1,36 @@
+{
+  "runs": [
+    {
+      "package": "@leyyo/queue-aws",
+      "target": "ElasticMQ (softwaremill/elasticmq-native:latest)",
+      "kind": "emulator",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 31
+    },
+    {
+      "package": "@leyyo/queue-bullmq",
+      "target": "Redis 8 (redis:8)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 35
+    },
+    {
+      "package": "@leyyo/queue-bullmq",
+      "target": "Redis Cluster 7.0.10 (grokzen/redis-cluster:7.0.10)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 32
+    },
+    {
+      "package": "@leyyo/queue-pgboss",
+      "target": "PostgreSQL 16 (postgres:16-alpine)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 37
+    }
+  ]
+}
