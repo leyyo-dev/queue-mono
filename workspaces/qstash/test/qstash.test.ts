@@ -6,6 +6,7 @@ import { queueSuite } from '@leyyo/queue-testing';
 import { QueueQstash } from '@leyyo/queue-qstash';
 import { httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against QStash when QUEUE_QSTASH_BASE_URL is set (the local server of
 // `npx @upstash/qstash-cli dev`, with its token and signing keys); skipped otherwise. QStash
@@ -14,6 +15,11 @@ const env = testTool.envOf('QUEUE_QSTASH');
 const baseUrl = env['baseUrl'];
 
 describe.skipIf(baseUrl === undefined)('qstash', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-qstash',
+    target: 'QStash development server (npx @upstash/qstash-cli dev)',
+    kind: 'emulator',
+  });
   let deliveryUrl = '';
 
   beforeAll(async () => {

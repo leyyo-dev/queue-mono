@@ -6,6 +6,7 @@ import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { queues } from '@leyyo/queue';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Live: the single server with QUEUE_BULLMQ_URL (`redis://:password@host:6379/1`), a Redis Cluster
 // with QUEUE_BULLMQ_CLUSTER_URL (`redis://127.0.0.1:47000`); each is skipped without its key.
@@ -84,9 +85,19 @@ function tagged(n: number, url: string, isCluster: boolean): void {
 }
 
 describe.skipIf(single === undefined)('hash tags on a single server', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   tagged(1, single ?? '', false);
 });
 
 describe.skipIf(clustered === undefined)('hash tags on a Redis Cluster', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis Cluster 7.0.10 (grokzen/redis-cluster:7.0.10)',
+    kind: 'container',
+  });
   tagged(2, clustered ?? '', true);
 });

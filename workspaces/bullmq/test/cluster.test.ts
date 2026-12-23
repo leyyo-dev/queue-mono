@@ -5,6 +5,7 @@ import { queueSuite } from '@leyyo/queue-testing';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a Redis Cluster when QUEUE_BULLMQ_CLUSTER_URL is set (`redis://127.0.0.1:47000`);
 // skipped otherwise. The queue shares a cache connection set up with `.cluster()`; the keys of a
@@ -12,6 +13,11 @@ import { QueueBullmq } from '@leyyo/queue-bullmq';
 const url = testTool.envOf('QUEUE_BULLMQ')['clusterUrl'];
 
 describe.skipIf(url === undefined)('bullmq on a Redis Cluster', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis Cluster 7.0.10 (grokzen/redis-cluster:7.0.10)',
+    kind: 'container',
+  });
   queueSuite(
     5,
     async (prefix) => {

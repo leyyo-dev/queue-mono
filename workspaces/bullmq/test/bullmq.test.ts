@@ -4,12 +4,18 @@ import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue-testing';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server when QUEUE_BULLMQ_URL is set (`redis://:password@host:6379/0`);
 // skipped otherwise. The keys of a run carry a prefix of their own and are removed at the end.
 const url = testTool.envOf('QUEUE_BULLMQ')['url'];
 
 describe.skipIf(url === undefined)('bullmq', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   queueSuite(
     2,
     async (prefix) => {
@@ -39,6 +45,11 @@ describe.skipIf(url === undefined)('bullmq', () => {
 });
 
 describe.skipIf(url === undefined)('bullmq worker', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   test('[queue-t191] a worker that waited longer than the command timeout still takes a new job', async () => {
     const prefix = `leyyo-t-wait-${String(Date.now())}`;
     // The command timeout of the queue's connection (2 s by default) never reaches the worker's

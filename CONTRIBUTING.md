@@ -296,6 +296,11 @@ to one of them is made in all four:
   A run keeps its keys under a prefix (BullMQ), its tables in a schema (pg-boss) or its queues under
   a prefix (SQS) of its own and
   removes them at the end, so a shared server is fine.
+- A suite gated on a real server says what it runs against, first in its `describe`:
+  `vitestKit.useRealRun({ package, target, kind })` of `@leyyo/test/vitest`. A full run with the
+  server keys set and `LEYYO_REAL_RUNS=1` (`LEYYO_REAL_RUNS=1 npm test`) records it in
+  `docs/real-runs.json`; never with a filter (`-t`, one file), which would be recorded as the run
+  of the package.
 - The contract of every data source area (pool, setup, host, attach guard, optional connections,
   closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
   `workspaces/base/test/contract.test.ts`, through the memory queue; the guard tests of every

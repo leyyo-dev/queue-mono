@@ -14,6 +14,7 @@ import {
   QueueUnavailableError,
 } from '@leyyo/queue';
 import { QUEUE_BULLMQ_CONFIG, QueueBullmq, QueueBullmqConfig } from '@leyyo/queue-bullmq';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Nothing listens here, so a connection the queue opens itself fails.
 const NOWHERE = 'redis://127.0.0.1:1/0';
@@ -243,6 +244,11 @@ describe('finished jobs', () => {
 const liveUrl = testTool.envOf('QUEUE_BULLMQ')['url'];
 
 describe.skipIf(liveUrl === undefined)('locks that cannot be renewed', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-bullmq',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   test('[queue-t144] a job whose lock BullMQ could not renew has its handler stopped (fencing)', async () => {
     const prefix = `f${String(process.pid)}x${String(Date.now())}`;
     const bull = QueueBullmq.create(prefix)

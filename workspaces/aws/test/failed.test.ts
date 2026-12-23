@@ -4,12 +4,18 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { queues } from '@leyyo/queue';
 import { QueueAws } from '@leyyo/queue-aws';
 import { sqs } from '@leyyo/queue-aws/sdk';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set; skipped otherwise.
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 const prefix = `f${String(process.pid)}x${String(Date.now())}`;
 
 describe.skipIf(endpoint === undefined)('failed jobs', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-aws',
+    target: 'ElasticMQ (softwaremill/elasticmq-native:latest)',
+    kind: 'emulator',
+  });
   const queue = QueueAws.create(prefix)
     .configure({ region: 'us-east-1', endpoint: endpoint ?? 'http://localhost' })
     .native({ credentials: { accessKeyId: 'local', secretAccessKey: 'local' } })

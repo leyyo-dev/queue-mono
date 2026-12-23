@@ -5,6 +5,7 @@ import { QueuePgboss } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { server } from './server.ts';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server when QUEUE_PGBOSS_HOST is set; skipped otherwise. Every test keeps
 // its tables in a schema of its own and drops it at the end.
@@ -31,6 +32,11 @@ afterEach(() => {
 });
 
 describe.skipIf(server === undefined)('the listener of added jobs', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-pgboss',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
   const options = server ?? { host: '', database: '', user: '' };
 
   /** Runs a test on a queue in a schema of its own, dropped at the end. */

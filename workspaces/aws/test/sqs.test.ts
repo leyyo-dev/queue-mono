@@ -3,6 +3,7 @@ import { testTool } from '@leyyo/core/testing';
 import { queueSuite } from '@leyyo/queue-testing';
 import { QueueAws } from '@leyyo/queue-aws';
 import { sqs } from '@leyyo/queue-aws/sdk';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against an SQS-compatible server when QUEUE_AWS_ENDPOINT is set (ElasticMQ or LocalStack,
 // `ly-elasticmq`, `http://127.0.0.1:39324`); skipped otherwise. The queues of a run start with a prefix of their
@@ -10,6 +11,11 @@ import { sqs } from '@leyyo/queue-aws/sdk';
 const endpoint = testTool.envOf('QUEUE_AWS')['endpoint'];
 
 describe.skipIf(endpoint === undefined)('sqs', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/queue-aws',
+    target: 'ElasticMQ (softwaremill/elasticmq-native:latest)',
+    kind: 'emulator',
+  });
   queueSuite(
     2,
     async (prefix) => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.53 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 2.0.52 (2026-12-16)
 
 Tests build SQL errors with connection (dsr.10.4); @leyyo/sql ^2.0.44
