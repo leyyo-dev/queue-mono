@@ -29,7 +29,14 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { Job, JobOutcome, ProcessOptions, Processor, WireReceived } from './base.ts';
+import {
+  type Job,
+  type JobOutcome,
+  type ProcessOptions,
+  type Processor,
+  QUEUE_DEFAULT_NAME,
+  type WireReceived,
+} from './base.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
@@ -49,6 +56,16 @@ interface WaitingWorker {
   /** `<connection>/<queue>`. */
   readonly key: string;
   readonly options: ProcessOptions;
+}
+
+/** The worker methods of a class, compiled by `prepare`, with the connection they run on. */
+interface CompiledClass {
+  /** The class name of a decorated worker, the FQN of a lazy one. */
+  readonly name: string;
+  readonly connection: string;
+  /** How its methods take their jobs; one mode for the class. */
+  readonly mode: DeliveryMode;
+  readonly entries: readonly WaitingWorker[];
 }
 
 /** The `@OnJob` methods of a worker class, compiled: the plan of each queue it runs. */
@@ -233,7 +250,9 @@ export interface WorkerPool {
    * nothing from its connection and opens nothing. The pulling workers of a connection whose
    * workers are off (`listeners: false`, `QUEUE_<DRIVER>_LISTENERS=off`, `QUEUE_LISTENERS=off`)
    * are held back instead, logged once at `info`, until `start`. `QueueHost` calls it at bootstrap.
-   * @throws {DeveloperError} `leyyo.queue.duplicate-queue`, `leyyo.queue.not-found`,
+   * A worker whose connection is not attached yet is compiled and kept (`unattached`) until
+   * `prepareLate` of its connection; `mount` refuses the ones still left (`leyyo.queue.not-found`).
+   * @throws {DeveloperError} `leyyo.queue.duplicate-queue`,
    * `leyyo.queue.invalid-options`, `leyyo.core.connections.inbound-on-outbound` for a worker of an
    * outbound driver, and the checks of `compileHandler`; for a lazy worker
    * `leyyo.queue.lazy-without-unit` when no unit lists its FQN, and
@@ -274,9 +293,26 @@ export interface WorkerPool {
    * Starts each prepared worker method with its queue (`prepare` runs first, with these options,
    * when nothing was prepared). A worker of an optional connection that is down waits for it
    * (`mountWaiting`). `QueueHost` calls it once the start's checks passed (`@OnServe`).
-   * @throws {DeveloperError} the checks of `prepare` and of `process`.
+   * @throws {DeveloperError} the checks of `prepare` and of `process`, and
+   * `leyyo.queue.not-found` for a worker whose connection is still not attached (nothing is
+   * started then).
    */
   mount(options?: WorkerMountOptions): Promise<void>;
+  /**
+   * Takes in the workers that `prepare` kept for a connection attached after it (record-39), as
+   * `prepare` does for one attached in time: each pulling class becomes an inbound user of the
+   * connection, so it opens at its start, or is held back when its workers are off. The next
+   * `mount` starts them. `QueueHost` calls it as the connection is attached, after it made the
+   * connection known to `connections`. After `mount` there is nothing to take in: `mount` refused
+   * what was left, so a connection attached while the application runs has no prepared worker.
+   * @throws {DeveloperError} `leyyo.core.connections.inbound-on-outbound` and
+   * `leyyo.queue.request-inbound`, as `prepare`.
+   */
+  prepareLate(connection: string): void;
+  /**
+   * The names of the connections that prepared workers name and that are not attached, each once.
+   */
+  unattached(): readonly string[];
   /**
    * Starts the workers held back at start (`prepare`), of one connection or of all; their
    * connection opens when it is not open yet. A worker of an optional connection that is down
@@ -361,6 +397,8 @@ class WorkerPoolImpl implements WorkerPool {
   private readonly _lazy = new Map<string, LazyWorker>();
   /** Whether `prepare` ran; a lazy worker declared later would never start. */
   private _isPrepared = false;
+  /** The workers compiled by `prepare` whose connection was not attached, until `prepareLate`. */
+  private _unattached: CompiledClass[] = [];
 
   get mode(): DeliveryMode {
     return this._mode;
@@ -426,11 +464,9 @@ class WorkerPoolImpl implements WorkerPool {
     this._checkMode(mode);
     // Kept only once every class passed, so a failed prepare leaves nothing behind.
     const owners = new Map(this._owners);
-    const prepared: WaitingWorker[] = [];
-    const held: WaitingWorker[] = [];
     // Set first: a lazy worker declared after a prepare, even a failed one, would never start.
     this._isPrepared = true;
-    const compiled: { name: string; queue: string; entries: WaitingWorker[] }[] = [];
+    const compiled: CompiledClass[] = [];
     const records = new Map<string, LazyRecord>();
     for (const record of lazyRecords.of('worker')) {
       if (this._lazy.get(record.fqn)?.isRecorded === false) {
@@ -462,7 +498,7 @@ class WorkerPoolImpl implements WorkerPool {
         this._lazy.delete(fqn);
         lazyRecords.verify(fqn, this._recordDataOf(cls));
       }
-      compiled.push({ name: cls.name, ...this._compile(cls, compile, mode, owners) });
+      compiled.push({ name: cls.name, mode, ...this._compile(cls, compile, mode, owners) });
     }
     // The classes of `@Lazy()` not loaded: started from their records, importing nothing.
     for (const record of records.values()) {
@@ -471,9 +507,41 @@ class WorkerPoolImpl implements WorkerPool {
     for (const [fqn, declared] of this._lazy) {
       declared.host.check();
       declared.compile = compile;
-      compiled.push({ name: fqn, ...this._prepareLazy(fqn, declared, mode, owners) });
+      compiled.push({ name: fqn, mode, ...this._prepareLazy(fqn, declared, mode, owners) });
     }
-    for (const { name, queue, entries } of compiled) {
+    // One whose connection is not attached yet waits for it (`prepareLate`, record-39).
+    const attached = compiled.filter((c) => queues.find(c.connection) !== undefined);
+    const { prepared, held } = this._assign(attached);
+    this._owners = owners;
+    this._unattached = compiled.filter((c) => !attached.includes(c));
+    this._hold(held);
+    this._prepared = prepared;
+  }
+
+  prepareLate(connection: string): void {
+    const late = this._unattached.filter((u) => u.connection === connection);
+    const { prepared, held } = this._assign(late);
+    this._unattached = this._unattached.filter((u) => !late.includes(u));
+    this._hold(held);
+    // `_prepared` is there while one is unattached: `mount` refuses to run with any left.
+    this._prepared?.push(...prepared);
+  }
+
+  unattached(): readonly string[] {
+    return [...new Set(this._unattached.map((u) => u.connection))];
+  }
+
+  /**
+   * Makes each compiled class a user of its attached connection and gives back its methods: the
+   * ones to start, and the ones held back since the workers of their connection are off.
+   */
+  private _assign(compiled: readonly CompiledClass[]): {
+    prepared: WaitingWorker[];
+    held: WaitingWorker[];
+  } {
+    const prepared: WaitingWorker[] = [];
+    const held: WaitingWorker[] = [];
+    for (const { name, connection: queue, mode, entries } of compiled) {
       const connection = connections.find('queue', queue);
       // The class runs the jobs of the connection (`usedBy` of /infra/ready). A pushed worker
       // takes nothing from it, so it opens nothing at start and is never held back; nor does a
@@ -493,7 +561,11 @@ class WorkerPoolImpl implements WorkerPool {
         held.push(...entries);
       }
     }
-    this._owners = owners;
+    return { prepared, held };
+  }
+
+  /** Keeps the worker methods held back until `start`, logged once per connection. */
+  private _hold(held: readonly WaitingWorker[]): void {
     this._held.push(...held);
     const byConnection = new Map<string, Set<string>>();
     for (const entry of held) {
@@ -508,12 +580,16 @@ class WorkerPoolImpl implements WorkerPool {
         workers: [...names],
       });
     }
-    this._prepared = prepared;
   }
 
   async mount(options: WorkerMountOptions = {}): Promise<void> {
     if (this._prepared === undefined) {
       this.prepare(options);
+    }
+    const [missing] = this._unattached;
+    if (missing !== undefined) {
+      // As before record-39: a worker whose connection is never attached stops the start.
+      queues.get(missing.connection);
     }
     const prepared = this._prepared ?? [];
     this._prepared = undefined;
@@ -623,6 +699,7 @@ class WorkerPoolImpl implements WorkerPool {
     this._isStopped = true;
     this._waiting.length = 0;
     this._held.length = 0;
+    this._unattached = [];
     this._prepared = undefined;
     const running = this._processors.splice(0);
     this._byQueue.clear();
@@ -645,6 +722,7 @@ class WorkerPoolImpl implements WorkerPool {
     this._prepared = undefined;
     this._lazy.clear();
     this._isPrepared = false;
+    this._unattached = [];
   }
 
   /** Whether the error is of an optional connection that is down; its workers wait for it then. */
@@ -681,23 +759,23 @@ class WorkerPoolImpl implements WorkerPool {
     compile: CompileOptions,
     mode: DeliveryMode,
     owners: Map<string, string>,
-  ): { queue: string; entries: WaitingWorker[] } {
+  ): { connection: string; entries: WaitingWorker[] } {
     const [host] = registry.decoratorsOf(cls, { def: workerDef });
     const options = (host?.options as WorkerOptions | undefined) ?? {};
-    const queue = queues.get(options.connection);
+    const connection = options.connection ?? QUEUE_DEFAULT_NAME;
     const entries: WaitingWorker[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onJobDef })) {
       const member = entry.member ?? '';
       const spec = entry.options as OnJobSpec;
       const name = messagingPolicyTool.nameOf(spec.queue);
-      const key = `${queue.name}/${name}`;
+      const key = `${connection}/${name}`;
       const target = `${cls.name}.${member}`;
       this._own(owners, key, name, target);
       const plan = compileHandler(cls, member, { ...compile, joinScope: true });
       entries.push({
         cls: cls.name,
         target,
-        connection: queue.name,
+        connection,
         key,
         options: {
           queue: spec.queue,
@@ -707,7 +785,7 @@ class WorkerPoolImpl implements WorkerPool {
         },
       });
     }
-    return { queue: queue.name, entries };
+    return { connection, entries };
   }
 
   /**
@@ -720,20 +798,20 @@ class WorkerPoolImpl implements WorkerPool {
     declared: LazyWorker,
     mode: DeliveryMode,
     owners: Map<string, string>,
-  ): { queue: string; entries: WaitingWorker[] } {
+  ): { connection: string; entries: WaitingWorker[] } {
     const { options, host } = declared;
     const container = declared.compile.container;
-    const queue = queues.get(options.connection);
+    const connection = options.connection ?? QUEUE_DEFAULT_NAME;
     const entries: WaitingWorker[] = [];
     for (const target of options.queues) {
       const name = messagingPolicyTool.nameOf(target);
       const concurrency = declared.concurrencies?.get(name) ?? options.concurrency;
-      const key = `${queue.name}/${name}`;
+      const key = `${connection}/${name}`;
       this._own(owners, key, name, fqn);
       entries.push({
         cls: fqn,
         target: fqn,
-        connection: queue.name,
+        connection,
         key,
         options: {
           queue: target,
@@ -765,7 +843,7 @@ class WorkerPoolImpl implements WorkerPool {
         },
       });
     }
-    return { queue: queue.name, entries };
+    return { connection, entries };
   }
 
   /**

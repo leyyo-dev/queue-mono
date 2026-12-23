@@ -7,6 +7,7 @@ import {
   type DataSourceClass,
   type DataSourcePool,
 } from '@leyyo/core';
+import { queueAttachWatch } from './attach-watch.ts';
 import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
 import { QueueRelayStub } from './relay-stub.ts';
@@ -46,6 +47,8 @@ class QueuePoolImpl extends DataSourcePoolImpl<QueueBase, QueueHook> {
       resetKey: 'leyyo.queue.queues',
       onAdd: (connection) => {
         stereotypes.$leyyo.mark(connection, 'queue', { sub: connection.tech });
+        // One attached after the host started joins the lifecycle too (record-39).
+        queueAttachWatch.added(connection);
       },
       errors: {
         notFound: (name) =>
@@ -92,6 +95,7 @@ class QueuePoolImpl extends DataSourcePoolImpl<QueueBase, QueueHook> {
 
   override $testReset(): void {
     this._stubs.clear();
+    queueAttachWatch.unwatch();
     super.$testReset();
   }
 }

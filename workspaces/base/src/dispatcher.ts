@@ -16,7 +16,7 @@ import {
   type UniversalDecorator,
   typeRecords,
 } from '@leyyo/core';
-import type { AddInput, AddOptions } from './base.ts';
+import { QUEUE_DEFAULT_NAME, type AddInput, type AddOptions } from './base.ts';
 import { queues } from './pool.ts';
 import { queueRelay } from './relay.ts';
 
@@ -127,14 +127,25 @@ export interface DispatcherPool {
    * open.
    * Only the `@Dispatcher` classes of `container` (the global one by default) are declared, so an
    * application with its own `classes` declares only its own.
+   * With `connection`, only the dispatchers of the connection of that name are declared: the host
+   * declares connection by connection, those of a connection attached after its bootstrap hook as
+   * it is attached (record-39).
    * @throws {DeveloperError} `leyyo.queue.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(container?: Container): void;
+  declare(container?: Container, connection?: string): void;
+  /**
+   * The names of the connections the `@Dispatcher` classes of `container` (the global one by
+   * default) add jobs to (`main` without one), attached or not, each once.
+   */
+  connections(container?: Container): readonly string[];
 }
 
 class DispatcherPoolImpl implements DispatcherPool {
-  declare(container: Container = globalContainer): void {
+  declare(container: Container = globalContainer, only?: string): void {
     for (const cls of container.classesBy(dispatcherDef)) {
+      if (only !== undefined && this._connectionOf(cls) !== only) {
+        continue;
+      }
       const [host] = registry.decoratorsOf(cls, { def: dispatcherDef });
       const queue = queues.get((host?.options as DispatcherOptions | undefined)?.connection);
       // The class adds jobs to the connection (`usedBy` of /infra/ready).
@@ -143,6 +154,16 @@ class DispatcherPoolImpl implements DispatcherPool {
         queue.declare((entry.options as EnqueueSpec).queue);
       }
     }
+  }
+
+  connections(container: Container = globalContainer): readonly string[] {
+    return [...new Set(container.classesBy(dispatcherDef).map((cls) => this._connectionOf(cls)))];
+  }
+
+  /** The name of the connection a `@Dispatcher` class adds jobs to; `main` without one. */
+  private _connectionOf(cls: AnyClass): string {
+    const [host] = registry.decoratorsOf(cls, { def: dispatcherDef });
+    return (host?.options as DispatcherOptions | undefined)?.connection ?? QUEUE_DEFAULT_NAME;
   }
 }
 

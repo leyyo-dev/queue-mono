@@ -173,6 +173,29 @@ connection at bootstrap; `QUEUE_LISTENERS=off` holds the workers of every connec
   at bootstrap; `mount()` then starts them. A pushed worker (`workers.useMode('push')`) takes
   nothing from its connection: it opens nothing and is never held back (queue-t270). Neither runs in a task of
   `leyyo run`.
+- A connection attached after `QueueHost` ran its bootstrap hook (inside a bootstrap hook of the
+  application that runs after it, a ready hook, or while the application runs) joins the lifecycle
+  as it is attached (queue-t334 … queue-t343): it is known to `connections` and gets its health
+  check `queue-<name>` at once, so its first add opens it; its config is read, the `@Worker` and
+  `@Dispatcher` classes that name it are prepared and declared as for one attached in time (a
+  pulling worker opens it at start and starts at serve, held back when its workers are off), and
+  an eager one opens, once. During the start `QueueHost.connectLate` (a hook of `ready` and of
+  `verify`) waits for all of it: a wrong config, an open that fails or a declaration that is
+  refused stops the start with its own error. After the start a failure is logged as an error
+  (`A queue connection attached after the start failed`) and the next call on the connection
+  fails with it. The shutdown stops its workers and closes it; one attached after the shutdown is
+  not opened. `@OnBootstrap({ before: [QueueHost] })` is not needed (it works too). The module of
+  `@leyyo/queue` (or a driver) must be imported before the start, so that `QueueHost` is part of
+  the application.
+  - A worker or a dispatcher whose connection is still not attached when the ready hooks are over
+    stops the start with `leyyo.queue.not-found`, as it always did; the error now comes from
+    `connectLate` at `verify` (or from `workers.mount`) instead of the bootstrap hook.
+  - So a connection attached while the application runs has no `@Worker` or `@Dispatcher` class of
+    its own: use `process` and `add` on it. A lazy worker is still declared before the start
+    (`leyyo.queue.lazy-after-start`).
+  - In an isolated worker nothing joins: the worker opens no connection.
+  - Code that starts `QueueHost` by hand, outside a lifecycle, calls `connect()`, `connectLate()`
+    and `serve()` in this order.
 - A driver says what it does with its server (`static direction` of `QueueBase`, read through
   `direction`): `mixed` for the drivers (they add jobs and run them). A pulling worker on a
   connection whose driver is `outbound` (only adds jobs) stops the start with

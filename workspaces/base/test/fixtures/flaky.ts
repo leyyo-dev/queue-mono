@@ -81,3 +81,37 @@ export class LeasedQueue extends QueueMemory {
     });
   }
 }
+
+/** A memory queue that counts its opens and the processors it runs. */
+export class CountingQueue extends QueueMemory {
+  /** Opens begun. */
+  opensBegun = 0;
+  /** Processors started and not stopped. */
+  running = 0;
+
+  /** The setup of a counting queue. */
+  static counting(name?: string): QueueSetup<CountingQueue, QueueMemoryOptions> {
+    return new QueueSetup<CountingQueue, QueueMemoryOptions>(
+      name,
+      (settings, n) => new CountingQueue(n, settings),
+      undefined,
+    );
+  }
+
+  protected override open(): Promise<void> {
+    this.opensBegun++;
+    return super.open();
+  }
+
+  protected override async work(options: WireProcessOptions): Promise<WireProcessor> {
+    const processor = await super.work(options);
+    this.running++;
+    return {
+      ...processor,
+      stop: async (signal) => {
+        this.running--;
+        await processor.stop(signal);
+      },
+    };
+  }
+}

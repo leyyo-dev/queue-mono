@@ -72,6 +72,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
   first add. A driver's `static defaultEager` is `false` unless it opens nothing real:
   `QueueMemory` sets `true`, so it opens at bootstrap when nothing else decides, and the contract
   suite runs on it so.
+- A connection attached after the host's bootstrap hook (record-39): the pool's `onAdd` tells
+  `queueAttachWatch` (`src/attach-watch.ts`), the host registers it with `connections` and its
+  health check at once and runs the rest of bootstrap for it in the background (`_joinLate`:
+  config, `workers.prepareLate`, `connections.start`, `dispatchers.declare(container, name)`);
+  `connectLate` (`ready`, `verify`) waits for it and refuses the workers and dispatchers whose
+  connection is still missing (`docs/design.md`, decision 24). Drivers need no code for it.
 - The fields of a config that name, reach or authenticate the server, or say where it keeps the
   jobs or whom it trusts (region, endpoint, key prefix, schema, `isBaggageTrusted`, and the root's
   connection fields) are `@Sealed()` (`dsr.9.1`); the tuning ones (retries and their waits, job

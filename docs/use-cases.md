@@ -563,6 +563,20 @@ QueuePgboss.create('reports')
   add stays as it is. A connection of the `request` scope never opens at start (also the memory
   queue, which opens at start by default), a pulling worker on one stops the start, and a direct
   `process` in pull mode on one throws; a pushed worker is allowed.
+- A connection attached inside a bootstrap hook (2026-12-23, record-39): a service that reads the
+  address of a tenant's queue server from its own store attaches it in a bootstrap hook, after
+  `QueueHost` ran. In NestJS a queue registered after the module's `onApplicationBootstrap` is
+  connected, and its processors started, by hand. Here the host takes it in as it is attached: it
+  is known to `connections` and has its health check at once, its config is read, the `@Worker`
+  and `@Dispatcher` classes that name it are prepared and declared as for a connection attached in
+  time (its pulling workers open it at start and start at serve), and an eager one opens once. A
+  wrong config, a failing open or a refused declaration stops the start with its own error
+  (`QueueHost.connectLate`, at `ready` and `verify`); the shutdown stops its workers and closes
+  it. `@OnBootstrap({ before: [QueueHost] })` is not needed (it works too). A connection attached
+  while the application runs joins the same way, with a failure logged as an error
+  (`A queue connection attached after the start failed`); it has no `@Worker` class, since a
+  worker or a dispatcher whose connection is still not attached at `verify` stops the start
+  (`leyyo.queue.not-found`), as before.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a pulling worker must take jobs from the first second, a dispatcher only needs the
@@ -570,7 +584,7 @@ connection when it adds. A pushed worker takes nothing from its connection, so i
 worker on a driver that only adds jobs is a mistake of the setup, so it stops the start
 (`leyyo.core.connections.inbound-on-outbound`).
 
-**queue-u225** test-t150, test-t158, test-t151, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232
+**queue-u225** test-t150, test-t158, test-t151, queue-t220, queue-t221, queue-t77, queue-t228, queue-t230, queue-t231, queue-t232, queue-t334, queue-t335, queue-t336, queue-t337, queue-t338, queue-t339, queue-t340, queue-t341, queue-t342, queue-t343
 
 **queue-d250** queue-t247 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.

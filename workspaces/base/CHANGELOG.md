@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.91 (2026-12-23)
+
+a connection attached after the host's bootstrap is opened, checked and closed by the host, with its decorated classes (record-39)
+
 ## 2.0.90 (2026-12-19)
 
 queue: a deadline per job, an expired job is not run and fails (server-441)

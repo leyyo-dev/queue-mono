@@ -64,6 +64,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
   wins) compiles the workers at bootstrap but does not start them and does not open their
   connection; `workers.start(connection?)` starts them later, `workers.held()` lists them. Their
   jobs wait in the queue meanwhile.
+- **Attached late.** A connection attached after the host's bootstrap hook (in a later bootstrap
+  hook, a ready hook, or while the application runs) joins as it is attached: `connections`, its
+  health check, its config, its workers and dispatchers, the open of an eager one; `connectLate`
+  (at `ready` and `verify`) fails the start on a failure of it (decision 24).
 - In a task of `leyyo run` the dispatchers are declared but no worker starts.
 - `static direction` is `mixed`; a pulling worker on an `outbound` driver stops the start with
   `leyyo.core.connections.inbound-on-outbound`, also when it is held back.
@@ -331,3 +335,55 @@ READMEs keep the reference of each package; this file gathers the reasons.
     `signal` is not aborted at the deadline: `jobTimeoutMs` ends a try, and a handler that wants to
     stop at the deadline passes `callDeadline.signal` on. To confirm by the user: `failed` as the
     end of an expired job.
+24. **A connection attached after the host's bootstrap hook joins as it is attached** (2026-12-23,
+    record-39; the agent's own decision, the messaging sibling of decision 28 of
+    leyyo/broker-mono's `docs/design.md`, after the same fix in the record, SQL, cache, document
+    and search hosts). Before, such a connection was never known to `connections`, had no health
+    check, never opened when eager, and a `@Worker` or `@Dispatcher` class that named it stopped
+    the start with `leyyo.queue.not-found` at the host's bootstrap hook, so attaching in an
+    application's own hook needed `before: [QueueHost]`.
+    - **The watch.** The pool tells the host of every attach through `onAdd` and
+      `queueAttachWatch` (`src/attach-watch.ts`, internal; watched from the moment the host took
+      its list until its shutdown hook, and forgotten by `queues.$testReset()`). In the attach
+      itself the host registers the connection with `connections` (not eager yet, since its config
+      is not read) and its health check, so its first add opens it (`ensureOpen`, one shared open)
+      whichever hook uses it first.
+    - **The rest in the background**, one microtask later (`_joinLate`), after the code that
+      attached it: the config read, `workers.prepareLate(name)`, `connections.start` (a pulling
+      worker or `eager` opens it), `dispatchers.declare(container, name)`. The order is the one of
+      bootstrap: the workers first, since they decide the open.
+    - **`connectLate`**, a hook of `ready` and of `verify` (after every ready hook), waits for
+      them and throws the first failure: a `ConfigLoadError`, the connection's own error of a
+      failed open or a refused declaration (`leyyo.core.messaging.not-allowed`,
+      `inbound-on-outbound`, `request-inbound`). The host has no method that runs the whole start
+      outside a lifecycle (`connect` is its bootstrap hook), so a caller by hand runs `connect()`,
+      `connectLate()` and `serve()`; without `connectLate`, `workers.mount` still refuses a worker
+      left without a connection. After `verify` nothing waits: a failure is logged as an error
+      (`A queue connection attached after the start failed`).
+    - **Workers are compiled once, globally; only their assignment to a connection is per
+      connection.** `workers.prepare` still compiles every worker class of the container at
+      bootstrap (queues, the one-method-per-queue check, lazy records). What moved is the last
+      step: a compiled class whose connection is not attached is kept (`workers.unattached()`)
+      instead of refused, and `prepareLate(connection)` runs that step (the user of the
+      connection, inbound or held back, the request-scope check) when the connection comes; the
+      serve hook's `mount` starts it with the others. `dispatchers.declare` takes a connection
+      name the same way, and the host declares connection by connection.
+    - **A connection that never comes still stops the start**, with the same
+      `leyyo.queue.not-found`: `connectLate` at `verify` asks the pool for every name in
+      `workers.unattached()` and `dispatchers.connections(container)`, and `workers.mount` refuses
+      to start anything while one is left. What changed is the stage: `verify` instead of
+      `bootstrap`, so a ready hook runs before the refusal. Keeping the refusal at bootstrap would
+      have made a late connection with decorated workers impossible, which is the case this item
+      is about.
+    - **The limit.** After `verify` no prepared worker is left, so a connection attached while the
+      application runs joins without `@Worker` or `@Dispatcher` classes (it is opened, checked and
+      closed; `process` and `add` work on it). Starting decorated workers for it would need the
+      start to pass with workers that may never get a connection, which hides a typo in a
+      connection name; not done. A lazy worker declared after the start stays refused
+      (`leyyo.queue.lazy-after-start`).
+    - **Shutdown.** The watch ends, `workers.stop()` stops every worker (late ones are in the same
+      list) and every attached connection closes, late ones included; one attached after it is not
+      opened.
+    - **Unlike the broker:** a queue has no payload check, so nothing is told of the jobs of a
+      late connection.
+    - **Not done here:** the shared helper in `@leyyo/core` that record-39 names.
