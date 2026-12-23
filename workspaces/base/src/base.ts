@@ -204,6 +204,12 @@ export interface QueueBaseLeyyo<O> {
    */
   setHooks(own: HookSet<QueueHook>): void;
   /**
+   * The endpoints the connection has now, as they were given to the hooks: those of its living
+   * workers and the writers it declared (`declare`); none while it is closed. The pool gives them to
+   * `messagingHookTool.registerSource`, for a hook attached after they were declared.
+   */
+  endpoints(): MessagingEndpointInput[];
+  /**
    * Names the outbox of `@leyyo/outbox` the jobs added with `tx` go into (`.outbox(name)` of its
    * setup); its setup calls it before it opens.
    */
@@ -244,6 +250,13 @@ interface QueueTurn {
   readonly owner: QueueTurns;
   /** Aborted when the worker stops, so its handler stops too (`_queueHalt`). */
   readonly halt: AbortController;
+}
+
+/** The producer side of a queue: the marker of its jobs, and whether `declare` named it. */
+interface QueueWriter {
+  readonly marker: () => void;
+  readonly policy: MessagingPolicy | undefined;
+  isDeclared: boolean;
 }
 
 /** A worker the hub may pause: its endpoint and how it starts again. */
@@ -811,14 +824,16 @@ export abstract class QueueBase<
   private readonly _queueTurns = new AsyncLocalStorage<QueueTurn>();
   private readonly _queueReaders = new Set<QueueReader>();
   private _queueOpenedAt: number | undefined;
+  /** Set by `close`, cleared by the next open: a closed connection gives no endpoint. */
+  private _queueIsClosed = false;
   private _queueSharedWith: { readonly area: string; readonly name: string } | undefined;
   private _queueOwnHooks: HookSet<QueueHook> | undefined;
   /** The outbox of `@leyyo/outbox` that jobs added with `tx` go into (`.outbox('name')`). */
   private _queueOutboxName: string = OUTBOX_DEFAULT_NAME;
   /** The events of the connection in memory, made at the first job with an `event-id` (`eventLedger`). */
   private _queueMemoryLedger: EventLedger | undefined;
-  /** The markers of the queues the connection added jobs to (`_queueWriterOf`). */
-  private readonly _queueWriters: QueueCache<() => void>;
+  /** The producer sides of the queues the connection added jobs to or declared (`_queueWriterOf`). */
+  private readonly _queueWriters: QueueCache<QueueWriter>;
   /** Grows with every close: an open that ends after a close closes the connection again. */
   private _queueEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
@@ -851,7 +866,7 @@ export abstract class QueueBase<
     }
     this.tech = tech;
     this.name = given;
-    this._queueWriters = this.queueCache('writer markers');
+    this._queueWriters = this.queueCache('writers');
     this._queueSettings = settings;
     this._queueLibrary = library;
     if ('options' in settings) {
@@ -874,6 +889,7 @@ export abstract class QueueBase<
       setHooks: (own) => {
         this._queueOwnHooks = own;
       },
+      endpoints: () => this._queueEndpoints(),
       setOutbox: (name) => {
         this._queueOutboxName = name;
       },
@@ -1155,6 +1171,7 @@ export abstract class QueueBase<
       return;
     }
     this._queueOpenedAt = Date.now();
+    this._queueIsClosed = false;
     const sharedWith = this._queueSharedWith;
     sourceHookTool.opened(queueHooks, {
       area: 'queue',
@@ -1198,6 +1215,8 @@ export abstract class QueueBase<
     this._queueProcessors.clear();
     this._queueReaders.forEach((r) => r.resuming?.abort());
     this._queueReaders.clear();
+    // A closed connection has no endpoint to read again, until it opens again.
+    this._queueIsClosed = true;
     const isFromHandler = running.some((p) => this._queueIsOwnTurn(p));
     // From a handler, its own worker's stop waits for that handler: it is not waited for.
     const workerDeadline = new AbortController();
@@ -1494,7 +1513,7 @@ export abstract class QueueBase<
     }
     const jobs = inputs.map((i) => this._queueWire(i));
     const ids = await this._queueEnqueue(queue, jobs);
-    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
+    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target)).marker();
     return ids;
   }
 
@@ -1588,7 +1607,7 @@ export abstract class QueueBase<
     }
     for (const job of jobs) {
       const queue = messagingPolicyTool.nameOf(job.queue);
-      this._queueWriterOf(queue, messagingPolicyTool.policyOf(job.queue))();
+      this._queueWriterOf(queue, messagingPolicyTool.policyOf(job.queue)).marker();
     }
     return ids;
   }
@@ -1888,23 +1907,40 @@ export abstract class QueueBase<
     const queue = messagingPolicyTool.nameOf(target);
     this._queueCheckName(queue);
     messagingPolicyTool.checkDeclared('queue', target, 'writer');
-    messagingHookTool.declared(
-      queueHooks,
-      this._queueWriterEndpoint(queue, messagingPolicyTool.policyOf(target)),
-    );
+    const policy = messagingPolicyTool.policyOf(target);
+    // Kept with the writer of the queue, so a hook attached later still learns of it.
+    this._queueWriterOf(queue, policy).isDeclared = true;
+    messagingHookTool.declared(queueHooks, this._queueWriterEndpoint(queue, policy));
   }
 
   /**
-   * The marker of the producer side of a queue, made on its first add. At most `maxQueues` are
-   * kept, the least recently used dropped first; a dropped marker is made again on the next add.
+   * The producer side of a queue, made on its first add or by `declare`. At most `maxQueues` are
+   * kept, the least recently used dropped first; a dropped one is made again on the next add,
+   * and is no longer among the declared ones a hook attached later reads.
    */
-  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): () => void {
-    let marker = this._queueWriters.get(queue);
-    if (marker === undefined) {
-      marker = messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy));
-      this._queueWriters.set(queue, marker);
+  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): QueueWriter {
+    let writer = this._queueWriters.get(queue);
+    if (writer === undefined) {
+      writer = {
+        marker: messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy)),
+        policy,
+        isDeclared: false,
+      };
+      this._queueWriters.set(queue, writer);
     }
-    return marker;
+    return writer;
+  }
+
+  /** The endpoints of the living workers and of the declared writers; none after a close. */
+  private _queueEndpoints(): MessagingEndpointInput[] {
+    if (this._queueIsClosed) {
+      return [];
+    }
+    const writers = this._queueWriters
+      .entries()
+      .filter(([, writer]) => writer.isDeclared)
+      .map(([queue, writer]) => this._queueWriterEndpoint(queue, writer.policy));
+    return [...[...this._queueReaders].map((r) => r.endpoint), ...writers];
   }
 
   /** The endpoint of the producer side of a queue. */

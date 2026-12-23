@@ -168,6 +168,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `closed`. Drivers implement `open` and `disconnect`, never `connect` or `close`. A driver built on
   another area's connection calls `markShared(area, name)` in `open` when it shares an attached one
   (`dsr.5.5`), so `opened` names it in `sharedWith`. `queues.$testReset()` forgets the hooks too.
+- Endpoints for a hook attached late (2026-12-23): `src/pool.ts` registers the area's source
+  (`messagingHookTool.registerSource(queueHooks, ...)`), which reads `$leyyo.endpoints()` of the
+  attached connections: the endpoints of the living workers and of the writers `declare` marked
+  in the writers cache. A new place that calls `messagingHookTool.declared` must be readable
+  there too, with the same input. Drivers need no code for it.
 - A connection's own hooks (`.hook(...)` of `QueueSetup`, the one setup method that may repeat) go
   into a `HookSet` of that setup; it hands the set to the connection with `$leyyo.setHooks(...)` right
   after the factory, so drivers need no code for it, and the base passes it as `own` to

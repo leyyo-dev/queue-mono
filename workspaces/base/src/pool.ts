@@ -4,8 +4,10 @@ import {
   isolated,
   stereotypes,
   messagingCommandTool,
+  messagingHookTool,
   type DataSourceClass,
   type DataSourcePool,
+  type MessagingEndpointInput,
 } from '@leyyo/core';
 import { QUEUE_DEFAULT_NAME, type QueueBase } from './base.ts';
 import { queueHooks, type QueueHook } from './hooks.ts';
@@ -68,6 +70,14 @@ class QueuePoolImpl extends DataSourcePoolImpl<QueueBase, QueueHook> {
     });
   }
 
+  /**
+   * The endpoints of the attached connections, for a hook attached after they were declared
+   * (`messagingHookTool.registerSource`); it attaches no setup left without `.attach()`.
+   */
+  endpoints(): MessagingEndpointInput[] {
+    return this.$leyyo.attached().flatMap((c) => c.$leyyo.endpoints());
+  }
+
   override get(name?: string): QueueBase;
   override get<C extends QueueBase>(cls: DataSourceClass<C>, name?: string): C;
   override get<C extends QueueBase>(
@@ -96,8 +106,15 @@ class QueuePoolImpl extends DataSourcePoolImpl<QueueBase, QueueHook> {
   }
 }
 
+const queuePool = new QueuePoolImpl();
+
 /** The queue connections of the process: `queues.get('main')`. */
-export const queues: QueuePool = new QueuePoolImpl();
+export const queues: QueuePool = queuePool;
+
+// A hook attached after the workers started and the producers were declared reads them again
+// from the connections, which keep them anyway; without a hook nothing is read (leyyo/common-mono
+// `docs/hooks.md`, section 7.1).
+messagingHookTool.registerSource(queueHooks, () => queuePool.endpoints());
 
 // The workers of every connection take the pause and resume of the hub, when HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`)
 // names `queue` (leyyo/common-mono `docs/hooks.md`, section 7.4).

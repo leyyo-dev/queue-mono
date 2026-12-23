@@ -22,6 +22,8 @@ export interface QueueCache<V> {
   delete(queue: string): void;
   /** Removes every entry without releasing them, and answers them, for the caller to release. */
   clear(): V[];
+  /** Every queue with its entry, least recently used first; marks none as used. */
+  entries(): [queue: string, value: V][];
 }
 
 const log = logger.named('leyyo.queue.QueueCache');
@@ -78,6 +80,10 @@ export class QueueCacheImpl<V> implements QueueCache<V> {
 
   delete(queue: string): void {
     this._items.delete(queue);
+  }
+
+  entries(): [queue: string, value: V][] {
+    return [...this._items];
   }
 
   clear(): V[] {

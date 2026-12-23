@@ -849,6 +849,15 @@ method or by `queue.declare(target)`, and observed at its first `add`. Each is s
 per process and again every 7 days; a job costs one boolean write (queue-t89). A transport sends them on
 `queue.endpoint-declared` and `queue.endpoint-observed`.
 
+Without a hook that would take them nothing is kept or sent (2026-12-23). A hook attached after
+the workers started and the producers were declared (`queues.hook`, `sourceHooks.hook`, `hub.use`)
+still learns them: the attached connections are read again once, their living workers and their
+declared producers (queue-t346, queue-t348); without a hook they are never read (queue-t347). A
+worker that stopped, a producer that only added (it is told as observed with its next job), a
+closed connection and a declared queue that left the `maxQueues` writers of its connection are
+not among them. A closed connection gives nothing; opened again, it gives the producers
+declared before the close again (queue-t349, with the transport of the hub as the late hook).
+
 ```ts
 await queue.process({
   queue: 'emails.send-welcome',

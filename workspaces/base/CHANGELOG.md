@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.93 (2026-12-23)
+
+a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)
+
 ## 2.0.92 (2026-12-23)
 
 the host uses the core's attach watch; a leftover source attached at the end of the start is awaited and fails the start (record-39)

@@ -197,6 +197,21 @@ READMEs keep the reference of each package; this file gathers the reasons.
   connection after the factory, so drivers need no code for it.
 - `QueueHook` is a `MessagingHook`: workers are readers, producers writers; the endpoints, the
   queue policies and the pauses of the hub follow `docs/hooks.md` of leyyo/common-mono.
+- Endpoints for a late hook (2026-12-23, `@leyyo/core` 2.0.271; the agent's own decisions): the
+  core keeps no endpoint while no hook takes it, so the pool gives it a source
+  (`messagingHookTool.registerSource(queueHooks, ...)` in `src/pool.ts`), read once when a hook of
+  the area comes. It reads what the connections keep anyway, with the inputs `declared` got:
+  `$leyyo.endpoints()` of every attached connection (`queues.$leyyo.attached()`, which attaches
+  no leftover setup) gives the endpoint of each living worker (`QueueReader.endpoint`) and its
+  declared writers.
+  - The base kept no declared writer before: `declare` only told the hooks. No second list was
+    added for it: the per-queue cache of writer markers now holds `{ marker, policy, isDeclared }`
+    and `declare` marks the writer of its queue there. It is bounded by `maxQueues`; a declared
+    queue evicted from it is not read again. `QueueCache` got `entries()` for it.
+  - A closed connection gives nothing (`_queueIsClosed`, set by `close`, cleared by the next
+    open); opened again it gives its declared writers again, as a broker does (queue-t349). The
+    cache is not cleared at a close.
+  - A connection never attached to the pool is not read, nor the stub of an isolated worker.
 
 ## 9. Testing
 
