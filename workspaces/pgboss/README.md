@@ -105,7 +105,7 @@ QueuePgboss.create('jobs')
   worker beats at half of it, one statement per running job every 15 seconds. With
   `QUEUE_PGBOSS_HEARTBEAT_SECONDS=0` it waits for the expiry: about 16 minutes 45 seconds
   (`QUEUE_PGBOSS_JOB_TIMEOUT_MS` 15 minutes, its grace of 45 seconds and pg-boss's minute); up to
-  `@leyyo/queue-pgboss` 2.0.x of 2026-12-24 that was the default.
+  `@leyyo/queue-pgboss` 2.0.54 that was the default.
 - The connection goes through the transport policy of `@leyyo/core` (`transportPolicy`), as in
   `@leyyo/sql-postgres`: off loopback it needs TLS with the server's certificate verified, else it
   is refused with `leyyo.core.transport.refused`; on loopback (`localhost`, `127.0.0.1`, `::1`, a
