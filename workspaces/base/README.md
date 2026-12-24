@@ -908,14 +908,14 @@ The error classes the package defines.
 | -------------------------- | ------ | --------------------------- | ------------------------------------------------------------------------------ |
 | `QueueAuthenticationError` | 500    | `BaseError`                 | Queue connection {{connection}} refused the credentials or a grant ({{op}})    |
 | `QueueBatchError`          | 500    | `BaseError`                 | Queue connection {{connection}} failed some jobs of a batch ({{op}})           |
-| `QueueJobExpiredError`     | 410    | `GoneError`                 | A job of queue {{name}} is past its deadline ({{deadline}})                    |
-| `QueueJobInvalidError`     | 422    | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                            |
+| `QueueJobExpiredError`     | 410    | `GoneError`                 | A job of the {{name}} queue is past its deadline ({{deadline}})                |
+| `QueueJobInvalidError`     | 422    | `UnprocessableContentError` | A job of the {{name}} queue cannot be read ({{reason}})                        |
 | `QueueJobRejectedError`    | 400    | `BadRequestError`           | Queue connection {{connection}} refused jobs as they were sent ({{op}})        |
 | `QueueQuotaError`          | 429    | `TooManyRequestsError`      | Queue connection {{connection}} refused the call: a limit was reached ({{op}}) |
 | `QueueTimeoutError`        | 504    | `GatewayTimeoutError`       | Queue connection {{connection}} did not finish the call in time ({{op}})       |
 | `QueueTryFailedError`      | 500    | `BaseError`                 | {{reason}}                                                                     |
 | `QueueUnavailableError`    | 503    | `ServiceUnavailableError`   | Queue connection {{connection}} is unavailable ({{op}})                        |
-| `QueueWorkerStoppedError`  | 503    | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{connection}} stopped              |
+| `QueueWorkerStoppedError`  | 503    | `ServiceUnavailableError`   | The worker of the {{name}} queue on the {{connection}} connection stopped      |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
 (`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). An error of another area's connection a driver runs on (the database of pg-boss: `SqlUnavailableError`, `SqlTimeoutError`, `SqlQuotaError`, `SqlAuthenticationError`) becomes the queue's class, which names the queue connection and keeps that error as its cause, so a closed port of the queue's database reads `Queue connection main is unavailable (connect)`, never `SQL database main ...` (queue-t288). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).

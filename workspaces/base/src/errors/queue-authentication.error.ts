@@ -1,5 +1,6 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The queue server refused the credentials, the signature of the request or a grant the service
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Queue connection {{connection}} refused the credentials or a grant ({{op}})',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueAuthenticationError extends BaseError {}

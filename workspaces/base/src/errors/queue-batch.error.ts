@@ -1,5 +1,6 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The queue server took a batch but failed some of its jobs on its side (SQS entries without
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Queue connection {{connection}} failed some jobs of a batch ({{op}})',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueBatchError extends BaseError {}

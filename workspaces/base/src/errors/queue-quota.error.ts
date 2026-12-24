@@ -1,5 +1,6 @@
 import { ErrorDef, TooManyRequestsError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The queue server throttled a call or a quota of it was reached: too many requests, too many
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Queue connection {{connection}} refused the call: a limit was reached ({{op}})',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueQuotaError extends TooManyRequestsError {}

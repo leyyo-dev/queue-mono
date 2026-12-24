@@ -1,5 +1,6 @@
 import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The queue server could not be reached, the connection broke or it failed a call; retrying later
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Queue connection {{connection}} is unavailable ({{op}})',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueUnavailableError extends ServiceUnavailableError {}

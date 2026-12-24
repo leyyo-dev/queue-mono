@@ -1,5 +1,6 @@
 import { BadRequestError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The queue server refused jobs as they were sent: too large, an invalid body or attribute (SQS
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Queue connection {{connection}} refused jobs as they were sent ({{op}})',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueJobRejectedError extends BadRequestError {}

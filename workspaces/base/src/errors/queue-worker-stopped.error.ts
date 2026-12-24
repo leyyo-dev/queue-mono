@@ -1,5 +1,6 @@
 import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { QUEUE_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The worker of a job stopped (its `stop()` or the connection's `close()`) while the job's handler
@@ -7,6 +8,7 @@ import { FQN } from '../namespace.ts';
  * The try fails and the job is tried again while tries are left (503).
  */
 @ErrorDef(FQN, {
-  message: 'The worker of queue {{name}} on connection {{connection}} stopped',
+  message: 'The worker of the {{name}} queue on the {{connection}} connection stopped',
+  internalParams: QUEUE_INTERNAL_PARAMS,
 })
 export class QueueWorkerStoppedError extends ServiceUnavailableError {}
