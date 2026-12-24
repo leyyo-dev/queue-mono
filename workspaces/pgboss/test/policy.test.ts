@@ -79,18 +79,18 @@ describe.skipIf(server === undefined)('policies', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.queue.pgboss.debounce-needs-standard');
   });
 
-  test('[queue-t154] a queue expires a running job a minute after jobTimeoutMs and its grace, with the heartbeat given', async () => {
+  test('[queue-t154] a queue expires a running job a minute after jobTimeoutMs and its grace, with a heartbeat of 30 seconds by default', async () => {
     await database.connect();
     const queue = QueuePgboss.create('limits')
-      .configure({ ...options, schema, jobTimeoutMs: 120_000, heartbeatSeconds: 30 })
+      .configure({ ...options, schema, jobTimeoutMs: 120_000, heartbeatSeconds: 60 })
       .attach();
     await queue.connect();
     await queue.add('mails.send-limited', { data: {} });
     const found = await queue.native.getQueue('mails.send-limited');
     // 120 s, 6 s of grace (5 %) and the minute.
     assert.equal(found?.expireInSeconds, 186);
-    assert.equal(found.heartbeatSeconds, 30);
-    // A queue made with other limits takes the current ones.
+    assert.equal(found.heartbeatSeconds, 60);
+    // A queue made with other limits takes the current ones: the default heartbeat, then none.
     const later = QueuePgboss.create('limits-later')
       .configure({ ...options, schema, jobTimeoutMs: 60_000 })
       .attach();
@@ -98,6 +98,13 @@ describe.skipIf(server === undefined)('policies', () => {
     await later.add('mails.send-limited', { data: {} });
     const updated = await later.native.getQueue('mails.send-limited');
     assert.equal(updated?.expireInSeconds, 123);
-    assert.equal(updated.heartbeatSeconds ?? null, null);
+    assert.equal(updated.heartbeatSeconds, 30);
+    const off = QueuePgboss.create('limits-off')
+      .configure({ ...options, schema, jobTimeoutMs: 60_000, heartbeatSeconds: 0 })
+      .attach();
+    await off.connect();
+    await off.add('mails.send-limited', { data: {} });
+    const unbeaten = await off.native.getQueue('mails.send-limited');
+    assert.equal(unbeaten?.heartbeatSeconds ?? null, null);
   }, 30_000);
 });

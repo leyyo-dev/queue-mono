@@ -192,7 +192,7 @@ describe('sharing (dsr.5.5)', () => {
 });
 
 describe('expiry', () => {
-  test('[queue-t163] a running job expires a minute after its timeout and its grace', () => {
+  test('[queue-t163] a running job expires a minute after its timeout and its grace, and beats every 30 seconds unless 0 turns it off', () => {
     const limitsOf = (options: object): object => {
       const boss = QueuePgboss.create(`expiry${String(Math.random()).slice(2, 8)}`)
         .configure({ ...NOWHERE, ...options })
@@ -200,10 +200,14 @@ describe('expiry', () => {
       return (boss as unknown as { _limits(): object })._limits();
     };
     // 15 minutes, 45 s of grace (5 %), and the minute.
-    testMatch.same(limitsOf({}), { expireInSeconds: 900 + 45 + 60 });
-    testMatch.same(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000 }), {
+    testMatch.same(limitsOf({}), { expireInSeconds: 900 + 45 + 60, heartbeatSeconds: 30 });
+    testMatch.same(limitsOf({ jobTimeoutMs: 120_000, jobGraceMs: 30_000, heartbeatSeconds: 0 }), {
       expireInSeconds: 120 + 30 + 60,
     });
+    assert.throws(
+      () => limitsOf({ heartbeatSeconds: 5 }),
+      testMatch.error({ code: 'leyyo.queue.invalid-options' }),
+    );
   });
 });
 

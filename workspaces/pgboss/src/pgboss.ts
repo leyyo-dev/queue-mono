@@ -59,6 +59,9 @@ export type QueuePgbossNative = Omit<ConstructorOptions, keyof DatabaseOptions>;
  */
 const setupPolicies = new WeakMap<QueuePgboss, Readonly<Record<string, QueuePolicy>>>();
 
+/** The beat of a running job when none is given: a killed pod's job is taken again within it. */
+const DEFAULT_HEARTBEAT_SECONDS = 30;
+
 /**
  * The setup of `QueuePgboss`: `.configure(...)`, `.native(...)` with the options of pg-boss,
  * `.policies(...)`, `.attach()`.
@@ -306,8 +309,8 @@ class PgbossEventLedger implements EventLedger {
  * `@leyyo/sql-postgres`. pg-boss runs its statements through that pool and keeps its tables in its own
  * schema; workers look for jobs every `pollingIntervalSeconds`. Retry waits are whole seconds
  * (rounded up), and pg-boss keeps no progress. A running job is taken as lost (and tried again) a
- * minute after `jobTimeoutMs` and `jobGraceMs` (pg-boss's `expireInSeconds`), or sooner with `heartbeatSeconds`
- * when its worker stops beating: delivery is at least once.
+ * minute after `jobTimeoutMs` and `jobGraceMs` (pg-boss's `expireInSeconds`), or sooner when its
+ * worker stops beating (`heartbeatSeconds`, 30 by default): delivery is at least once.
  */
 export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbossConf> {
   private readonly _library: QueuePgbossNative;
@@ -1124,29 +1127,31 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
    * The expiry and the heartbeat of the queues: a job is taken as lost a minute after its
    * `jobTimeoutMs` and `jobGraceMs`, so the base fails a try that runs too long (after its grace)
    * before pg-boss gives it to another worker.
-   * @throws {DeveloperError} `leyyo.queue.invalid-options` for a heartbeat under 10 seconds.
+   * The heartbeat is 30 seconds by default (a killed pod's job is taken again within about half a
+   * minute, not after its expiry), off at 0.
+   * @throws {DeveloperError} `leyyo.queue.invalid-options` for a heartbeat under 10 seconds but 0.
    */
   private _limits(): { expireInSeconds: number; heartbeatSeconds?: number } {
-    const heartbeatSeconds = this.resolved().heartbeatSeconds;
+    const heartbeatSeconds = this.resolved().heartbeatSeconds ?? DEFAULT_HEARTBEAT_SECONDS;
     if (
-      heartbeatSeconds !== undefined &&
+      heartbeatSeconds !== 0 &&
       (!Number.isSafeInteger(heartbeatSeconds) || heartbeatSeconds < 10)
     ) {
       throw new DeveloperError(
         'leyyo.queue.invalid-options',
-        'heartbeatSeconds is an integer of at least 10',
+        'heartbeatSeconds is 0 or an integer of at least 10',
         {
           option: 'heartbeatSeconds',
           value: heartbeatSeconds,
           hint: 'pg-boss takes a heartbeat of at least 10 seconds; a worker beats at half of it.',
-          fix: 'Give heartbeatSeconds a whole number of 10 or more, e.g. .configure({ ..., heartbeatSeconds: 30 }), or leave it out.',
+          fix: 'Give heartbeatSeconds a whole number of 10 or more, e.g. .configure({ ..., heartbeatSeconds: 60 }), 0 to turn it off, or leave it out for 30.',
         },
       );
     }
     return {
       expireInSeconds:
         Math.ceil((this.jobTimeoutMs() + this.jobGraceMs()) / 1000) + EXPIRY_MARGIN_SECONDS,
-      ...(heartbeatSeconds === undefined ? {} : { heartbeatSeconds }),
+      ...(heartbeatSeconds === 0 ? {} : { heartbeatSeconds }),
     };
   }
 

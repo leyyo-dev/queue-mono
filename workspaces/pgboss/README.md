@@ -97,15 +97,15 @@ QueuePgboss.create('jobs')
   and its slot of `localConcurrency` until it ends or the worker stops; only then the job is
   failed (and tried again while tries are left). A try that outlives the expiry is taken as lost by pg-boss and may run
   again meanwhile.
-  `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, off by default) finds a dead
+  `heartbeatSeconds` (`QUEUE_PGBOSS_HEARTBEAT_SECONDS`, at least 10, 30 by default, `0` turns it off) finds a dead
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.
-- On the defaults the job of a killed pod waits long: about 16 minutes 45 seconds
-  (`QUEUE_PGBOSS_JOB_TIMEOUT_MS` 15 minutes, its grace of 45 seconds and pg-boss's minute) before
-  another worker takes it. Where pods are killed or replaced (Kubernetes, a deploy), set
-  `QUEUE_PGBOSS_HEARTBEAT_SECONDS` (`30`, say): the job is then lost once no beat came for
-  that long, at pg-boss's next maintenance round (nvl-t612 of leyyo/nest-vs-leyyo-mono passes
-  with `10`).
+- On the defaults the job of a killed pod is taken again once no beat came for 30 seconds, at
+  pg-boss's next maintenance round (nvl-t612 of leyyo/nest-vs-leyyo-mono passes with `10`). A
+  worker beats at half of it, one statement per running job every 15 seconds. With
+  `QUEUE_PGBOSS_HEARTBEAT_SECONDS=0` it waits for the expiry: about 16 minutes 45 seconds
+  (`QUEUE_PGBOSS_JOB_TIMEOUT_MS` 15 minutes, its grace of 45 seconds and pg-boss's minute); up to
+  `@leyyo/queue-pgboss` 2.0.x of 2026-12-24 that was the default.
 - The connection goes through the transport policy of `@leyyo/core` (`transportPolicy`), as in
   `@leyyo/sql-postgres`: off loopback it needs TLS with the server's certificate verified, else it
   is refused with `leyyo.core.transport.refused`; on loopback (`localhost`, `127.0.0.1`, `::1`, a
@@ -184,7 +184,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 
 | Code                                         | Message                                                                      |
 | -------------------------------------------- | ---------------------------------------------------------------------------- |
-| `leyyo.queue.invalid-options`                | heartbeatSeconds is an integer of at least 10                                |
+| `leyyo.queue.invalid-options`                | heartbeatSeconds is 0 or an integer of at least 10                           |
 | `leyyo.queue.pgboss.debounce-needs-standard` | Debounced jobs go to a queue whose policy is standard                        |
 | `leyyo.queue.pgboss.key-needs-exclusive`     | Jobs with a key go to a queue whose policy is exclusive (.policies({ ... })) |
 | `leyyo.queue.pgboss.policy-mismatch`         | The queue exists with another policy; pg-boss cannot change it               |

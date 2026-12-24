@@ -22,8 +22,9 @@ export interface QueuePgbossConf extends SqlPostgresOptions, QueueOptions {
   readonly isListening?: boolean | undefined;
   /**
    * Seconds within which a worker of pg-boss must beat for its running job (at least 10); a job
-   * without a beat in time is taken as lost and tried again, sooner than its expiry. Off by default:
-   * a lost job then waits for its expiry (`jobTimeoutMs` and `jobGraceMs` plus a minute).
+   * without a beat in time is taken as lost and tried again, sooner than its expiry. 30 by default;
+   * `0` turns it off, and a lost job then waits for its expiry (`jobTimeoutMs` and `jobGraceMs` plus
+   * a minute).
    */
   readonly heartbeatSeconds?: number | undefined;
 }
@@ -91,7 +92,7 @@ export class QueuePgbossConfig extends SqlPostgresConfig implements QueuePgbossC
    */
   @Field('leyyo.core.Integer | undefined')
   eventWindowMs: number | undefined;
-  /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; off when missing. */
+  /** `QUEUE_PGBOSS_HEARTBEAT_SECONDS`: a running job's beat, at least 10; 30 when missing, off at 0. */
   @Field('leyyo.core.Integer | undefined')
   heartbeatSeconds: number | undefined;
   /**
