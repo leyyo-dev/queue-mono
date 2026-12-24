@@ -221,13 +221,18 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     if (this._connection !== undefined) {
       return;
     }
-    const { url, prefix, commandTimeoutMs } = this.resolved();
+    const { url, prefix, commandTimeoutMs, insecure } = this.resolved();
     // Loaded on the first open: an application whose connection never opens never loads BullMQ.
     this._module ??= await import('bullmq');
     this._sdk ??= await import('@leyyo/cache-ioredis/sdk');
     // QUEUE_BULLMQ_COMMAND_TIMEOUT_MS limits the commands of the queue's own connection; a worker's
     // blocking connection has none (`work`).
-    const setup = CacheIoredis.create(this.name).configure({ url, prefix, commandTimeoutMs });
+    const setup = CacheIoredis.create(this.name).configure({
+      url,
+      prefix,
+      commandTimeoutMs,
+      insecure,
+    });
     const own = (this._library === undefined ? setup : setup.native(this._library)).$leyyo.build();
     const attached = cache.list().filter((c): c is CacheIoredis => c instanceof CacheIoredis);
     const shared = this.shareOf(own, attached);

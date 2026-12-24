@@ -410,3 +410,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
     - **Unlike the broker:** a queue has no payload check, so nothing is told of the jobs of a
       late connection.
     - **Not done here:** the shared helper in `@leyyo/core` that record-39 names.
+
+- **BullMQ on Redis Sentinel (cache-224, decided by proposal 2026-12-24).** Sentinel was named as
+  supported without a run. It works through the queue's own `.native({ sentinels, name })`; a shared
+  `CacheIoredis` on Sentinel is impossible, since sharing takes only connections without
+  `.native(...)`. The worker's connection (`_blocking`) is made from the options of the queue's, so it
+  keeps the sentinels, and so does BullMQ's `duplicate()`. No code was needed; queue-t350 runs a job
+  over an ordered failover and a frozen primary, and the README has the numbers and the loss.

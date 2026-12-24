@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.50 (2026-12-24)
+
+bullmq: a connection of its own takes insecure.reason; Redis Sentinel through .native(...), tested over a failover (cache-224)
+
 ## 2.0.49 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
