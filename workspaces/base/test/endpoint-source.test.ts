@@ -184,4 +184,18 @@ describe('endpoints read again for a late hook (leyyo/common-mono docs/hooks.md,
     await processor.stop();
     await item.close();
   });
+
+  test('[queue-t352] a declared queue stays known to a hook attached later after the connection wrote to more other queues than `maxQueues`', async () => {
+    const item = QueueMemory.create('bounded').configure({ maxQueues: 2 }).attach();
+    await item.connect();
+    item.declare('orders.order-shipped');
+    for (const name of ['orders.order-paid', 'orders.order-packed', 'orders.order-sent']) {
+      await item.add(name, { data: {} });
+    }
+    const declared: MessagingEndpoint[] = [];
+    sourceHooks.hook({ endpointDeclared: (e: MessagingEndpoint) => void declared.push(e) });
+    await testTool.settle();
+    testMatch.same(told(declared), ['writer orders.order-shipped']);
+    await item.close();
+  });
 });

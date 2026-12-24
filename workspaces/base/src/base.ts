@@ -252,13 +252,6 @@ interface QueueTurn {
   readonly halt: AbortController;
 }
 
-/** The producer side of a queue: the marker of its jobs, and whether `declare` named it. */
-interface QueueWriter {
-  readonly marker: () => void;
-  readonly policy: MessagingPolicy | undefined;
-  isDeclared: boolean;
-}
-
 /** A worker the hub may pause: its endpoint and how it starts again. */
 interface QueueReader {
   readonly endpoint: MessagingEndpointInput;
@@ -631,6 +624,8 @@ const MAX_JOB_GRACE_MS = 3_600_000;
 const CALL_TIMEOUT_MS = 120_000;
 /** The highest `callTimeoutMs`. */
 const MAX_CALL_TIMEOUT_MS = 3_600_000;
+/** The most declared queues a connection keeps for a late hook, as the endpoint memory of core. */
+const MAX_DECLARED = 10_000;
 /** The most queues a connection keeps something for without `maxQueues`. */
 const MAX_QUEUES = 1000;
 /** The highest `maxQueues`. */
@@ -832,8 +827,13 @@ export abstract class QueueBase<
   private _queueOutboxName: string = OUTBOX_DEFAULT_NAME;
   /** The events of the connection in memory, made at the first job with an `event-id` (`eventLedger`). */
   private _queueMemoryLedger: EventLedger | undefined;
-  /** The producer sides of the queues the connection added jobs to or declared (`_queueWriterOf`). */
-  private readonly _queueWriters: QueueCache<QueueWriter>;
+  /** The producer sides of the queues the connection added jobs to (`_queueWriterOf`). */
+  private readonly _queueWriters: QueueCache<() => void>;
+  /**
+   * The queues `declare` named, with their policies, for a hook attached later; apart from the
+   * markers, so writing to many other queues never drops one. At most `MAX_DECLARED`.
+   */
+  private readonly _queueDeclared = new Map<string, MessagingPolicy | undefined>();
   /** Grows with every close: an open that ends after a close closes the connection again. */
   private _queueEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
@@ -1513,7 +1513,7 @@ export abstract class QueueBase<
     }
     const jobs = inputs.map((i) => this._queueWire(i));
     const ids = await this._queueEnqueue(queue, jobs);
-    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target)).marker();
+    this._queueWriterOf(queue, messagingPolicyTool.policyOf(target))();
     return ids;
   }
 
@@ -1607,7 +1607,7 @@ export abstract class QueueBase<
     }
     for (const job of jobs) {
       const queue = messagingPolicyTool.nameOf(job.queue);
-      this._queueWriterOf(queue, messagingPolicyTool.policyOf(job.queue)).marker();
+      this._queueWriterOf(queue, messagingPolicyTool.policyOf(job.queue))();
     }
     return ids;
   }
@@ -1908,27 +1908,24 @@ export abstract class QueueBase<
     this._queueCheckName(queue);
     messagingPolicyTool.checkDeclared('queue', target, 'writer');
     const policy = messagingPolicyTool.policyOf(target);
-    // Kept with the writer of the queue, so a hook attached later still learns of it.
-    this._queueWriterOf(queue, policy).isDeclared = true;
+    // Kept, so a hook attached later still learns of it.
+    if (this._queueDeclared.size < MAX_DECLARED || this._queueDeclared.has(queue)) {
+      this._queueDeclared.set(queue, policy);
+    }
     messagingHookTool.declared(queueHooks, this._queueWriterEndpoint(queue, policy));
   }
 
   /**
-   * The producer side of a queue, made on its first add or by `declare`. At most `maxQueues` are
-   * kept, the least recently used dropped first; a dropped one is made again on the next add,
-   * and is no longer among the declared ones a hook attached later reads.
+   * The producer side of a queue, made on its first add. At most `maxQueues` are
+   * kept, the least recently used dropped first; a dropped one is made again on the next add.
    */
-  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): QueueWriter {
-    let writer = this._queueWriters.get(queue);
-    if (writer === undefined) {
-      writer = {
-        marker: messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy)),
-        policy,
-        isDeclared: false,
-      };
-      this._queueWriters.set(queue, writer);
+  private _queueWriterOf(queue: string, policy: MessagingPolicy | undefined): () => void {
+    let marker = this._queueWriters.get(queue);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(queueHooks, this._queueWriterEndpoint(queue, policy));
+      this._queueWriters.set(queue, marker);
     }
-    return writer;
+    return marker;
   }
 
   /** The endpoints of the living workers and of the declared writers; none after a close. */
@@ -1936,10 +1933,9 @@ export abstract class QueueBase<
     if (this._queueIsClosed) {
       return [];
     }
-    const writers = this._queueWriters
-      .entries()
-      .filter(([, writer]) => writer.isDeclared)
-      .map(([queue, writer]) => this._queueWriterEndpoint(queue, writer.policy));
+    const writers = [...this._queueDeclared].map(([queue, policy]) =>
+      this._queueWriterEndpoint(queue, policy),
+    );
     return [...[...this._queueReaders].map((r) => r.endpoint), ...writers];
   }
 

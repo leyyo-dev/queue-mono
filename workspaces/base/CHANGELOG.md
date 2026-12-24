@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.95 (2026-12-24)
+
+a declared writer is kept apart from the bounded writer cache, so a hook attached later always learns it; the late hook runs in the driver suite
+
 ## 2.0.94 (2026-12-24)
 
 READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists and checked with the others (broker-11)

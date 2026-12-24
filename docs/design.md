@@ -204,10 +204,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
   `$leyyo.endpoints()` of every attached connection (`queues.$leyyo.attached()`, which attaches
   no leftover setup) gives the endpoint of each living worker (`QueueReader.endpoint`) and its
   declared writers.
-  - The base kept no declared writer before: `declare` only told the hooks. No second list was
-    added for it: the per-queue cache of writer markers now holds `{ marker, policy, isDeclared }`
-    and `declare` marks the writer of its queue there. It is bounded by `maxQueues`; a declared
-    queue evicted from it is not read again. `QueueCache` got `entries()` for it.
+  - The base kept no declared writer before: `declare` only told the hooks. `declare` keeps its queues in a map of its own, apart from the bounded cache of writer
+    markers, so writing to more than `maxQueues` other queues never drops a declared one (until
+    2026-12-24 it was marked in that cache and lost with it). The map keeps at most 10,000, as
+    the endpoint memory of core. (queue-t352)
   - A closed connection gives nothing (`_queueIsClosed`, set by `close`, cleared by the next
     open); opened again it gives its declared writers again, as a broker does (queue-t349). The
     cache is not cleared at a close.
