@@ -178,28 +178,30 @@ QueueBullmq.create('orders')
 
 ## Environment variables
 
-| Key                                   | Type                 | Default                                 | Secret | Aliases |
-| ------------------------------------- | -------------------- | --------------------------------------- | ------ | ------- |
-| `QUEUE_BULLMQ_URL`                    | text                 | (required)                              | secret |         |
-| `QUEUE_BULLMQ_PREFIX`                 | text \| undefined    | (optional), else `CACHE_IOREDIS_PREFIX` |        |         |
-| `QUEUE_BULLMQ_KEY_PREFIX`             | text \| undefined    | (optional)                              |        |         |
-| `QUEUE_BULLMQ_RETRIES`                | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_RETRY_DELAY_MS`         | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_IS_BACKOFF`             | boolean \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_CALL_TIMEOUT_MS`        | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_MAX_QUEUES`             | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`     | boolean \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_JOB_TIMEOUT_MS`         | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_JOB_GRACE_MS`           | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_EVENT_WINDOW_MS`        | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS` | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`   | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`    | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_FAILED_KEEP_COUNT`      | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_LOCK_DURATION_MS`       | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_MAX_STALLED_COUNT`      | integer \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_EAGER`                  | boolean \| undefined | (optional)                              |        |         |
-| `QUEUE_BULLMQ_LISTENERS`              | boolean \| undefined | (optional)                              |        |         |
+| Key                                   | Type                 | Default                                                 | Secret | Aliases |
+| ------------------------------------- | -------------------- | ------------------------------------------------------- | ------ | ------- |
+| `QUEUE_BULLMQ_URL`                    | text                 | (required)                                              | secret |         |
+| `QUEUE_BULLMQ_PREFIX`                 | text \| undefined    | (optional), else `CACHE_IOREDIS_PREFIX`                 |        |         |
+| `QUEUE_BULLMQ_COMMAND_TIMEOUT_MS`     | integer              | `2000`, else `CACHE_IOREDIS_COMMAND_TIMEOUT_MS`         |        |         |
+| `QUEUE_BULLMQ_INSECURE_REASON`        | text \| undefined    | (optional), else `CACHE_IOREDIS_INSECURE_REASON`        |        |         |
+| `QUEUE_BULLMQ_KEY_PREFIX`             | text \| undefined    | (optional), else `CACHE_IOREDIS_KEY_PREFIX`             |        |         |
+| `QUEUE_BULLMQ_RETRIES`                | integer \| undefined | (optional), else `CACHE_IOREDIS_RETRIES`                |        |         |
+| `QUEUE_BULLMQ_RETRY_DELAY_MS`         | integer \| undefined | (optional), else `CACHE_IOREDIS_RETRY_DELAY_MS`         |        |         |
+| `QUEUE_BULLMQ_IS_BACKOFF`             | boolean \| undefined | (optional), else `CACHE_IOREDIS_IS_BACKOFF`             |        |         |
+| `QUEUE_BULLMQ_CALL_TIMEOUT_MS`        | integer \| undefined | (optional), else `CACHE_IOREDIS_CALL_TIMEOUT_MS`        |        |         |
+| `QUEUE_BULLMQ_MAX_QUEUES`             | integer \| undefined | (optional), else `CACHE_IOREDIS_MAX_QUEUES`             |        |         |
+| `QUEUE_BULLMQ_IS_BAGGAGE_TRUSTED`     | boolean \| undefined | (optional), else `CACHE_IOREDIS_IS_BAGGAGE_TRUSTED`     |        |         |
+| `QUEUE_BULLMQ_JOB_TIMEOUT_MS`         | integer \| undefined | (optional), else `CACHE_IOREDIS_JOB_TIMEOUT_MS`         |        |         |
+| `QUEUE_BULLMQ_JOB_GRACE_MS`           | integer \| undefined | (optional), else `CACHE_IOREDIS_JOB_GRACE_MS`           |        |         |
+| `QUEUE_BULLMQ_EVENT_WINDOW_MS`        | integer \| undefined | (optional), else `CACHE_IOREDIS_EVENT_WINDOW_MS`        |        |         |
+| `QUEUE_BULLMQ_COMPLETED_KEEP_SECONDS` | integer \| undefined | (optional), else `CACHE_IOREDIS_COMPLETED_KEEP_SECONDS` |        |         |
+| `QUEUE_BULLMQ_COMPLETED_KEEP_COUNT`   | integer \| undefined | (optional), else `CACHE_IOREDIS_COMPLETED_KEEP_COUNT`   |        |         |
+| `QUEUE_BULLMQ_FAILED_KEEP_SECONDS`    | integer \| undefined | (optional), else `CACHE_IOREDIS_FAILED_KEEP_SECONDS`    |        |         |
+| `QUEUE_BULLMQ_FAILED_KEEP_COUNT`      | integer \| undefined | (optional), else `CACHE_IOREDIS_FAILED_KEEP_COUNT`      |        |         |
+| `QUEUE_BULLMQ_LOCK_DURATION_MS`       | integer \| undefined | (optional), else `CACHE_IOREDIS_LOCK_DURATION_MS`       |        |         |
+| `QUEUE_BULLMQ_MAX_STALLED_COUNT`      | integer \| undefined | (optional), else `CACHE_IOREDIS_MAX_STALLED_COUNT`      |        |         |
+| `QUEUE_BULLMQ_EAGER`                  | boolean \| undefined | (optional), else `CACHE_IOREDIS_EAGER`                  |        |         |
+| `QUEUE_BULLMQ_LISTENERS`              | boolean \| undefined | (optional), else `CACHE_IOREDIS_LISTENERS`              |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -211,10 +213,11 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                       | Message                                     |
-| -------------------------- | ------------------------------------------- |
-| `leyyo.queue.bullmq.proxy` | BullMQ cannot run behind a Redis proxy      |
-| `leyyo.queue.not-open`     | The BullMQ queue works once it is connected |
+| Code                            | Message                                                                        |
+| ------------------------------- | ------------------------------------------------------------------------------ |
+| `leyyo.queue.bullmq.flow-slots` | A flow on a Redis Cluster keeps its jobs in one queue                          |
+| `leyyo.queue.bullmq.proxy`      | BullMQ cannot run behind a Redis proxy                                         |
+| `leyyo.queue.invalid-options`   | \<option> is an integer of at least \<least> / \<option> is a positive integer |
 
 ## Literals
 

@@ -905,17 +905,18 @@ the same key of a connection (`QUEUE_{DRIVER}_EAGER`, `QUEUE_{DRIVER}_LISTENERS`
 
 The error classes the package defines.
 
-| Error                      | Extends                     | Message                                                                        |
-| -------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
-| `QueueUnavailableError`    | `ServiceUnavailableError`   | Queue connection {{connection}} is unavailable ({{op}})                        |
-| `QueueAuthenticationError` | `BaseError`                 | Queue connection {{connection}} refused the credentials or a grant ({{op}})    |
-| `QueueQuotaError`          | `TooManyRequestsError`      | Queue connection {{connection}} refused the call: a limit was reached ({{op}}) |
-| `QueueTimeoutError`        | `GatewayTimeoutError`       | Queue connection {{connection}} did not finish the call in time ({{op}})       |
-| `QueueJobRejectedError`    | `BadRequestError`           | Queue connection {{connection}} refused jobs as they were sent ({{op}})        |
-| `QueueBatchError`          | `BaseError`                 | Queue connection {{connection}} failed some jobs of a batch ({{op}})           |
-| `QueueWorkerStoppedError`  | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{connection}} stopped              |
-| `QueueJobInvalidError`     | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                            |
-| `QueueJobExpiredError`     | `GoneError`                 | A job of queue {{name}} is past its deadline ({{deadline}})                    |
+| Error                      | Status | Extends                     | Message                                                                        |
+| -------------------------- | ------ | --------------------------- | ------------------------------------------------------------------------------ |
+| `QueueAuthenticationError` | 500    | `BaseError`                 | Queue connection {{connection}} refused the credentials or a grant ({{op}})    |
+| `QueueBatchError`          | 500    | `BaseError`                 | Queue connection {{connection}} failed some jobs of a batch ({{op}})           |
+| `QueueJobExpiredError`     | 410    | `GoneError`                 | A job of queue {{name}} is past its deadline ({{deadline}})                    |
+| `QueueJobInvalidError`     | 422    | `UnprocessableContentError` | A job of queue {{name}} cannot be read ({{reason}})                            |
+| `QueueJobRejectedError`    | 400    | `BadRequestError`           | Queue connection {{connection}} refused jobs as they were sent ({{op}})        |
+| `QueueQuotaError`          | 429    | `TooManyRequestsError`      | Queue connection {{connection}} refused the call: a limit was reached ({{op}}) |
+| `QueueTimeoutError`        | 504    | `GatewayTimeoutError`       | Queue connection {{connection}} did not finish the call in time ({{op}})       |
+| `QueueTryFailedError`      | 500    | `BaseError`                 | {{reason}}                                                                     |
+| `QueueUnavailableError`    | 503    | `ServiceUnavailableError`   | Queue connection {{connection}} is unavailable ({{op}})                        |
+| `QueueWorkerStoppedError`  | 503    | `ServiceUnavailableError`   | The worker of queue {{name}} on connection {{connection}} stopped              |
 
 Only `QueueUnavailableError` marks an optional connection down. Refused credentials or grants
 (`QueueAuthenticationError`, 500), a call the server throttled or a quota it reached (`QueueQuotaError`, 429), a call that timed out (`QueueTimeoutError`, 504), jobs the server refused as they were sent (`QueueJobRejectedError`, 400) and jobs of a batch it failed on its side (`QueueBatchError`, 500) fail that call only; each driver maps its library's errors to them (`errorClassOf`). An error of another area's connection a driver runs on (the database of pg-boss: `SqlUnavailableError`, `SqlTimeoutError`, `SqlQuotaError`, `SqlAuthenticationError`) becomes the queue's class, which names the queue connection and keeps that error as its cause, so a closed port of the queue's database reads `Queue connection main is unavailable (connect)`, never `SQL database main ...` (queue-t288). A received job that cannot be read as it is (a `data-version` that is not a positive integer) fails for good with `QueueJobInvalidError` (422), its reason in `listFailed`, and never reaches the handler (queue-t126, queue-t249).
@@ -958,55 +959,53 @@ the config is loaded for a connection that reads its config.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                         | Message                                                                                          |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `leyyo.queue.ambiguous-share`                | Several connections have the parameters of this queue connection                                 |
-| `leyyo.core.connections.inbound-on-outbound` | ${user} takes calls or messages through ${this.area} ${this.name}, whose driver only makes calls |
-| `leyyo.core.setup.attached`                  | This queue setup is already attached; create a new one                                           |
-| `leyyo.queue.debounce-with-throttle`         | A key is either throttled or debounced                                                           |
-| `leyyo.queue.debounce-without-key`           | A debounce needs a key                                                                           |
-| `leyyo.queue.delay-too-long`                 | The ${this.tech} driver keeps a job waiting at most ${String(max)} ms                            |
-| `leyyo.queue.duplicate-name`                 | A queue connection of this name is already attached                                              |
-| `leyyo.queue.duplicate-queue`                | ${name} is run by both ${other} and ${target}                                                    |
-| `leyyo.queue.duplicate-worker`               | The lazy worker ${fqn} is declared twice                                                         |
-| `leyyo.queue.eager-request`                  | ${driver} (${this.name}) opens a client per request, so it cannot open at start                  |
-| `leyyo.queue.invalid-flow`                   | Invalid flow: ${reason}                                                                          |
-| `leyyo.queue.invalid-data-version`           | A data version is a positive integer                                                             |
-| `leyyo.queue.invalid-name`                   | A queue connection name is kebab-case                                                            |
-| `leyyo.queue.invalid-options`                | concurrency is a positive integer                                                                |
-| `leyyo.queue.no-cancel`                      | The ${this.tech} driver cannot take a job out of its queue                                       |
-| `leyyo.queue.invalid-progress`               | A progress is from 0 to 100                                                                      |
-| `leyyo.queue.invalid-queue`                  | A queue is <domain>.<command> in kebab-case                                                      |
-| `leyyo.queue.invalid-worker`                 | Invalid FQN of a lazy worker: ${worker}                                                          |
-| `leyyo.queue.lazy-after-start`               | The lazy worker ${fqn} is declared after the workers were prepared                               |
-| `leyyo.queue.lazy-declared-twice`            | The lazy worker ${fqn} declares ${[...options].join(', ')} on its class too                      |
-| `leyyo.queue.lazy-load-failed`               | The lazy worker ${worker} could not be loaded                                                    |
-| `leyyo.queue.lazy-not-a-worker`              | The lazy worker ${fqn} is not a class of @Worker                                                 |
-| `leyyo.queue.lazy-queues-mismatch`           | The queues of the lazy worker ${fqn} differ from the @OnJob methods of its class                 |
-| `leyyo.queue.lazy-without-unit`              | The lazy worker ${worker} is the entry of no unit                                                |
-| `leyyo.queue.missing-options`                | A queue setup needs .configure(...) before .attach()                                             |
-| `leyyo.queue.no-debounce`                    | The ${this.tech} driver has no debounce                                                          |
-| `leyyo.queue.no-enqueue`                     | @Dispatcher ${cls.name} has no @Enqueue methods                                                  |
-| `leyyo.queue.no-failed-jobs`                 | The ${this.tech} driver has no failed jobs                                                       |
-| `leyyo.queue.no-flows`                       | The ${this.tech} driver has no flows                                                             |
-| `leyyo.queue.no-groups`                      | The ${this.tech} driver has no groups                                                            |
-| `leyyo.queue.no-key-windows`                 | The ${this.tech} driver has no key windows                                                       |
-| `leyyo.queue.outbox-isolated`                | An isolated worker adds no job in a transaction                                                  |
-| `leyyo.queue.no-job-state`                   | The ${this.tech} driver cannot tell where a job is                                               |
-| `leyyo.queue.no-priority`                    | The ${this.tech} driver takes jobs in the order they come                                        |
-| `leyyo.queue.no-progress`                    | The ${this.tech} driver keeps no progress                                                        |
-| `leyyo.queue.no-push-worker`                 | No worker runs the jobs of ${name}                                                               |
-| `leyyo.queue.no-queues`                      | workers.lazy takes at least one queue                                                            |
-| `leyyo.queue.no-rate-limit`                  | The ${this.tech} driver has no rate limit                                                        |
-| `leyyo.queue.no-unique-key`                  | The ${this.tech} driver keeps no unique keys                                                     |
-| `leyyo.queue.not-a-dispatcher`               | An @Enqueue method runs only in a @Dispatcher class                                              |
-| `leyyo.queue.not-found`                      | No queue connection of this name                                                                 |
-| `leyyo.queue.not-push`                       | The worker takes its jobs from the queue itself                                                  |
-| `leyyo.core.setup.repeated-option`           | .${method}() can be called once on a queue setup                                                 |
-| `leyyo.queue.request-inbound`                | The worker ${name} takes its messages on ${connection}, which opens a client per request         |
-| `leyyo.queue.request-inbound`                | ${driver} (${this.name}) opens a client per request, so process cannot pull on it                |
-| `leyyo.queue.reserved-header`                | The connection writes this header                                                                |
-| `leyyo.queue.unsupported-scope`              | ${driver} (${this.name}) does not run with the connection scope ${scope}                         |
+| Code                                 | Message                                                                                                                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `leyyo.queue.ambiguous-share`        | Several connections have the parameters of this queue connection                                                                                                                                  |
+| `leyyo.queue.debounce-with-throttle` | A key is either throttled or debounced                                                                                                                                                            |
+| `leyyo.queue.debounce-without-key`   | A debounce needs a key                                                                                                                                                                            |
+| `leyyo.queue.delay-too-long`         | The \<tech> driver keeps a job waiting at most \<max> ms                                                                                                                                          |
+| `leyyo.queue.duplicate-name`         | A queue connection of this name is already attached                                                                                                                                               |
+| `leyyo.queue.duplicate-queue`        | \<name> is run by both \<other> and \<target>                                                                                                                                                     |
+| `leyyo.queue.duplicate-worker`       | The lazy worker \<fqn> is declared twice / The worker \<record.fqn> is marked @Lazy() and declared with workers.lazy as well                                                                      |
+| `leyyo.queue.eager-request`          | \<driver> (\<name>) opens a client per request, so it cannot open at start                                                                                                                        |
+| `leyyo.queue.invalid-data-version`   | A data version is a positive integer                                                                                                                                                              |
+| `leyyo.queue.invalid-flow`           | Invalid flow: \<reason>                                                                                                                                                                           |
+| `leyyo.queue.invalid-name`           | A queue connection name is kebab-case                                                                                                                                                             |
+| `leyyo.queue.invalid-options`        | A job id is a non-empty string / ids are a list of at most 1000 job ids / concurrency is a positive integer / 12 more                                                                             |
+| `leyyo.queue.invalid-progress`       | A progress is from 0 to 100                                                                                                                                                                       |
+| `leyyo.queue.invalid-queue`          | A queue is \<domain>.\<command> in kebab-case                                                                                                                                                     |
+| `leyyo.queue.invalid-worker`         | Invalid FQN of a lazy worker: \<worker>                                                                                                                                                           |
+| `leyyo.queue.lazy-after-start`       | The lazy worker \<fqn> is declared after the workers were prepared                                                                                                                                |
+| `leyyo.queue.lazy-declared-twice`    | The lazy worker \<fqn> declares \<…> on its class too                                                                                                                                             |
+| `leyyo.queue.lazy-load-failed`       | The lazy worker \<worker> could not be loaded                                                                                                                                                     |
+| `leyyo.queue.lazy-not-a-worker`      | The lazy worker \<fqn> is not a class of @Worker / The isolated worker \<fqn> is not a class of @Worker                                                                                           |
+| `leyyo.queue.lazy-queues-mismatch`   | The class of the lazy worker \<fqn> runs no \<name> / The queues of the lazy worker \<fqn> differ from the @OnJob methods of its class / The class of the isolated worker \<fqn> runs no \<queue> |
+| `leyyo.queue.lazy-without-unit`      | The lazy worker \<worker> is the entry of no unit                                                                                                                                                 |
+| `leyyo.queue.missing-options`        | A queue setup needs .configure(...) before .attach()                                                                                                                                              |
+| `leyyo.queue.no-cancel`              | The \<tech> driver cannot take a job out of its queue                                                                                                                                             |
+| `leyyo.queue.no-debounce`            | The \<tech> driver has no debounce of a key                                                                                                                                                       |
+| `leyyo.queue.no-enqueue`             | @Dispatcher \<cls.name> has no @Enqueue methods                                                                                                                                                   |
+| `leyyo.queue.no-failed-jobs`         | The \<tech> driver cannot list failed jobs                                                                                                                                                        |
+| `leyyo.queue.no-flows`               | The \<tech> driver has no flows                                                                                                                                                                   |
+| `leyyo.queue.no-groups`              | The \<tech> driver has no job groups                                                                                                                                                              |
+| `leyyo.queue.no-job-state`           | The \<tech> driver cannot tell where a job is                                                                                                                                                     |
+| `leyyo.queue.no-key-windows`         | The \<tech> driver has no throttle of a key                                                                                                                                                       |
+| `leyyo.queue.no-priority`            | The \<tech> driver takes jobs in the order they come                                                                                                                                              |
+| `leyyo.queue.no-progress`            | The \<tech> driver keeps no progress                                                                                                                                                              |
+| `leyyo.queue.no-push-worker`         | No worker runs the jobs of \<name>                                                                                                                                                                |
+| `leyyo.queue.no-queues`              | workers.lazy takes at least one queue / The record of the lazy worker \<record.fqn> has no queue                                                                                                  |
+| `leyyo.queue.no-rate-limit`          | The \<tech> driver has no rate limit                                                                                                                                                              |
+| `leyyo.queue.no-unique-key`          | The \<tech> driver keeps no unique keys                                                                                                                                                           |
+| `leyyo.queue.not-a-dispatcher`       | An @Enqueue method runs only in a @Dispatcher class                                                                                                                                               |
+| `leyyo.queue.not-found`              | No queue connection of this name                                                                                                                                                                  |
+| `leyyo.queue.not-open`               | The \<tech> queue works once it is connected                                                                                                                                                      |
+| `leyyo.queue.not-push`               | The worker takes its jobs from the queue itself                                                                                                                                                   |
+| `leyyo.queue.outbox-isolated`        | An isolated worker adds no job in a transaction                                                                                                                                                   |
+| `leyyo.queue.relayed-connection`     | The queue connection \<name> is open only on the main thread, so \<call> cannot run in an isolated worker                                                                                         |
+| `leyyo.queue.request-inbound`        | \<driver> (\<name>) opens a client per request, so process cannot pull on it / The worker \<name> takes its messages on \<connection>, which opens a client per request                           |
+| `leyyo.queue.reserved-header`        | The connection writes this header                                                                                                                                                                 |
+| `leyyo.queue.unsupported-scope`      | \<driver> (\<name>) does not run with the connection scope \<scope>                                                                                                                               |
 
 ## Literals
 

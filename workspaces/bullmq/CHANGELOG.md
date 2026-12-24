@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.51 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists and checked with the others (broker-11)
+
 ## 2.0.50 (2026-12-24)
 
 bullmq: a connection of its own takes insecure.reason; Redis Sentinel through .native(...), tested over a failover (cache-224)

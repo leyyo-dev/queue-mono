@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.94 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists and checked with the others (broker-11)
+
 ## 2.0.93 (2026-12-23)
 
 a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)

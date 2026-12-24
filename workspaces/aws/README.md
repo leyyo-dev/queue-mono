@@ -110,9 +110,9 @@ false` (`QUEUE_AWS_LISTENERS=off`, or `QUEUE_LISTENERS`) holds its workers back 
 | Key                                 | Type                 | Default    | Secret | Aliases                                    |
 | ----------------------------------- | -------------------- | ---------- | ------ | ------------------------------------------ |
 | `QUEUE_AWS_REGION`                  | text \| undefined    | (optional) |        | `AWS_REGION`                               |
-| `QUEUE_AWS_ACCESS_KEY_ID`           | text \| undefined    | (optional) | yes    |                                            |
-| `QUEUE_AWS_SECRET_ACCESS_KEY`       | text \| undefined    | (optional) | yes    |                                            |
-| `QUEUE_AWS_SESSION_TOKEN`           | text \| undefined    | (optional) | yes    |                                            |
+| `QUEUE_AWS_ACCESS_KEY_ID`           | text \| undefined    | (optional) | secret |                                            |
+| `QUEUE_AWS_SECRET_ACCESS_KEY`       | text \| undefined    | (optional) | secret |                                            |
+| `QUEUE_AWS_SESSION_TOKEN`           | text \| undefined    | (optional) | secret |                                            |
 | `QUEUE_AWS_PROFILE`                 | text \| undefined    | (optional) |        |                                            |
 | `QUEUE_AWS_ROLE_ARN`                | text \| undefined    | (optional) |        |                                            |
 | `QUEUE_AWS_ROLE_SESSION_NAME`       | text \| undefined    | (optional) |        |                                            |
@@ -141,11 +141,10 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                            | Message                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------- |
-| `leyyo.queue.aws.fifo-delay`    | An SQS FIFO queue delays no single job                                          |
-| `leyyo.queue.aws.name-too-long` | An SQS queue name is at most ${String(MAX_NAME)} characters, ${FAILED} included |
-| `leyyo.queue.not-open`          | The SQS queue works once it is connected                                        |
+| Code                            | Message                                                       |
+| ------------------------------- | ------------------------------------------------------------- |
+| `leyyo.queue.aws.fifo-delay`    | An SQS FIFO queue delays no single job                        |
+| `leyyo.queue.aws.name-too-long` | An SQS queue name is at most 80 characters, --failed included |
 
 ## Literals
 
