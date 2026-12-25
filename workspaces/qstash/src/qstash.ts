@@ -30,6 +30,12 @@ export class QueueQstashSetup extends QueueSetup<QueueQstash, QueueQstashOptions
 const ROUTE = '/leyyo/queue/qstash';
 /** The prefix of the job's headers among the headers of a delivery (`Upstash-Forward-` strips its own). */
 const HEADER = 'leyyo-h-';
+/** The header of a delivery with the job's own wait between tries, for an answer without a worker. */
+const WAIT_HEADER = 'leyyo-retry-delay';
+/** The least wait asked for a delivery that finds no worker, in seconds: each one costs a try. */
+const NO_WORKER_WAIT_SECONDS = 60;
+/** The longest wait QStash takes from an answer, in seconds. */
+const MAX_WAIT_SECONDS = 86_400;
 /** The answer that tells QStash not to try a job again. */
 const NON_RETRYABLE = 489;
 
@@ -66,7 +72,7 @@ class QueueQstashRoute {}
  * (`Upstash-Signature`, a JWT under the signing keys, `qstash` of `@leyyo/webhook-signature`),
  * runs the job in the worker of its queue, and answers QStash: 200 when it succeeded, 500 to try it
  * again, 489 with `Upstash-NonRetryable-Error` when it failed for good, 503 when no worker of the
- * queue runs here. QStash keeps the retries, their waits and the delays; the worker's
+ * queue runs here, with a `Retry-After` of at least a minute: QStash counts that delivery as a try. QStash keeps the retries, their waits and the delays; the worker's
  * `concurrency` is kept in the process, a delivery past it waiting for a slot. QStash has no
  * priorities, no progress, no unique keys of this meaning and no way to read a job.
  */
@@ -292,6 +298,7 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
       'Upstash-Retry-Delay': job.isBackoff
         ? `${String(job.retryDelayMs)} * pow(2, retried)`
         : String(job.retryDelayMs),
+      [`Upstash-Forward-${WAIT_HEADER}`]: `${String(job.retryDelayMs)}${job.isBackoff ? ';backoff' : ''}`,
     };
     if (job.delayMs > 0) {
       headers['Upstash-Delay'] = `${String(Math.ceil(job.delayMs / 1000))}s`;
@@ -342,8 +349,14 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
     const route = this._routes.get(queue);
     const worker = route === undefined ? undefined : await this._slot(route);
     if (route === undefined || worker === undefined) {
-      // No worker here: QStash tries again later, when one may run.
-      return this._reply(503);
+      // No worker here (paused, stopping, held back): QStash tries again later, when one may run. It
+      // counts this try, so the wait is long enough for a resume, never shorter than the job's own.
+      log.warn('a qstash delivery found no worker; it costs the job a try', {
+        queue: this.name,
+        name: queue,
+        jobId: request.headers['upstash-message-id'],
+      });
+      return this._reply(503, { 'Retry-After': String(this._noWorkerWait(request)) });
     }
     const run = this._run(worker, request);
     worker.running.add(run);
@@ -361,6 +374,21 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
     }
   }
 
+  /** The wait asked for a delivery without a worker, in seconds. */
+  private _noWorkerWait(request: HttpRequest): number {
+    const [delay = '', isBackoff] = (request.headers[WAIT_HEADER] ?? '').split(';');
+    const delayMs = this._countOf(delay);
+    const retried = this._countOf(request.headers['upstash-retried']);
+    const ownMs = isBackoff === undefined ? delayMs : delayMs * 2 ** retried;
+    return Math.min(MAX_WAIT_SECONDS, Math.max(NO_WORKER_WAIT_SECONDS, Math.ceil(ownMs / 1000)));
+  }
+
+  /** A count of a header; 0 without one or for anything else. */
+  private _countOf(value: string | undefined): number {
+    const count = Number(value ?? '0');
+    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+  }
+
   /** Runs the job of a delivery; a timed-out handler keeps its slot until it ends. */
   private async _run(worker: QueueWorker, request: HttpRequest): Promise<JobOutcome> {
     const headers: Record<string, string> = {};
@@ -369,14 +397,12 @@ export class QueueQstash extends QueueBase<HttpClient, QueueQstashOptions> {
         headers[name.slice(HEADER.length)] = value;
       }
     }
-    const retried = Number(request.headers['upstash-retried'] ?? '0');
-    const retries = Number(request.headers['upstash-retries'] ?? '0');
     const outcome = await worker.options.onJob({
       id: request.headers['upstash-message-id'] ?? '',
       value: new TextDecoder().decode(request.rawBody ?? new Uint8Array()),
       headers,
-      attempt: (Number.isSafeInteger(retried) ? retried : 0) + 1,
-      retries: Number.isSafeInteger(retries) ? retries : 0,
+      attempt: this._countOf(request.headers['upstash-retried']) + 1,
+      retries: this._countOf(request.headers['upstash-retries']),
     });
     if (!outcome.isOk && outcome.overrun !== undefined) {
       await outcome.overrun;

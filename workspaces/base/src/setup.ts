@@ -170,9 +170,13 @@ export class QueueSetup<D extends QueueBase, O extends object, C extends object 
     this._leyyo ??= {
       build: () => {
         this._assertOpen();
-        const queue = this._build();
-        queues.$leyyo.untrack(this);
-        return queue;
+        // Also when the build fails: the caller has the error, and the pool must not build this
+        // connection of another area again and report it at its next read.
+        try {
+          return this._build();
+        } finally {
+          queues.$leyyo.untrack(this);
+        }
       },
     };
     return this._leyyo;

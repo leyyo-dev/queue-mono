@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.97 (2026-12-25)
+
+queue: leases, tries and poison jobs hold in every driver; outgoing calls end with the job's time
+
 ## 2.0.95 (2026-12-24)
 
 a declared writer is kept apart from the bounded writer cache, so a hook attached later always learns it; the late hook runs in the driver suite

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { createServer, type Socket } from 'node:net';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { strict as assert } from 'node:assert';
 import { afterEach, test, vi } from 'vitest';
 import { PgBoss } from 'pg-boss';
@@ -21,6 +21,42 @@ function stubStart(): void {
   });
   vi.spyOn(SqlPostgres.prototype, 'connect').mockResolvedValue(undefined);
 }
+
+test('[queue-t363] an open its caller aborts ends while the database does not answer', async () => {
+  // Takes the connection and never says a word.
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const queue = QueuePgboss.create('silent')
+    .configure({ host: '127.0.0.1', port, database: 'app', user: 'user', callTimeoutMs: 5000 })
+    .attach();
+  const controller = new AbortController();
+  const connecting = queue.connect(controller.signal).catch((e: unknown) => e);
+  try {
+    await vi.waitFor(() => {
+      assert.equal(sockets.size, 1);
+    });
+    controller.abort();
+    assert.ok((await connecting) instanceof QueueUnavailableError);
+    // The next open is a new one, not a wait for the first.
+    const again = new AbortController();
+    const next = queue.connect(again.signal).catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      assert.equal(sockets.size, 2);
+    });
+    again.abort();
+    assert.ok((await next) instanceof QueueUnavailableError);
+  } finally {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    server.close();
+  }
+});
 
 test('[queue-t304] pg-boss shutdown destroys a socket stalled on LISTEN', async () => {
   const request = Promise.withResolvers<Socket>();

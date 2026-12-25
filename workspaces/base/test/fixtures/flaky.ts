@@ -64,6 +64,8 @@ export class FlakyQueue extends QueueMemory {
 /** A memory queue whose jobs carry `lease` as their `leaseLost` signal, as a driver that loses it. */
 export class LeasedQueue extends QueueMemory {
   readonly lease = new AbortController();
+  /** Whether `lease` aborts because the worker stops, as a driver that is forced to stop. */
+  isStopped = false;
 
   /** The setup of a leased queue. */
   static leased(name?: string): QueueSetup<LeasedQueue, QueueMemoryOptions> {
@@ -77,7 +79,12 @@ export class LeasedQueue extends QueueMemory {
   protected override work(options: WireProcessOptions): Promise<WireProcessor> {
     return super.work({
       ...options,
-      onJob: (job) => options.onJob({ ...job, leaseLost: this.lease.signal }),
+      onJob: (job) =>
+        options.onJob({
+          ...job,
+          leaseLost: this.lease.signal,
+          isLeaseStopped: () => this.isStopped,
+        }),
     });
   }
 }

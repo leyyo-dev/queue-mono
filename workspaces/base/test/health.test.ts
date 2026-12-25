@@ -40,6 +40,8 @@ class RefusingQueue extends QueueMemory {
   failAdd: Error | undefined;
   /** When set, an add waits for it. */
   addGate: Promise<void> | undefined;
+  /** Whether an open goes on after its abort, as a driver that cannot end one does. */
+  isDeaf = false;
   /** When set, an open waits for it. */
   openGate: Promise<void> | undefined;
   /** When set, a worker starts once it settles. */
@@ -69,8 +71,14 @@ class RefusingQueue extends QueueMemory {
     return super.enqueue(queue, jobs);
   }
 
-  protected override async open(): Promise<void> {
-    await this.openGate;
+  protected override async open(signal?: AbortSignal): Promise<void> {
+    const aborted = new Promise<never>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        reject(new QueueUnavailableError({ connection: this.name, driver: this.tech }));
+      });
+    });
+    aborted.catch(() => undefined);
+    await (this.isDeaf ? this.openGate : Promise.race([this.openGate, aborted]));
     await super.open();
   }
 
@@ -298,6 +306,7 @@ describe('the time limit of a call', () => {
   test('[queue-t81] a ping past callTimeoutMs fails with QueueTimeoutError; an open past it leaves the connection open once it ends', async () => {
     const jobs = RefusingQueue.refusing('slow').configure({ callTimeoutMs: 20 }).attach();
     let open: () => void = () => undefined;
+    jobs.isDeaf = true;
     jobs.openGate = new Promise((resolve) => {
       open = resolve;
     });
@@ -311,6 +320,44 @@ describe('the time limit of a call', () => {
     jobs.pingGate = undefined;
     await jobs.ping();
     await jobs.close();
+  });
+
+  test('[queue-t366] an open that hangs is given up at callTimeoutMs, so the next call opens again', async () => {
+    const jobs = RefusingQueue.refusing('hung-open').configure({ callTimeoutMs: 50 }).attach();
+    jobs.openGate = new Promise(() => undefined);
+    await assert.rejects(jobs.connect(), QueueTimeoutError);
+    // The network is back.
+    jobs.openGate = undefined;
+    await jobs.connect();
+    assert.equal(jobs.isConnected, true);
+    await jobs.close();
+  });
+
+  test('[queue-t361] an open its caller aborts fails at once and ends the open of the driver, so the next one opens again', async () => {
+    const jobs = RefusingQueue.refusing('aborted').configure({ callTimeoutMs: 5000 }).attach();
+    jobs.openGate = new Promise(() => undefined);
+    const controller = new AbortController();
+    const connecting = testTool.rejectionOf(jobs.connect(controller.signal));
+    await testTool.settle(5);
+    controller.abort();
+    const error = await Promise.race([connecting, testTool.settle(500)]);
+    assert.ok(error instanceof QueueUnavailableError);
+    // Aborted before it begins: nothing is opened.
+    await assert.rejects(jobs.connect(controller.signal), QueueUnavailableError);
+    jobs.openGate = undefined;
+    await jobs.connect();
+    assert.equal(jobs.isConnected, true);
+    await jobs.close();
+  });
+
+  test('[queue-t362] the host hands the deadline of a shared open to the connection', async () => {
+    config.load({ sources: [testTool.source()] });
+    const jobs = RefusingQueue.refusing('shared').configure({ eager: true }).attach();
+    const connect = vi.spyOn(jobs, 'connect');
+    const host = new QueueHost();
+    await host.connect();
+    assert.ok(connect.mock.calls[0]?.[0] instanceof AbortSignal);
+    await host.close();
   });
 
   test('[queue-t82] callTimeoutMs 0 turns the limit off; callTimeoutMs and maxQueues out of their range are refused', async () => {

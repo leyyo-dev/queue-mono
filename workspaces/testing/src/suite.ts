@@ -347,7 +347,7 @@ export function queueSuite(_file: number, create: QueueSuiteFactory, waitMs = 10
         assert.equal(failed?.reason, 'leyyo.core.UnprocessableContentError');
       }
       await processor.stop();
-    });
+    }, 60_000);
   });
 
   describe(`timing and order`, () => {

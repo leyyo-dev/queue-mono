@@ -405,12 +405,34 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     }
     // A shared connection may not be open yet when this host starts first; opening it again is
     // nothing, and its own host closes it.
-    await database.connect();
-    if (signal?.aborted) {
+    const canceled = Promise.withResolvers<never>();
+    canceled.promise.catch(() => undefined);
+    const onAbort = (): void => {
+      canceled.reject(
+        new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      // The open of a shared connection is its host's: only the wait for it ends.
+      await Promise.race([
+        database.connect(shared === undefined ? signal : undefined),
+        canceled.promise,
+      ]);
+      signal?.throwIfAborted();
+    } catch (e) {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted !== true) {
+        throw e;
+      }
       if (shared === undefined) {
         void closing.quietly(() => database.close(), { area: 'queue', connection: this.name });
       }
-      signal.throwIfAborted();
+      throw new QueueUnavailableError({
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
     }
     let isStarting = true;
     const db: Db = {
@@ -431,13 +453,6 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
     boss.on('error', (e) => {
       log.warn('pg-boss failed', e, { queue: this.name });
     });
-    const canceled = Promise.withResolvers<never>();
-    const onAbort = (): void => {
-      canceled.reject(
-        new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
-      );
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await Promise.race([boss.start(), canceled.promise]);
       signal?.throwIfAborted();
@@ -802,6 +817,8 @@ export class QueuePgboss extends QueueBase<PgBoss, QueuePgbossOptions, QueuePgbo
           // pg-boss aborts it when its heartbeat finds the claim gone (expired, failed or taken
           // elsewhere): the base then stops the handler (fencing).
           leaseLost: job.signal,
+          // A lost claim has an error of its own; a stop past its time aborts with the default one.
+          isLeaseStopped: () => job.signal.reason instanceof DOMException,
         });
         if (outcome.isOk) {
           return;

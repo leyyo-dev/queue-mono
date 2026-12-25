@@ -77,6 +77,15 @@ const MAX_NAME = 80;
 /** SQS sends at most 10 messages in one call. */
 const BATCH = 10;
 const FAILED = '--failed';
+/**
+ * The receives of a job beyond its tries before it is failed without a run. SQS counts receives,
+ * not runs: one whose answer was lost, or that came as the worker stopped, ran nothing.
+ */
+const SPARE_RECEIVES = 3;
+/** How many jobs that ended without being settled a connection remembers. */
+const MOST_UNSETTLED = 1_000;
+/** The tries to delete the message of a job that ended: about 8 s, under the hiding of it. */
+const DELETE_RETRY = { times: 4, delayMs: 500, isBackoff: true, jitter: 'none' } as const;
 /** How long the failed queue keeps a job, in seconds: 14 days, the most SQS keeps one. */
 const FAILED_RETENTION_SECONDS = 1_209_600;
 /** The suffix SQS gives the name of a FIFO queue. */
@@ -134,6 +143,15 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   private _sdk: typeof Sqs | undefined;
   /** The URLs of the SQS queues, so a queue is looked up once (`maxQueues` of them). */
   private readonly _urls: QueueCache<string> = this.queueCache('queue URLs');
+
+  /**
+   * The jobs that failed for good here but were not settled, by message id: the reason and the
+   * tries of each. When SQS gives one back it is failed, not run again.
+   */
+  private readonly _unsettled = new Map<
+    string,
+    { readonly reason: string; readonly tries: number }
+  >();
 
   /** The setup of an SQS queue connection. */
   static create(name?: string): QueueAwsSetup {
@@ -253,14 +271,18 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   protected async sendPing(): Promise<void> {
-    await this._ready().send(new this._sqs.ListQueuesCommand({ MaxResults: 1 }));
+    await this._ready().send(new this._sqs.ListQueuesCommand({ MaxResults: 1 }), {
+      abortSignal: this._limitOf(0),
+    });
   }
 
   protected async enqueue(queue: string, jobs: readonly WireJob[]): Promise<string[]> {
     const isFifo = this._isFifo(queue);
     const delays = jobs.map((j) => this._delayOf(j, isFifo));
     const client = this._ready();
-    const url = await this._url(this._mainName(queue));
+    // One limit for the whole add: past it nothing more is sent, as its caller was told it failed.
+    const abortSignal = this._limitOf(0);
+    const url = await this._url(this._mainName(queue), abortSignal);
     // The id of every job sent so far by its place, '' for one not sent: a failed batch says which
     // jobs are in the queue already, so a caller never adds them twice.
     const ids: string[] = jobs.map(() => '');
@@ -280,6 +302,7 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
               ...(isFifo ? { MessageGroupId: queue, MessageDeduplicationId: randomUUID() } : {}),
             })),
           }),
+          { abortSignal },
         );
       } catch (e) {
         throw this.mapError(e, 'add', { name: queue, ids });
@@ -336,10 +359,10 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
   }
 
   /**
-   * The signal of one call a worker makes on its own (outside `bounded`): aborted after
-   * `callTimeoutMs` plus `extraMs` (`dsr.10.3`), and by `stopping` when given. The SDK has no
-   * socket timeout by default, so a call on a half-open connection would hold the worker's loop or
-   * the slot of its job forever. A settle is never cut by a stop, only by the limit.
+   * The signal of a call to SQS: aborted after `callTimeoutMs` plus `extraMs` (`dsr.10.3`), and by
+   * `stopping` when given. The SDK has no socket timeout by default, so a call on a half-open
+   * connection would hold the worker's loop, the slot of its job or one of the 50 sockets of the
+   * client forever, also after `bounded` told its caller that it failed. A settle is never cut by a stop, only by the limit.
    */
   private _limitOf(extraMs: number, stopping?: AbortSignal): AbortSignal {
     const timeoutMs = this.resolved().callTimeoutMs ?? CALL_TIMEOUT_MS;
@@ -476,6 +499,23 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
     const receipt = message.ReceiptHandle ?? '';
     const envelope = this._open(message.Body ?? '');
     const attempt = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
+    const ended = this._endedOf(message.MessageId, envelope, attempt);
+    if (ended !== undefined) {
+      // Its lease is fresh, so nobody runs it: the copy is never of a running job.
+      log.error('an sqs job used up its tries without being settled; it is failed, not run', {
+        queue: this.name,
+        name: options.queue,
+        jobId: message.MessageId,
+        attempt,
+        reason: ended.reason,
+      });
+      try {
+        await this._fail(client, url, wireName, message, { envelope, ...ended });
+      } catch (e) {
+        log.warn('settling an sqs job failed', e, { queue: this.name, jobId: message.MessageId });
+      }
+      return;
+    }
     // Fencing: when no renewal worked for the visibility less one beat, the message shows up for
     // another worker before the next one; the handler is told (its signal aborts) instead of
     // running the job a second time next to the other.
@@ -550,19 +590,34 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
         // stops), so it never runs twice at once.
         await outcome.overrun;
       }
+      if (outcome.isOk) {
+        // Kept hidden until it is deleted: the job ran. Also after a lost lease: SQS deletes the
+        // message when nobody took it since, and refuses (or ignores) the old receipt otherwise.
+        await this._delete(client, url, receipt, message.MessageId);
+        return;
+      }
     } finally {
       clearInterval(heartbeat);
     }
+    const isEnded = outcome.isFinal || envelope === undefined || attempt > envelope.r;
+    const failure = { reason: this.failedReasonOf(outcome.error), tries: attempt };
+    // The visibility is over without a renewal, also when the handler blocked the process so that
+    // none was due: the message may be another worker's, which settles it. A copy among the failed
+    // ones or a new wait would be of a job that still runs.
+    if (lease.signal.aborted || Date.now() - kept.at >= VISIBILITY_SECONDS * 1000) {
+      log.warn('an sqs job lost its message and is not settled here; it comes again', {
+        queue: this.name,
+        jobId: message.MessageId,
+        attempt,
+      });
+      if (isEnded) {
+        this._remember(message.MessageId, failure);
+      }
+      return;
+    }
     try {
       // A settle is never cut by a stop, only by callTimeoutMs (`_limitOf`).
-      if (outcome.isOk) {
-        await client.send(
-          new this._sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }),
-          {
-            abortSignal: this._limitOf(0),
-          },
-        );
-      } else if (!outcome.isFinal && envelope !== undefined && attempt <= envelope.r) {
+      if (!isEnded) {
         // The job's own wait before its next try, doubled with its backoff, at most what SQS hides.
         const delayMs = retryTool.delayOf(
           {
@@ -583,28 +638,116 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
           { abortSignal: this._limitOf(0) },
         );
       } else {
-        const failed: FailedEnvelope = {
-          ...(envelope ?? { h: {}, v: message.Body ?? '', r: 0, d: 0, b: false }),
-          e: this.failedReasonOf(outcome.error),
-          a: attempt,
-        };
-        await client.send(
-          new this._sqs.SendMessageCommand({
-            QueueUrl: await this._url(wireName + FAILED),
-            MessageBody: JSON.stringify(failed),
-          }),
-          { abortSignal: this._limitOf(0) },
-        );
-        await client.send(
-          new this._sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }),
-          {
-            abortSignal: this._limitOf(0),
-          },
-        );
+        await this._fail(client, url, wireName, message, { envelope, ...failure });
       }
     } catch (e) {
-      // The message comes back when it is no longer hidden, and runs again.
+      // The message comes back when it is no longer hidden, and runs again while tries are left.
+      if (isEnded) {
+        this._remember(message.MessageId, failure);
+      }
       log.warn('settling an sqs job failed', e, { queue: this.name, jobId: message.MessageId });
+    }
+  }
+
+  /**
+   * Why a message that arrives is failed instead of run: its job failed for good here before, or it
+   * was received too often to have tries left; `undefined` for one to run.
+   */
+  private _endedOf(
+    id: string | undefined,
+    envelope: Envelope | undefined,
+    attempt: number,
+  ): { readonly reason: string; readonly tries: number } | undefined {
+    const known = id === undefined ? undefined : this._unsettled.get(id);
+    if (known !== undefined || envelope === undefined) {
+      return known;
+    }
+    if (attempt <= envelope.r + 1 + SPARE_RECEIVES) {
+      return undefined;
+    }
+    const lost = new QueueUnavailableError({
+      connection: this.name,
+      driver: this.tech,
+      op: 'keep-hidden',
+    });
+    return { reason: this.failedReasonOf(lost), tries: attempt - 1 };
+  }
+
+  private _remember(
+    id: string | undefined,
+    failure: { readonly reason: string; readonly tries: number },
+  ): void {
+    if (id === undefined) {
+      return;
+    }
+    this._unsettled.delete(id);
+    this._unsettled.set(id, failure);
+    const [oldest] = this._unsettled.keys();
+    if (oldest !== undefined && this._unsettled.size > MOST_UNSETTLED) {
+      this._unsettled.delete(oldest);
+    }
+  }
+
+  /** Copies a job that failed for good to the failed queue and deletes its message. */
+  private async _fail(
+    client: SQSClient,
+    url: string,
+    wireName: string,
+    message: Message,
+    failure: {
+      readonly envelope: Envelope | undefined;
+      readonly reason: string;
+      readonly tries: number;
+    },
+  ): Promise<void> {
+    const failed: FailedEnvelope = {
+      ...(failure.envelope ?? { h: {}, v: message.Body ?? '', r: 0, d: 0, b: false }),
+      e: failure.reason,
+      a: failure.tries,
+    };
+    await client.send(
+      new this._sqs.SendMessageCommand({
+        QueueUrl: await this._url(wireName + FAILED),
+        MessageBody: JSON.stringify(failed),
+      }),
+      { abortSignal: this._limitOf(0) },
+    );
+    await this._delete(client, url, message.ReceiptHandle ?? '', message.MessageId);
+  }
+
+  /**
+   * Deletes the message of a job that ended. SQS not being reached is tried again for some seconds:
+   * a message that stays shows up again and its job runs a second time only because of that.
+   */
+  private async _delete(
+    client: SQSClient,
+    url: string,
+    receipt: string,
+    jobId: string | undefined,
+  ): Promise<void> {
+    try {
+      await retryTool.run(
+        async () => {
+          try {
+            await client.send(
+              new this._sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }),
+              { abortSignal: this._limitOf(0) },
+            );
+          } catch (e) {
+            throw this.mapError(e, 'delete');
+          }
+        },
+        {
+          ...DELETE_RETRY,
+          // A refused delete fails again, and one that took its whole time held the slot enough.
+          isRetryable: (e) => e instanceof QueueUnavailableError,
+        },
+      );
+    } catch (e) {
+      log.warn('an sqs job that ended could not be deleted; it runs again', e, {
+        queue: this.name,
+        jobId,
+      });
     }
   }
 
@@ -689,7 +832,10 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
    * failed queue keeps its jobs 14 days; one made before with SQS's 4 days (SQS refuses to create
    * it again with other attributes, `QueueNameExists`) is looked up and given the 14 days.
    */
-  private async _url(wireName: string): Promise<string> {
+  private async _url(
+    wireName: string,
+    abortSignal: AbortSignal = this._limitOf(0),
+  ): Promise<string> {
     let url = this._urls.get(wireName);
     if (url === undefined) {
       const client = this._ready();
@@ -703,16 +849,20 @@ export class QueueAws extends QueueBase<SQSClient, QueueAwsOptions> {
             ...(wireName.endsWith(FIFO) ? { Attributes: { FifoQueue: 'true' } } : {}),
             ...(isFailed ? { Attributes: retention } : {}),
           }),
+          { abortSignal },
         );
         url = result.QueueUrl ?? '';
       } catch (e) {
         if (!isFailed || (e as { name?: unknown } | null)?.name !== 'QueueNameExists') {
           throw e;
         }
-        const found = await client.send(new this._sqs.GetQueueUrlCommand({ QueueName: wireName }));
+        const found = await client.send(new this._sqs.GetQueueUrlCommand({ QueueName: wireName }), {
+          abortSignal,
+        });
         url = found.QueueUrl ?? '';
         await client.send(
           new this._sqs.SetQueueAttributesCommand({ QueueUrl: url, Attributes: retention }),
+          { abortSignal },
         );
       }
       this._urls.set(wireName, url);

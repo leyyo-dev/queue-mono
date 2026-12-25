@@ -82,6 +82,18 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
     },
   });
   ```
+- **Outgoing calls of a job.** A call made in a handler that is given no signal (an `HttpClient` of
+  `@leyyo/http`, whatever reads `callSignal` of `@leyyo/core`) is cut when the time of the job is up
+  (`HandlerTimeoutError`) or its lease is lost (`QueueUnavailableError`, or the driver's own error);
+  the `ctx.signal` of an `@OnJob` method aborts with it. It is **not** cut when the worker stops: a
+  deploy never cuts a payment in flight. After a stop only `job.signal` is aborted; a call still
+  running after `jobGraceMs` goes on until it answers, the job's time is up, its lease is lost or
+  the process ends, while the job is tried again as below, so the call must be idempotent. A handler
+  that wants its calls cut at a stop too passes `job.signal` on itself. Nothing reaches the signal
+  once the handler ended. In the worker thread of an isolated worker the calls end with the thread:
+  about a second after its signal aborted, also at a stop (queue-t375 to queue-t381).
+  **Behaviour change (2026-12-25):** before, a call without a signal ran on after the timeout of its
+  job and after its lease was lost, next to the try of another worker.
 - A stop of a worker (`processor.stop()`) or of its connection (`close()`) takes no more jobs and
   aborts the `job.signal` of its running jobs with `QueueWorkerStoppedError` (503), so a shutdown
   does not wait out their timeout. It waits for each handler at most its `jobGraceMs`: one that
@@ -100,6 +112,15 @@ timed-out job did not end within its grace`) and keeps its slot of the worker's 
   call that would wait forever; the library's own timeouts still apply within it. A call past it
   fails with `QueueTimeoutError` (504) and leaves the connection up; a worker that starts after its
   call timed out is stopped.
+- `connect(signal?)` takes an abort signal, and `QueueHost` hands over the one of the shared opening:
+  an abort fails the open at once with `QueueUnavailableError`, ends the open of the driver, and the
+  next one opens anew instead of waiting for it (queue-t361, queue-t362). An open past
+  `callTimeoutMs` is ended the same way (queue-t366).
+
+  **Behaviour change (2026-12-25):** before, an open that hung was waited for until `callTimeoutMs`, whatever
+  the start's own limit was, and every call after it joined that open and waited too, until the
+  process started anew.
+
 - `maxQueues` (1000; `QUEUE_{DRIVER}_MAX_QUEUES`) bounds what a connection keeps per queue: the
   producer markers, the BullMQ queues, the SQS URLs, the pg-boss queues it created. Past it the
   least recently used is dropped (a BullMQ queue is closed), with a warning the first time, and
@@ -872,7 +893,8 @@ With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
 command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
 paused worker is stopped, after its running jobs (their signals are not aborted), and starts
 again on a resume. Its jobs keep
-waiting in the queue meanwhile, so none is lost. A pod takes the pauses that hold when it starts,
+waiting in the queue meanwhile, so none is lost; only QStash, which pushes its jobs, counts a try
+for each delivery to a paused worker (see `@leyyo/queue-qstash`). A pod takes the pauses that hold when it starts,
 and a worker started later starts paused when one holds; a pause that comes while a worker starts
 reaches it too. A resume whose worker cannot start is logged and leaves that worker paused, so the
 next resume tries again; the other workers still resume. The new state goes up as

@@ -226,7 +226,7 @@ export class QueueHost {
     return {
       area: 'queue',
       name: queue.name,
-      open: () => queue.connect(),
+      open: (signal) => queue.connect(signal),
       probe: () => connections.probe(queue),
       restore: () => this._restore(queue.name),
       unavailable: () =>

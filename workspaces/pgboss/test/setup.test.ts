@@ -16,6 +16,7 @@ import {
   QueueQuotaError,
   QueueTimeoutError,
   QueueUnavailableError,
+  type WireReceived,
 } from '@leyyo/queue';
 import { QUEUE_PGBOSS_CONFIG, QueuePgboss, QueuePgbossConfig } from '@leyyo/queue-pgboss';
 import { sqls } from '@leyyo/sql';
@@ -261,6 +262,53 @@ describe('timed-out jobs', () => {
       await run;
       testMatch.same(calls, ['fail']);
       assert.equal(isDone, true);
+    } finally {
+      inner._boss = undefined;
+    }
+  });
+});
+
+describe('the claim of a job', () => {
+  test('[queue-t381] a stop past its time is told from a claim that is gone', async () => {
+    const queue = QueuePgboss.create('claims').configure(NOWHERE).attach();
+    let handle: (jobs: object[]) => Promise<void> = () => Promise.resolve();
+    const inner = queue as unknown as {
+      _boss: unknown;
+      _created: { set(queue: string, value: true): void };
+      work(options: object): Promise<unknown>;
+    };
+    inner._boss = {
+      work: (_queue: string, _options: object, callback: (jobs: object[]) => Promise<void>) => {
+        handle = callback;
+        return Promise.resolve('w1');
+      },
+    };
+    inner._created.set('emails.send-claimed', true);
+    const taken: WireReceived[] = [];
+    try {
+      await inner.work({
+        queue: 'emails.send-claimed',
+        concurrency: 1,
+        onJob: (job: WireReceived) => {
+          taken.push(job);
+          return Promise.resolve({ isOk: true });
+        },
+      });
+      const job = { id: 'j1', data: { v: '{}', h: {} }, retryCount: 0, retryLimit: 3 };
+      // As pg-boss aborts them: `failWip` of its stop without a reason, its heartbeat with an error.
+      const stopped = new AbortController();
+      const gone = new AbortController();
+      await handle([{ ...job, signal: stopped.signal }]);
+      await handle([{ ...job, signal: gone.signal }]);
+      stopped.abort();
+      gone.abort(new Error('job j1 is no longer active'));
+      testMatch.same(
+        taken.map((t) => [t.leaseLost?.aborted, t.isLeaseStopped?.()]),
+        [
+          [true, true],
+          [true, false],
+        ],
+      );
     } finally {
       inner._boss = undefined;
     }

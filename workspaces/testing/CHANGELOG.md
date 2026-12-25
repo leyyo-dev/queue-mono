@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.14 (2026-12-25)
+
+queue: leases, tries and poison jobs hold in every driver; outgoing calls end with the job's time
+
 ## 2.0.13 (2026-12-19)
 
 queue: a deadline per job, an expired job is not run and fails (server-441)

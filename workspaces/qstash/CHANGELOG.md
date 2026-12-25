@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 (2026-12-25)
+
+queue: leases, tries and poison jobs hold in every driver; outgoing calls end with the job's time
+
 ## 0.1.23 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

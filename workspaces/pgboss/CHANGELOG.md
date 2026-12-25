@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.57 (2026-12-25)
+
+queue: leases, tries and poison jobs hold in every driver; outgoing calls end with the job's time
+
 ## 2.0.54 (2026-12-24)
 
 READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists and checked with the others (broker-11)

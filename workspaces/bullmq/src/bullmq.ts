@@ -217,7 +217,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
    * {DeveloperError} `leyyo.queue.ambiguous-share` when several attached connections match,
    * `leyyo.queue.bullmq.proxy` when the shared connection stands behind a proxy (`.proxy()`).
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._connection !== undefined) {
       return;
     }
@@ -255,9 +256,35 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     }
     // A shared connection may not be open yet when this host starts first; opening it again is
     // nothing, and its own host closes it.
-    await connection.connect();
+    const isOwned = shared === undefined;
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(
+        new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      // The open of a shared connection is its host's: only the wait for it ends.
+      await Promise.race([connection.connect(isOwned ? signal : undefined), canceled.promise]);
+      signal?.throwIfAborted();
+    } catch (e) {
+      if (signal?.aborted !== true) {
+        throw e;
+      }
+      if (isOwned) {
+        void closing.quietly(() => connection.close(), { area: 'queue', connection: this.name });
+      }
+      throw new QueueUnavailableError({
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
     this._connection = connection;
-    this._isOwned = shared === undefined;
+    this._isOwned = isOwned;
   }
 
   protected async disconnect(): Promise<void> {
@@ -317,10 +344,18 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       }),
     });
     const roots = jobs.filter((j) => !waited.has(j.ref));
-    this._flows ??= new this._bullmq.FlowProducer({
-      ...this._prefix(),
-      connection: connection.native,
-    });
+    if (this._flows === undefined) {
+      const made = new this._bullmq.FlowProducer({
+        ...this._prefix(),
+        connection: connection.native,
+      });
+      this._flows = made;
+      this._whenFailed(made, () => {
+        if (this._flows === made) {
+          this._flows = undefined;
+        }
+      });
+    }
     const added = await this._flows.addBulk(roots.map((r) => nodeOf(r)));
     const ids: Record<string, string> = {};
     const collect = (job: WireFlowJob, node: JobNode): void => {
@@ -461,6 +496,10 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       ...(replyMapping === undefined ? {} : { replyMapping }),
       maxRetriesPerRequest: null,
       enableOfflineQueue: true,
+      // Never lazy, unlike the connection it copies: BullMQ opens a lazy connection itself, takes
+      // the first failed try for its end and never reads a job on it, although ioredis connects
+      // again. One that opens by itself is waited for until it is ready.
+      lazyConnect: false,
     });
   }
 
@@ -480,6 +519,8 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     >;
     return native.duplicate(undefined, {
       enableOfflineQueue: true,
+      // Never lazy, for the reason `_blocking` gives.
+      lazyConnect: false,
       redisOptions: {
         ...node,
         ...noTimeouts,
@@ -491,6 +532,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
 
   protected work(options: WireProcessOptions): Promise<WireProcessor> {
     const native = this._ready().native;
+    // Read first: a value out of its range throws, and the connection below opens by itself.
+    const settings = {
+      ...this._prefix(),
+      ...this._stalls(),
+      // For the jobs added without them (by an older version, or another connection).
+      ...this._keeps(),
+    };
     // A worker blocks its connection, so it gets one of its own; BullMQ needs no retry limit. Its
     // blocking reads wait longer than any command timeout (BullMQ waits for jobs up to seconds),
     // so the copy drops the command and socket timeouts of the connection it is made from: with
@@ -505,58 +553,64 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     // that hangs (Redis unreachable for this worker only) tells nothing: `_watchLocks` fences a
     // job whose lock was not renewed in time.
     const leases = new Map<string, AbortController>();
+    // A stop past its time gave the leases up (`force` below).
+    const state = { isForced: false };
     const renewedAt = new Map<string, number>();
-    const worker = new this._bullmq.Worker<{ h: Record<string, string>; v: string }>(
-      this._bullName(options.queue),
-      async (job) => {
-        const id = job.id ?? '';
-        const lease = new AbortController();
-        leases.set(id, lease);
-        renewedAt.set(id, Date.now());
-        let outcome: JobOutcome;
-        try {
-          outcome = await options.onJob({
-            id,
-            value: job.data.v,
-            headers: job.data.h,
-            attempt: job.attemptsMade + 1,
-            retries: (job.opts.attempts ?? 1) - 1,
-            setProgress: (percent) => job.updateProgress(percent),
-            leaseLost: lease.signal,
-          });
-        } finally {
-          leases.delete(id);
-          renewedAt.delete(id);
-        }
-        if (outcome.isOk) {
-          return;
-        }
-        if (outcome.overrun !== undefined) {
-          // A timed-out try that still runs keeps its job (BullMQ renews its lock meanwhile) and
-          // its slot of the concurrency: the job fails once the try ended (or the worker stops),
-          // so it never runs twice at once. A job BullMQ moved itself would have its lock renewed
-          // without end.
-          await outcome.overrun;
-        }
-        // BullMQ keeps the message as the failed reason; only the FQN of the error's class is kept
-        // (`failedReasonOf`), never the handler's message, which may hold the job's data (the stack
-        // is never kept, _opts).
-        if (outcome.isFinal) {
-          throw new this._bullmq.UnrecoverableError(this.failedReasonOf(outcome.error));
-        }
-        throw new QueueTryFailedError({ reason: this.failedReasonOf(outcome.error) });
-      },
-      {
-        ...this._prefix(),
-        connection: client,
-        concurrency: options.concurrency,
-        ...this._stalls(),
-        // For the jobs added without them (by an older version, or another connection).
-        ...this._keeps(),
-        ...(options.rateLimit === undefined
-          ? {}
-          : { limiter: { max: options.rateLimit.max, duration: options.rateLimit.durationMs } }),
-      },
+    const worker = this._orDisconnect(
+      client,
+      () =>
+        new this._bullmq.Worker<{ h: Record<string, string>; v: string }>(
+          this._bullName(options.queue),
+          async (job) => {
+            const id = job.id ?? '';
+            const lease = new AbortController();
+            leases.set(id, lease);
+            renewedAt.set(id, Date.now());
+            let outcome: JobOutcome;
+            try {
+              outcome = await options.onJob({
+                id,
+                value: job.data.v,
+                headers: job.data.h,
+                attempt: job.attemptsMade + 1,
+                retries: (job.opts.attempts ?? 1) - 1,
+                setProgress: (percent) => job.updateProgress(percent),
+                leaseLost: lease.signal,
+                isLeaseStopped: () => state.isForced,
+              });
+            } finally {
+              leases.delete(id);
+              renewedAt.delete(id);
+            }
+            if (outcome.isOk) {
+              return;
+            }
+            if (outcome.overrun !== undefined) {
+              // A timed-out try that still runs keeps its job (BullMQ renews its lock meanwhile) and
+              // its slot of the concurrency: the job fails once the try ended (or the worker stops),
+              // so it never runs twice at once. A job BullMQ moved itself would have its lock renewed
+              // without end.
+              await outcome.overrun;
+            }
+            // BullMQ keeps the message as the failed reason; only the FQN of the error's class is kept
+            // (`failedReasonOf`), never the handler's message, which may hold the job's data (the stack
+            // is never kept, _opts).
+            if (outcome.isFinal) {
+              throw new this._bullmq.UnrecoverableError(this.failedReasonOf(outcome.error));
+            }
+            throw new QueueTryFailedError({ reason: this.failedReasonOf(outcome.error) });
+          },
+          {
+            ...settings,
+            connection: client,
+            concurrency: options.concurrency,
+            ...(options.rateLimit === undefined
+              ? {}
+              : {
+                  limiter: { max: options.rateLimit.max, duration: options.rateLimit.durationMs },
+                }),
+          },
+        ),
     );
     worker.on('error', (e) => {
       log.warn('a bullmq worker failed', e, { queue: this.name, name: options.queue });
@@ -587,7 +641,20 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
     const stopWatch = this._watchLocks(worker.opts, leases, renewedAt, options.queue);
     const running: Running = { worker, client };
     this._running.add(running);
+    // A connection of the worker that is lost connects again; one whose start fails for good (a
+    // refused command, a Redis too old) leaves a worker that never reads a job.
+    let hasFailed = false;
+    worker.waitUntilReady().catch((e: unknown) => {
+      hasFailed = true;
+      if (this._running.has(running)) {
+        log.error('a bullmq worker could not start; it takes no jobs', e, {
+          queue: this.name,
+          name: options.queue,
+        });
+      }
+    });
     return Promise.resolve({
+      isRunning: () => !hasFailed && worker.isRunning(),
       // Waiting and prioritized: the jobs no worker took yet, two list lengths in one call.
       waiting: async () => {
         const counts = await this._queue(options.queue).getJobCounts('waiting', 'prioritized');
@@ -599,6 +666,7 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
           return;
         }
         const force = (): void => {
+          state.isForced = true;
           for (const lease of leases.values()) {
             lease.abort(
               new QueueUnavailableError({ connection: this.name, driver: this.tech, op: 'stop' }),
@@ -623,6 +691,19 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         }
       },
     });
+  }
+
+  /**
+   * What `make` gives; when it throws, `client`, which nothing holds then, is disconnected, as it
+   * would connect again for ever.
+   */
+  private _orDisconnect<T>(client: RedisClient, make: () => T): T {
+    try {
+      return make();
+    } catch (e) {
+      client.disconnect();
+      throw e;
+    }
   }
 
   /**
@@ -718,8 +799,25 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
         log.warn('a bullmq queue failed', e, { queue: this.name, name });
       });
       this._queues.set(name, found);
+      const made = found;
+      this._whenFailed(made, () => {
+        if (this._queues.get(name) === made) {
+          this._queues.delete(name);
+        }
+      });
     }
     return found;
+  }
+
+  /**
+   * Forgets a queue or flow producer of BullMQ whose first commands failed (`forget`): BullMQ keeps
+   * that failure for every later call, also when Redis is back, so the next call makes a new one.
+   */
+  private _whenFailed(made: Pick<BullQueue, 'waitUntilReady' | 'close'>, forget: () => void): void {
+    made.waitUntilReady().catch(() => {
+      forget();
+      void closing.quietly(() => made.close(), { area: 'queue', connection: this.name });
+    });
   }
 
   /**

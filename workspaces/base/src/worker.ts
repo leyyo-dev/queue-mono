@@ -1,6 +1,7 @@
 import {
   builtin,
   CALL_REQUEST,
+  callSignal,
   compileHandler,
   connections,
   container as globalContainer,
@@ -1186,9 +1187,15 @@ class WorkerPoolImpl implements WorkerPool {
       ),
       query: {},
     };
+    // The one the connection set for the job, read before the plan sets its own: aborted at the
+    // job's timeout and for a lost lease, not when the worker stops. None in a worker thread.
+    const cut = callSignal.signal;
     const result = await plan.invoke(job.data, (ctx) => {
       ctx.setLocal(QUEUE_JOB, job);
       ctx.setLocal(CALL_REQUEST, request);
+      if (cut !== undefined) {
+        ctx.$leyyo.follow(cut);
+      }
     });
     if (!result.ok) {
       throw result.error;

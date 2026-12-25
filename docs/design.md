@@ -149,11 +149,22 @@ READMEs keep the reference of each package; this file gathers the reasons.
   `QueueWorkerStoppedError` (503), so a shutdown does not wait out their timeout; it waits for each
   at most `jobGraceMs`, and a job still running fails its try and is tried again while tries are
   left. A pause of the hub aborts nothing: the worker stops after its running jobs.
+- The outgoing calls of a handler have a signal of their own (the user's decision, 2026-12-25): the
+  base gives it to `callSignal` of `@leyyo/core`, and an `@OnJob` method's `ctx.signal` follows it. It
+  aborts at the timeout and for a lost lease with the error of `job.signal`, never because the worker
+  stops, since a deploy must not cut a payment in flight. A driver whose forced stop aborts its leases
+  (BullMQ, pg-boss) says so with `isLeaseStopped`. After a stop the base keeps the signal until the
+  handler ended, so the job's time and its lease still end the calls (queue-t375 to queue-t381).
 - A handler that stops its own worker or closes its own connection does not wait for itself; the
   base knows it from an `AsyncLocalStorage`.
 - Fencing (2026-11-16): a driver that cannot keep the lease of a job (BullMQ's lock, SQS's
   visibility, pg-boss's claim) aborts the handler's signal and fails the try back, so it never runs
-  next to the worker that has it now.
+  next to the worker that has it now. The one that lost it settles nothing: BullMQ checks its lock
+  and pg-boss its attempt; SQS checks nothing for a standard queue, so its driver leaves a failed try alone
+  (queue-t369, 2026-12-25). A handler that blocks the process past the visibility would then never be
+  settled and block its worker again and again, so a job that had failed for good is failed when it comes
+  again, before it runs: by the memory of the process that saw the failure, elsewhere by the number of
+  receives, with 3 to spare for receives that ran nothing (queue-t371 to queue-t373).
 
 ## 6. Errors
 
@@ -177,6 +188,10 @@ READMEs keep the reference of each package; this file gathers the reasons.
   workers are listed under `held`, never `DOWN`.
 - Once open, `ping` asks one cheap question that reads and writes no job: BullMQ a Redis `PING`,
   pg-boss `SELECT 1`, SQS one page of `ListQueues`.
+- An open ends when its caller aborts (2026-12-25): the host hands the signal of `connections` to
+  `connect(signal)`, which races the driver's open with it and aborts that one too. Without it a
+  hung open held back every later one. The open that runs out of `callTimeoutMs` is aborted too
+  (queue-mono-base-1), so one swallowed packet no longer blocks the connection for good.
 - Past the ping the check lists the workers of the pod (2026-11-26). A `down` worker makes the check
   `DOWN`, so the service turns `DEGRADED`; a paused one is not down. The jobs waiting are read only
   where the driver reads them in one cheap call (BullMQ), and are never a failure of the check.
@@ -249,12 +264,17 @@ READMEs keep the reference of each package; this file gathers the reasons.
   that fails for good goes to `<name>--failed`, kept 14 days, the most SQS keeps. Jobs are sent in
   batches of 10; a partial failure carries the ids sent, so a caller adds only the rest. SQS has no
   priorities, progress, unique keys, debounce, job states or cancel, and delays of at most 15
-  minutes. `fifoQueues` makes chosen queues FIFO.
+  minutes. `fifoQueues` makes chosen queues FIFO. Every call carries an abort signal of
+  `callTimeoutMs` (queue-mono-aws-1, 2026-12-25): the SDK's pool has 50 sockets and no limit of its
+  own, so calls that were only given up kept them. A failed delete is tried again while the
+  heartbeat hides the message, so a job that ran is not run twice for a blip.
 - **QStash** (the user, 2026-11-18): the queue of services without a server of their own
   (serverless, edge). QStash pushes each job to a route the driver adds to `@leyyo/server`, checked
   by its signature; the answer tells QStash to keep, retry or drop the job. QStash's own queues
   (`/v2/enqueue`) are not used: their parallelism is set by the publisher, which does not know the
-  worker's `concurrency`, and the local server delivers none of their jobs.
+  worker's `concurrency`, and the local server delivers none of their jobs. A delivery without a
+  worker is answered 503 with a `Retry-After` of a minute or more (queue-mono-qstash-4,
+  2026-12-25): every answer but a 2xx uses up a try, so a pause can only be stretched, not made free.
 
 ## 11. Decisions
 
@@ -417,3 +437,12 @@ READMEs keep the reference of each package; this file gathers the reasons.
   `.native(...)`. The worker's connection (`_blocking`) is made from the options of the queue's, so it
   keeps the sentinels, and so does BullMQ's `duplicate()`. No code was needed; queue-t350 runs a job
   over an ordered failover and a frozen primary, and the README has the numbers and the loss.
+- **A BullMQ queue first used during an outage (2026-12-25).** BullMQ keeps the rejected first
+  connect of a `Queue` and a `FlowProducer` for ever, so the driver forgets one whose connect failed
+  and makes it anew at the next call.
+- **A BullMQ worker started during an outage (queue-mono-bullmq-2, 2026-12-24).** The worker's
+  connections copied `lazyConnect: true` of the queue's connection. BullMQ opens a lazy connection
+  with `connect()`, whose promise fails with the first try, and keeps that failure for ever, although
+  ioredis goes on and connects. They are not lazy now, on a cluster too, so BullMQ waits for `ready`.
+  `process()` still does not wait for it: a worker started while Redis is away starts at once, as
+  before. `isRunning` tells of a start that failed for good (queue-t355 to queue-t357).
