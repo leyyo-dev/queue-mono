@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.99 (2026-12-25)
+
+an isolated handler is told of a stop and may end its work; only its timeout ends it (core ^2.0.299)
+
 ## 2.0.98 (2026-12-25)
 
 queue: the docs name HUB_MESSAGING_COMMANDS, the variable the code reads

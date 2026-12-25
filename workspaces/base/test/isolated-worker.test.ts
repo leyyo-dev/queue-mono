@@ -130,4 +130,25 @@ describe('a worker of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
       await host.close();
     }
   });
+
+  test('[queue-t382] a job that ends its work after the stop is completed, and the calls it makes are not cut', async () => {
+    config.load({ sources: [testTool.source()] });
+    register();
+    const lines = logger.$testCapture();
+    const main = QueueMemory.create().configure({}).attach();
+    const host = new QueueHost();
+    await host.connect();
+    await host.serve();
+    try {
+      const id = await main.add(QUEUE, { data: 'finish', retries: 0 });
+      await testTool.until(async () => (await main.findJob(QUEUE, id))?.progress === 10, {
+        timeoutMs: 20_000,
+      });
+      await workers.stop();
+      testMatch.like(await main.findJob(QUEUE, id), { state: 'completed' });
+      testMatch.like(lines.find((l) => l.message === 'job finished')?.fields, { isCut: false });
+    } finally {
+      await host.close();
+    }
+  });
 });

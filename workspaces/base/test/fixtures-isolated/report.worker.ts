@@ -1,5 +1,6 @@
 import {
   asl,
+  callSignal,
   type HandlerContext,
   Fqn,
   Input,
@@ -29,7 +30,10 @@ export class IsolatedReportWorker {
     if (data === 'missing') {
       throw new NotFoundError({ entity: 'report', id: data });
     }
-    if (data === 'wait') {
+    if (data === 'finish') {
+      await job.progress(10);
+    }
+    if (data === 'wait' || data === 'finish') {
       const signal = isolated.signal;
       await new Promise<void>((resolve) => {
         signal?.addEventListener('abort', () => {
@@ -37,6 +41,11 @@ export class IsolatedReportWorker {
           resolve();
         });
       });
+      if (data === 'finish') {
+        // The rest of the job, after the stop: its calls are not cut.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        log.info('job finished', { isCut: callSignal.signal?.aborted ?? 'none' });
+      }
       return;
     }
     await job.progress(50);

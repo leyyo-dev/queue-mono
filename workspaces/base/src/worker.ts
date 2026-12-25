@@ -1114,9 +1114,12 @@ class WorkerPoolImpl implements WorkerPool {
       headers: job.headers,
       attempt: job.attempt,
     };
+    // Only the timeout and a lost lease end the call; a stop is told to the worker thread, whose
+    // method may finish early, as one that is loaded here (common-t2228).
+    const cut = callSignal.signal;
     await isolated.run(target, queue, [carried], {
       invoker: JOB_INVOKER,
-      signal,
+      ...(cut === undefined ? { signal } : { signal: cut, stopSignal: signal }),
       onNotice: (value) => {
         job.progress((value as IsolatedJobNotice).progress).catch((e: unknown) => {
           log.warn('the progress of an isolated job was not saved', e, {
