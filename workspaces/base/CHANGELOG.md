@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.100 (2026-12-26)
+
+docs: the calls of an isolated handler are cut by its timeout, never by a stop
+
 ## 2.0.99 (2026-12-25)
 
 an isolated handler is told of a stop and may end its work; only its timeout ends it (core ^2.0.299)

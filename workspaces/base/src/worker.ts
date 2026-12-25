@@ -1191,7 +1191,8 @@ class WorkerPoolImpl implements WorkerPool {
       query: {},
     };
     // The one the connection set for the job, read before the plan sets its own: aborted at the
-    // job's timeout and for a lost lease, not when the worker stops. None in a worker thread.
+    // job's timeout and for a lost lease, not when the worker stops. In a worker thread it is the
+    // core's, cut for the same reasons.
     const cut = callSignal.signal;
     const result = await plan.invoke(job.data, (ctx) => {
       ctx.setLocal(QUEUE_JOB, job);
