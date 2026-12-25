@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.98 (2026-12-25)
+
+queue: the docs name HUB_MESSAGING_COMMANDS, the variable the code reads
+
 ## 2.0.97 (2026-12-25)
 
 queue: leases, tries and poison jobs hold in every driver; outgoing calls end with the job's time

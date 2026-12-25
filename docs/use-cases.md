@@ -272,7 +272,7 @@ and start again, and no job may be lost.
 There is no command an operator sends to some pods, some queues or one service, and pg-boss and
 SQS have nothing alike.
 
-**What Leyyo offers.** With `MESSAGING_COMMANDS=queue` the workers take `queue.pause-reader` and
+**What Leyyo offers.** With `HUB_MESSAGING_COMMANDS=queue` the workers take `queue.pause-reader` and
 `queue.resume-reader` from the hub, by service, pod, connection and queue. A paused worker stops
 after its running jobs, whose signals are not aborted; its jobs wait in the queue.
 

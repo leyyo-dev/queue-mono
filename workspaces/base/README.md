@@ -888,7 +888,7 @@ await queue.process({
 
 ### Pausing workers
 
-With `MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
+With `HUB_MESSAGING_COMMANDS=queue` the workers take the pause and resume of the hub
 (`queue.pause-reader`, `queue.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4). A
 command names workers by `service`, `pod`, `source` (the connection) and `target` (the queue); a
 paused worker is stopped, after its running jobs (their signals are not aborted), and starts
