@@ -77,7 +77,7 @@ interface CompiledWorker {
 
 /**
  * A lazy worker, its class loaded on its first job: declared with `workers.lazy`, or a class of
- * `@Lazy()` known from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`).
+ * `@Lazy()` known from its record (`src/leyyo/gen/lazy.ts` of `leyyo extract`).
  */
 interface LazyWorker {
   readonly options: LazyWorkerOptions;
@@ -264,7 +264,7 @@ export interface WorkerPool {
    * `leyyo.queue.request-inbound` for a pulling worker on a connection of the request scope.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('worker')`, registered by
-   * `src/leyyo.lazy.gen.ts`) starts its queues from the record, importing nothing, and loads on its
+   * `src/leyyo/gen/lazy.ts`) starts its queues from the record, importing nothing, and loads on its
    * first job; its class is compared with the record then (`lazyRecords.verify`: a stale record is
    * a developer warning, and a job of a recorded queue its class no longer runs fails its try,
    * retried and then `failed` like any failure). Such a class loaded at start anyway is mounted as
@@ -478,7 +478,7 @@ class WorkerPoolImpl implements WorkerPool {
           {
             worker: record.fqn,
             file: record.file,
-            hint: 'A worker is known by its FQN and starts once, so it has one declaration: the record leyyo gen wrote of its @Lazy() class, or workers.lazy.',
+            hint: 'A worker is known by its FQN and starts once, so it has one declaration: the record leyyo extract wrote of its @Lazy() class, or workers.lazy.',
             fix: `Keep @Lazy() on the class and remove workers.lazy('${record.fqn}', { ... }), or the other way round.`,
           },
         );
@@ -833,8 +833,8 @@ class WorkerPoolImpl implements WorkerPool {
                 {
                   worker: fqn,
                   queue: name,
-                  hint: 'The worker started at start with the queues of its record; its class, loaded since, has no @OnJob method of this one, so leyyo gen was not run after the class changed.',
-                  fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
+                  hint: 'The worker started at start with the queues of its record; its class, loaded since, has no @OnJob method of this one, so leyyo extract was not run after the class changed.',
+                  fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
                 },
               );
             }
@@ -948,7 +948,7 @@ class WorkerPoolImpl implements WorkerPool {
 
   /**
    * A lazy worker from the record of its `@Lazy()` class: the options of its `@Worker` and the
-   * queues of its `@OnJob` methods with their concurrency, as `leyyo gen` read them and as `@OnJob`
+   * queues of its `@OnJob` methods with their concurrency, as `leyyo extract` read them and as `@OnJob`
    * reads its arguments (with its checks).
    * @throws {DeveloperError} `leyyo.queue.no-queues` for a record without a queue,
    * `leyyo.queue.invalid-options` for a concurrency that is no positive integer.
@@ -969,7 +969,7 @@ class WorkerPoolImpl implements WorkerPool {
           worker: record.fqn,
           file: record.file,
           hint: 'A lazy worker starts at start with the queues of the @OnJob methods its record lists, before its class is loaded; without one it would never run.',
-          fix: 'Give the class an @OnJob method and run leyyo gen; never edit src/leyyo.lazy.gen.ts by hand.',
+          fix: 'Give the class an @OnJob method and run leyyo extract; never edit src/leyyo/gen/lazy.ts by hand.',
         },
       );
     }
@@ -997,7 +997,7 @@ class WorkerPoolImpl implements WorkerPool {
 
   /**
    * The declaration of a worker class in the shape of its record, so `lazyRecords.verify` compares
-   * the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
+   * the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo extract`.
    */
   private _recordDataOf(cls: AnyClass): LazyHostData {
     return lazyRecords.hostDataOf(cls, { host: workerDef, method: onJobDef });
@@ -1162,8 +1162,8 @@ class WorkerPoolImpl implements WorkerPool {
         {
           worker: fqn,
           queue,
-          hint: 'The worker started at start with the queues of its record; its class has no @OnJob method of this one, so leyyo gen was not run after the class changed.',
-          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
+          hint: 'The worker started at start with the queues of its record; its class has no @OnJob method of this one, so leyyo extract was not run after the class changed.',
+          fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again; the failed jobs can be retried then.',
         },
       );
     }

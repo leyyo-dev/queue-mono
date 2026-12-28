@@ -1,6 +1,6 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { errorTexts } from '@leyyo/core';
+import { errorI18n } from '@leyyo/core';
 import {
   JobStateItems,
   QueueAuthenticationError,
@@ -61,7 +61,7 @@ describe('en texts', () => {
       json.message,
       'A job of the queue is past its deadline (2026-12-24T12:00:00.000Z)',
     );
-    assert.equal(errorTexts.localize(error), json.message);
+    assert.equal(errorI18n.localize(error), json.message);
   });
 
   test('[queue-t354] every error class of the package keeps the connection, driver and queue out of an answer', () => {
@@ -92,7 +92,7 @@ describe('en texts', () => {
         cls.name,
       );
       assert.equal(error.params['name'], 'invoices', cls.name);
-      const message = errorTexts.localize(error);
+      const message = errorI18n.localize(error);
       for (const value of ['main', 'bullmq', 'invoices']) {
         assert.ok(!message.includes(value), `${cls.name}: ${message}`);
       }

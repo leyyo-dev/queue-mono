@@ -69,7 +69,7 @@ const defineWorker = (fqn: string, { queue, concurrency }: Declaration): AnyClas
   return ReportWorker;
 };
 
-/** The `data` of a worker's record, as `leyyo gen` writes it: `@OnJob`'s arguments as written. */
+/** The `data` of a worker's record, as `leyyo extract` writes it: `@OnJob`'s arguments as written. */
 const dataOf = ({ queue, concurrency }: Declaration): LazyRecord['data'] => ({
   options: {},
   methods: [
@@ -87,8 +87,8 @@ interface RecordedWorker {
 let sequence = 0;
 
 /**
- * Registers the record of a `@Lazy()` worker, as `src/leyyo.lazy.gen.ts` does: `recorded` is what
- * `leyyo gen` read from the class, `declared` what the class declares when it is imported (they
+ * Registers the record of a `@Lazy()` worker, as `src/leyyo/gen/lazy.ts` does: `recorded` is what
+ * `leyyo extract` read from the class, `declared` what the class declares when it is imported (they
  * differ for a stale record). Every call gives a new FQN and queue: the catalog and the registry
  * are global.
  */
@@ -161,7 +161,7 @@ describe('a worker of @Lazy()', () => {
   test('[queue-t241] a stale record warns and fails the jobs of a queue its class no longer runs; a class loaded at start is mounted eagerly; a second declaration or a record without a queue stops the start', async () => {
     config.load({ sources: [testTool.source()] });
     const lines = logger.$testCapture();
-    // `leyyo gen` was not run after the queue of the class changed.
+    // `leyyo extract` was not run after the queue of the class changed.
     const stale = recordedWorker(
       (queue) => ({ queue }),
       () => ({ queue: 'reports.build-other' }),
@@ -176,7 +176,7 @@ describe('a worker of @Lazy()', () => {
       await main.drain();
       assert.equal(stale.loads, 1);
       assert.equal(staleOf(lines, stale.fqn), 1);
-      // Not done unrun: failed, to be retried after leyyo gen.
+      // Not done unrun: failed, to be retried after leyyo extract.
       testMatch.like(await main.findJob(stale.queue, id), { state: 'failed' });
     } finally {
       await host.close();

@@ -215,7 +215,7 @@ function install(cls: AnyClass, options: DispatcherOptions): void {
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
     const given = (input?.options as IoOptions | undefined)?.type;
     // Without @Input the data is checked against the method's recorded input (types.json of
-    // leyyo gen), as the receiver of the same type checks it; the record is read at the first send.
+    // leyyo extract), as the receiver of the same type checks it; the record is read at the first send.
     let recorded: string | undefined | null = null;
     const checked = (data: unknown): unknown => {
       if (given === undefined && recorded === null) {

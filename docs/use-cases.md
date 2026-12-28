@@ -700,11 +700,11 @@ keep in step, and one `concurrency` for all the queues of the class.
 **In NestJS.** A BullMQ processor (`@Processor` of `@nestjs/bullmq`) cannot be declared without
 its class; `LazyModuleLoader` loads a module only from code that calls it.
 
-**What Leyyo offers.** `@Lazy()` on a `@Worker` class. `leyyo gen` reads the class and writes its
+**What Leyyo offers.** `@Lazy()` on a `@Worker` class. `leyyo extract` reads the class and writes its
 record (the options of `@Worker`, and each `@OnJob` method with its queue and options) into
-`src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start the queues start from the record,
+`src/leyyo/gen/lazy.ts`, which `main.ts` imports first. At start the queues start from the record,
 each with the concurrency of its `@OnJob`, without importing the file; the class loads on its
-first job and is compared with its record. A stale record (the class changed after `leyyo gen`) is
+first job and is compared with its record. A stale record (the class changed after `leyyo extract`) is
 the developer warning `leyyo.core.lazy.stale.record`, and a job of a recorded queue the class no
 longer runs fails its try and stays `failed`, instead of being done unrun. With `LEYYO_LAZY=off`,
 or a class imported early, the worker is mounted eagerly from its class. A class declared by both
@@ -728,7 +728,7 @@ export class ReportWorker {
 - One declaration, on the class, for an eager and a lazy worker alike, with a concurrency per
   queue.
 - The start still imports nothing of the class; its queues are taken from the start.
-- A forgotten `leyyo gen` shows as a warning and failed jobs that can be retried, never as jobs
+- A forgotten `leyyo extract` shows as a warning and failed jobs that can be retried, never as jobs
   lost.
 - Tests load every lazy class at start with one variable.
 

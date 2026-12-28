@@ -334,7 +334,7 @@ READMEs keep the reference of each package; this file gathers the reasons.
     failed try for the platform to deliver again, and the worker never stops. One `concurrency`
     holds for the whole class; retries stay per job.
 21. **A `@Lazy()` worker keeps its declaration on its class** (2026-11-27, common-1475): its
-    record, written by `leyyo gen` from the class (the arguments of `@OnJob` as written, which
+    record, written by `leyyo extract` from the class (the arguments of `@OnJob` as written, which
     `@OnJob` keeps with `lazyRecords.keepArgs` so the loaded class compares alike), is read at
     start instead of the class, so the worker is declared once, where an eager one is, and its
     queues start like those of a `workers.lazy` one, each with the concurrency of its own `@OnJob`.

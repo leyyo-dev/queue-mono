@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-bullmq",
-  "version": "2.0.53",
+  "version": "2.0.54",
   "description": "The BullMQ driver of the Leyyo job queue: jobs in Redis, on the ioredis of @leyyo/cache-ioredis",
   "keywords": [
     "leyyo",
@@ -47,7 +47,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -63,7 +63,7 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/queue": "^2.0.81",
     "@leyyo/cache": "^2.0.34",
     "@leyyo/cache-ioredis": "^2.0.31"
@@ -71,7 +71,7 @@
   "devDependencies": {
     "@leyyo/cache": "^2.0.34",
     "@leyyo/cache-ioredis": "^2.0.31",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/queue": "*",
     "@leyyo/queue-testing": "*",
     "@leyyo/test": "^2.0.27"
