@@ -172,6 +172,8 @@ READMEs keep the reference of each package; this file gathers the reasons.
   `QueueQuotaError` (429), `QueueTimeoutError` (504), `QueueAuthenticationError` (500),
   `QueueWorkerStoppedError` (503), `QueueJobInvalidError`, `QueueJobExpiredError` (410), and SQS's `QueueJobRejectedError` (400)
   and `QueueBatchError` (500). Each driver maps its library's errors in `errorClassOf`.
+  A failed open is mapped the same way, also when another area's connection opens below it: Redis
+  under BullMQ, the database of pg-boss (queue-t385, queue-t386).
 - `callTimeoutMs` (120000, `0` off) bounds every call (`dsr.10.3`); a call past it fails with
   `QueueTimeoutError` and leaves the connection up.
 - Developer error keys are plain string literals (`err.2.4`): one `new DeveloperError('...')` per

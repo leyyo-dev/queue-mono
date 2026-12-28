@@ -1,5 +1,5 @@
 import { backgroundWork, closing, DeveloperError, logger, type StopWork } from '@leyyo/core';
-import { cache } from '@leyyo/cache';
+import { cache, CacheQuotaError, CacheServerError, CacheUnavailableError } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type * as IoredisSdk from '@leyyo/cache-ioredis/sdk';
 import type { Redis, RedisOptions } from '@leyyo/cache-ioredis/sdk';
@@ -270,7 +270,13 @@ export class QueueBullmq extends QueueBase<RedisClient, QueueBullmqOptions> {
       signal?.throwIfAborted();
     } catch (e) {
       if (signal?.aborted !== true) {
-        throw e;
+        // The connect of `@leyyo/cache-ioredis` fails with an error of the cache; the error of
+        // ioredis below it is classified as one of the queue area.
+        const isCache =
+          e instanceof CacheUnavailableError ||
+          e instanceof CacheServerError ||
+          e instanceof CacheQuotaError;
+        throw isCache ? (e.$causes[0] ?? e) : e;
       }
       if (isOwned) {
         void closing.quietly(() => connection.close(), { area: 'queue', connection: this.name });

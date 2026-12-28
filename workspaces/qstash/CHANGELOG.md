@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.27 (2026-12-28)
+
+a failed open is an error of the queue with every driver, the library's error its cause; BullMQ lets no cache error out (broker-644)
+
 ## 0.1.26 (2026-12-28)
 
 leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087)

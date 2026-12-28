@@ -38,6 +38,8 @@ import type { WireJob, WireProcessOptions, WireProcessor } from '@leyyo/queue';
  */
 class RefusingQueue extends QueueMemory {
   failAdd: Error | undefined;
+  /** What the library throws at the open. */
+  failOpen: Error | undefined;
   /** When set, an add waits for it. */
   addGate: Promise<void> | undefined;
   /** Whether an open goes on after its abort, as a driver that cannot end one does. */
@@ -79,6 +81,9 @@ class RefusingQueue extends QueueMemory {
     });
     aborted.catch(() => undefined);
     await (this.isDeaf ? this.openGate : Promise.race([this.openGate, aborted]));
+    if (this.failOpen !== undefined) {
+      throw this.failOpen;
+    }
     await super.open();
   }
 
@@ -319,6 +324,25 @@ describe('the time limit of a call', () => {
     await assert.rejects(jobs.ping(), QueueTimeoutError);
     jobs.pingGate = undefined;
     await jobs.ping();
+    await jobs.close();
+  });
+
+  test('[queue-t385] an error of the library at the open is the error of the area, with it as the cause; a developer error stays', async () => {
+    const jobs = RefusingQueue.refusing('refused-open').configure({}).attach();
+    const reset = new Error('connection reset');
+    jobs.failOpen = reset;
+    const error = await testTool.rejectionOf(jobs.connect());
+    assert.ok(error instanceof QueueUnavailableError);
+    assert.equal(error.$causes[0], reset);
+    testMatch.like(error.params, { connection: 'refused-open', op: 'connect' });
+    jobs.failOpen = Object.assign(new Error('denied'), { code: 'auth' });
+    await assert.rejects(jobs.connect(), QueueAuthenticationError);
+    const own = new DeveloperError('leyyo.test.setup', 'A wrong setup', { hint: 'h', fix: 'f' });
+    jobs.failOpen = own;
+    assert.equal(await testTool.rejectionOf(jobs.connect()), own);
+    jobs.failOpen = undefined;
+    await jobs.connect();
+    assert.equal(jobs.isConnected, true);
     await jobs.close();
   });
 

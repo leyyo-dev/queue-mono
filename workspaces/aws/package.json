@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-aws",
-  "version": "2.0.44",
+  "version": "2.0.45",
   "description": "The AWS drivers of the Leyyo job queue: jobs in Amazon SQS",
   "keywords": [
     "leyyo",
@@ -62,18 +62,18 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/cloud-aws": "^0.1.0",
-    "@leyyo/core": "^2.0.321",
+    "@leyyo/cloud-aws": "^0.1.12",
+    "@leyyo/core": "^2.0.322",
     "@leyyo/queue": "^2.0.20",
-    "@leyyo/util-retry": "^2.0.0"
+    "@leyyo/util-retry": "^2.0.15"
   },
   "devDependencies": {
-    "@leyyo/cloud-aws": "^0.1.0",
-    "@leyyo/core": "^2.0.321",
+    "@leyyo/cloud-aws": "^0.1.12",
+    "@leyyo/core": "^2.0.322",
     "@leyyo/queue": "*",
     "@leyyo/queue-testing": "*",
-    "@leyyo/test": "^2.0.27",
-    "@leyyo/util-retry": "^2.0.0"
+    "@leyyo/test": "^2.0.52",
+    "@leyyo/util-retry": "^2.0.15"
   },
   "dependencies": {
     "@aws-sdk/client-sqs": "^3.1164.0"

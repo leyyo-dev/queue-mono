@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/queue-qstash",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "Upstash QStash for @leyyo/queue: jobs published over its HTTP API and delivered to a route of @leyyo/server, their signatures checked",
   "keywords": [
     "leyyo",
@@ -58,21 +58,21 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.321",
-    "@leyyo/http": "^2.0.75",
+    "@leyyo/core": "^2.0.322",
+    "@leyyo/http": "^2.0.76",
     "@leyyo/queue": "^2.0.20",
-    "@leyyo/server": "^2.0.170",
-    "@leyyo/webhook-signature": "^0.1.5"
+    "@leyyo/server": "^2.0.171",
+    "@leyyo/webhook-signature": "^0.1.16"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.321",
-    "@leyyo/http": "^2.0.75",
-    "@leyyo/http-fetch": "^2.0.31",
+    "@leyyo/core": "^2.0.322",
+    "@leyyo/http": "^2.0.76",
+    "@leyyo/http-fetch": "^2.0.32",
     "@leyyo/queue": "*",
     "@leyyo/queue-testing": "*",
-    "@leyyo/server": "^2.0.170",
-    "@leyyo/server-node": "^2.0.48",
-    "@leyyo/test": "^2.0.27",
-    "@leyyo/webhook-signature": "^0.1.5"
+    "@leyyo/server": "^2.0.171",
+    "@leyyo/server-node": "^2.0.49",
+    "@leyyo/test": "^2.0.52",
+    "@leyyo/webhook-signature": "^0.1.16"
   }
 }

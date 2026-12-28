@@ -2,6 +2,7 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
+import { QueueUnavailableError } from '@leyyo/queue';
 import { QueueBullmq } from '@leyyo/queue-bullmq';
 import { testResets } from '@leyyo/core';
 import { testMatch } from '@leyyo/core/testing';
@@ -29,7 +30,7 @@ describe('the transport policy of the connection of its own', () => {
     const allowed = QueueBullmq.create('allowed')
       .configure({ url: REMOTE, insecure: { reason: 'the mesh encrypts it' } })
       .attach();
-    await assert.rejects(allowed.connect(), /stopped by the test/);
+    await assert.rejects(allowed.connect(), QueueUnavailableError);
     assert.equal(connect.mock.calls.length, 1);
   });
 });

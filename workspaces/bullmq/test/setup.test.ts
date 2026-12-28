@@ -4,7 +4,7 @@ import type { EventEmitter } from 'node:events';
 import type { DeveloperError } from '@leyyo/core';
 import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { cache } from '@leyyo/cache';
+import { cache, CacheServerError } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import {
   QueueAuthenticationError,
@@ -132,7 +132,22 @@ describe('sharing (dsr.5.5)', () => {
   test('[queue-t138] a connection with other parameters is not shared', async () => {
     CacheIoredis.create('other').configure({ url: NOWHERE, prefix: 'other' }).attach();
     const bull = QueueBullmq.create().configure({ url: NOWHERE }).attach();
-    await assert.rejects(bull.connect());
+    await assert.rejects(bull.connect(), QueueUnavailableError);
+  });
+
+  test('[queue-t386] a refused password fails the connect with the error of the queue, not of the cache', async () => {
+    const refusal = new Error('WRONGPASS invalid username-password pair or user is disabled.');
+    const connect = vi
+      .spyOn(CacheIoredis.prototype, 'connect')
+      .mockRejectedValue(CacheServerError.from(refusal, { connection: 'jobs', op: 'connect' }));
+    try {
+      const bull = QueueBullmq.create('refused').configure({ url: NOWHERE }).attach();
+      const error = await testTool.rejectionOf(bull.connect());
+      assert.ok(error instanceof QueueAuthenticationError);
+      assert.equal(error.params['connection'], 'refused');
+    } finally {
+      connect.mockRestore();
+    }
   });
 
   test('[queue-t139] a shared connection behind a proxy stops the start', async () => {

@@ -1144,8 +1144,9 @@ export abstract class QueueBase<
    * @param signal ends the open before its time (the deadline of a shared first open in
    * `connections` of `@leyyo/core`): the call fails at once and the driver's open is aborted, so
    * the next call opens again instead of waiting for one that hangs.
-   * @throws {ConfigLoadError} when the config of the connection is missing or wrong, and what the
-   * driver throws.
+   * @throws {QueueUnavailableError}, {QueueAuthenticationError}, {QueueTimeoutError} for an error of
+   * the driver's library, its cause, as the driver maps it (`errorClassOf`).
+   * @throws {BaseError} an error of leyyo as it is (`ConfigLoadError`, `DeveloperError`, ...).
    */
   async connect(signal?: AbortSignal): Promise<void> {
     const aborted = Promise.withResolvers<never>();
@@ -1217,9 +1218,13 @@ export abstract class QueueBase<
     try {
       await this.open(signal);
     } catch (e) {
-      // An error of another area's connection the driver opens (the database of pg-boss) names
-      // this queue connection, with the other one as its cause; the library's own stay as they are.
-      throw e instanceof BaseError ? this.mapError(e, 'connect') : e;
+      // An aborted open ends with the reason of its abort, as the caller gave it.
+      if (signal.aborted && e === signal.reason) {
+        throw e;
+      }
+      // Also an error of another area's connection the driver opens (the database of pg-boss) names
+      // this queue connection, with the other one as its cause.
+      throw this.mapError(e, 'connect');
     }
     if (epoch !== this._queueEpoch) {
       await this.disconnect();
