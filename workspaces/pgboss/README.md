@@ -101,7 +101,7 @@ QueuePgboss.create('jobs')
   worker sooner: its job is lost when no beat came in time. A queue made with other limits is
   updated to the current ones.
 - On the defaults the job of a killed pod is taken again once no beat came for 30 seconds, at
-  pg-boss's next maintenance round (nvl-t612 of leyyo/nest-vs-leyyo-mono passes with `10`). A
+  pg-boss's next maintenance round (nvl-t612 of leyyo/vs-nest-mono passes with `10`). A
   worker beats at half of it, one statement per running job every 15 seconds. With
   `QUEUE_PGBOSS_HEARTBEAT_SECONDS=0` it waits for the expiry: about 16 minutes 45 seconds
   (`QUEUE_PGBOSS_JOB_TIMEOUT_MS` 15 minutes, its grace of 45 seconds and pg-boss's minute); up to

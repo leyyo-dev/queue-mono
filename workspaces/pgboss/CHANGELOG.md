@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.61 (2026-12-29)
+
+The comparison repository is named vs-nest-mono
+
 ## 2.0.60 (2026-12-28)
 
 a failed open is an error of the queue with every driver, the library's error its cause; BullMQ lets no cache error out (broker-644)
