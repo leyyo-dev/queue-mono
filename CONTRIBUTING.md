@@ -187,7 +187,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `jobTimeoutMs`. A close from a handler also begins the driver's close of the connection without
   waiting for it (pg-boss's stop waits for its running jobs, so for that handler). A call from
   anywhere else still waits.
-- Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
+- Every package registers itself with `packageGuard` in `src/leyyo/guard.ts`, the first import of its
   `index.ts`.
 
 ## Rules shared by the messaging areas

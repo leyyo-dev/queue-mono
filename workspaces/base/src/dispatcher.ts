@@ -19,6 +19,7 @@ import {
 import { QUEUE_DEFAULT_NAME, type AddInput, type AddOptions } from './base.ts';
 import { queues } from './pool.ts';
 import { queueRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of `@Dispatcher`. */
 export interface DispatcherOptions {
@@ -55,17 +56,17 @@ if (!stereotypes.has('dispatcher')) {
   });
 }
 
-const dispatcherDef = builtin('leyyo.queue.Dispatcher', () =>
+const dispatcherDef = builtin(FQN.of('Dispatcher'), () =>
   defineHost<DispatcherOptions | undefined>({
-    fqn: 'leyyo.queue.Dispatcher',
+    fqn: FQN.of('Dispatcher'),
     context: 'event-publisher',
     stereotype: 'dispatcher',
   }),
 );
 
-const enqueueDef = builtin('leyyo.queue.Enqueue', () =>
+const enqueueDef = builtin(FQN.of('Enqueue'), () =>
   defineEndpoint<EnqueueSpec>({
-    fqn: 'leyyo.queue.Enqueue',
+    fqn: FQN.of('Enqueue'),
     context: 'event-publisher',
     validate: ({ queue, dataVersion }) => {
       if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
@@ -98,7 +99,7 @@ const enqueueDef = builtin('leyyo.queue.Enqueue', () =>
  * ```
  */
 export const Dispatcher = dispatcherDef.factory(
-  (options?: DispatcherOptions): UniversalDecorator =>
+  (options?: DispatcherOptions): UniversalDecorator<'class'> =>
     (value, context) => {
       dispatcherDef.decorate(options)(value, context);
       context.addInitializer(function (this: unknown) {

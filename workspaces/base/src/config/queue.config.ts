@@ -1,7 +1,8 @@
 import { Config, Field } from '@leyyo/core';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `QueueConfig`. */
-export const QUEUE_CONFIG = 'leyyo.queue.QueueConfig';
+export const QUEUE_CONFIG = FQN.of('QueueConfig');
 
 /**
  * The settings of every queue connection of the process, `QUEUE_*`: operations force an open or

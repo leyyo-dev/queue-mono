@@ -1,4 +1,5 @@
 import { logger } from '@leyyo/core';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * What a queue connection keeps per queue (a queue it created, an SQS URL, a BullMQ queue, a
@@ -24,7 +25,7 @@ export interface QueueCache<V> {
   clear(): V[];
 }
 
-const log = logger.named('leyyo.queue.QueueCache');
+const log = logger.named(FQN.of('QueueCache'));
 
 /** A `QueueCache` on a `Map`, which keeps its keys in the order they were set. */
 export class QueueCacheImpl<V> implements QueueCache<V> {

@@ -7,9 +7,10 @@ import {
   type TransportInsecure,
 } from '@leyyo/core';
 import type { QueueOptions } from '@leyyo/queue';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `QueueQstashConfig`, its token in `.configure(...)`. */
-export const QUEUE_QSTASH_CONFIG = 'leyyo.queue.qstash.QueueQstashConfig';
+export const QUEUE_QSTASH_CONFIG = FQN.of('QueueQstashConfig');
 
 /** The address of QStash's API when the options give none. */
 export const QUEUE_QSTASH_BASE_URL = 'https://qstash.upstash.io';

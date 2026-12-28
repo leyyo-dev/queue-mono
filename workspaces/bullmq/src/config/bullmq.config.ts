@@ -1,9 +1,10 @@
 import { Config, Field, Sealed } from '@leyyo/core';
 import { CacheIoredisConfig, type CacheIoredisOptions } from '@leyyo/cache-ioredis';
 import type { QueueOptions } from '@leyyo/queue';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `QueueBullmqConfig`, its token in `.configure(...)`. */
-export const QUEUE_BULLMQ_CONFIG = 'leyyo.queue.bullmq.QueueBullmqConfig';
+export const QUEUE_BULLMQ_CONFIG = FQN.of('QueueBullmqConfig');
 
 /**
  * The options of a BullMQ queue connection: those of the ioredis connection of

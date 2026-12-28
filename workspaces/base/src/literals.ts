@@ -5,8 +5,9 @@ import { QueueConnectionScopeItems } from './queue-connection-scope.ts';
 import { DeliveryModeItems } from './delivery-mode.ts';
 import { JobStateItems } from './job-state.ts';
 import { WorkerStatusItems } from './worker-status.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-defineLiteral(QueueConnectionScopeItems, 'leyyo.queue.QueueConnectionScope');
-defineLiteral(DeliveryModeItems, 'leyyo.queue.DeliveryMode');
-defineLiteral(JobStateItems, 'leyyo.queue.JobState');
-defineLiteral(WorkerStatusItems, 'leyyo.queue.WorkerStatus');
+defineLiteral(QueueConnectionScopeItems, FQN.of('QueueConnectionScope'));
+defineLiteral(DeliveryModeItems, FQN.of('DeliveryMode'));
+defineLiteral(JobStateItems, FQN.of('JobState'));
+defineLiteral(WorkerStatusItems, FQN.of('WorkerStatus'));

@@ -1,9 +1,10 @@
 import { Alias, Config, Field, Sealed } from '@leyyo/core';
 import type { QueueOptions } from '@leyyo/queue';
 import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `QueueAwsConfig`, its token in `.configure(...)`. */
-export const QUEUE_AWS_CONFIG = 'leyyo.queue.aws.QueueAwsConfig';
+export const QUEUE_AWS_CONFIG = FQN.of('QueueAwsConfig');
 
 /**
  * The options of an SQS queue connection: the region and the credentials of `@leyyo/cloud-aws`

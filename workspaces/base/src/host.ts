@@ -22,8 +22,9 @@ import { dispatchers } from './dispatcher.ts';
 import { queues } from './pool.ts';
 import { workers } from './worker.ts';
 import { queueRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.queue.QueueHost');
+const log = logger.named(FQN.of('QueueHost'));
 const DEFAULT_SHUTDOWN_MS = 10_000;
 /** The watch of the pool (`createAttachWatch` of `@leyyo/core`): the connections attached late. */
 const watch = queues.$leyyo.watch;

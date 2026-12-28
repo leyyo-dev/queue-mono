@@ -22,6 +22,7 @@ import {
   QueueQstashConfig,
   type QueueQstashOptions,
 } from './config/qstash.config.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The setup of `QueueQstash`: `.configure(...)`, `.attach()`. */
 export class QueueQstashSetup extends QueueSetup<QueueQstash, QueueQstashOptions> {}
@@ -60,7 +61,7 @@ interface QueueRoute {
 }
 
 /** The owner of the route: a path under `/leyyo/` is Leyyo's. */
-@Fqn('leyyo.queue.qstash.QueueQstashRoute')
+@Fqn(FQN)
 class QueueQstashRoute {}
 
 /**

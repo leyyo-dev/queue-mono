@@ -62,6 +62,7 @@ import {
   type OutboxTransaction,
 } from '@leyyo/outbox';
 import { createMemoryEventLedger, type EventLedger } from './event-ledger.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * The transaction a job is added in (`add(queue, input, { tx })`): a transaction of the store of
@@ -688,7 +689,7 @@ const QUEUE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 /** The client statuses whose errors may pass on a later try (queue-276). */
 const RETRYABLE_CLIENT_STATUSES: readonly number[] = [408, 409, 423, 425, 429];
 
-const log = logger.named('leyyo.queue.QueueBase');
+const log = logger.named(FQN.of('QueueBase'));
 
 /** The waits of `retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %. */
 const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 } as const;

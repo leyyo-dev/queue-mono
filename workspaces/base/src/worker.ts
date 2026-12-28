@@ -42,8 +42,9 @@ import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { QueueUnavailableError } from './errors/queue-unavailable.error.ts';
 import { QueueWorkerStoppedError } from './errors/queue-worker-stopped.error.ts';
 import { queues } from './pool.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.queue.WorkerPool');
+const log = logger.named(FQN.of('WorkerPool'));
 
 /**
  * A compiled worker method: prepared for `mount`, held back until `start`, or waiting for its
@@ -140,7 +141,7 @@ export interface LazyWorkerOptions extends WorkerOptions {
 }
 
 /** The job a worker method runs: `ctx.get(QUEUE_JOB)` for its id, attempt, headers and progress. */
-export const QUEUE_JOB = token<Job>('leyyo.queue.QueueJob');
+export const QUEUE_JOB = token<Job>(FQN.of('QueueJob'));
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -157,17 +158,17 @@ if (!stereotypes.has('worker')) {
   });
 }
 
-const workerDef = builtin('leyyo.queue.Worker', () =>
+const workerDef = builtin(FQN.of('Worker'), () =>
   defineHost<WorkerOptions | undefined>({
-    fqn: 'leyyo.queue.Worker',
+    fqn: FQN.of('Worker'),
     context: 'queue',
     stereotype: 'worker',
   }),
 );
 
-const onJobDef = builtin('leyyo.queue.OnJob', () =>
+const onJobDef = builtin(FQN.of('OnJob'), () =>
   defineEndpoint<OnJobSpec>({
-    fqn: 'leyyo.queue.OnJob',
+    fqn: FQN.of('OnJob'),
     context: 'queue',
     validate: ({ queue, concurrency }) => {
       if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {

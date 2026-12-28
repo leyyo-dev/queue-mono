@@ -2,9 +2,10 @@ import { Config, Field, Sealed } from '@leyyo/core';
 import { SqlPostgresConfig, type SqlPostgresOptions } from '@leyyo/sql-postgres';
 import type { QueueOptions } from '@leyyo/queue';
 import type { QueuePolicy } from 'pg-boss';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `QueuePgbossConfig`, its token in `.configure(...)`. */
-export const QUEUE_PGBOSS_CONFIG = 'leyyo.queue.pgboss.QueuePgbossConfig';
+export const QUEUE_PGBOSS_CONFIG = FQN.of('QueuePgbossConfig');
 
 /**
  * The options of a pg-boss queue connection as its config carries them: those of the PostgreSQL
