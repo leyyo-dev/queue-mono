@@ -18,6 +18,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Shared infrastructure for enqueuing and processing background jobs._
+
 🟩 leyyo
 🟩 monorepo
 
