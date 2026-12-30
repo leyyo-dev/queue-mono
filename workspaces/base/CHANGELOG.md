@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.104 (2026-12-30)
+
+test: the hub tests run against MemoryHub of @leyyo/common-testing
+
 ## 2.0.103 (2026-12-28)
 
 a failed open is an error of the queue with every driver, the library's error its cause; BullMQ lets no cache error out (broker-644)
